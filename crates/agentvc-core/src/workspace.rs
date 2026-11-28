@@ -736,8 +736,46 @@ fn run_op(w: &mut Window, op: &Op, keep: bool) -> Result<Value> {
             }
             let checked_out = w.current_branch().as_deref() == Some(branch.as_str());
             if checked_out {
-                w.repo
-                    .git(&["merge", "--ff-only", "--quiet", commit], None)?;
+                // Local changes to the files the new version changes would
+                // stop the fast-forward half way: refuse first (#203).
+                let changed = w.repo.git(&["diff", "--name-only", &tip, commit], None)?;
+                let paths: Vec<&str> = changed.lines().filter(|l| !l.is_empty()).collect();
+                let mut dirty: Vec<String> = Vec::new();
+                if !paths.is_empty() {
+                    // Changed (staged or not), and untracked in their way.
+                    for base in [
+                        vec!["diff", "--name-only", "HEAD", "--"],
+                        vec!["ls-files", "--others", "--exclude-standard", "--"],
+                    ] {
+                        let mut args = base;
+                        args.extend(paths.iter().copied());
+                        for l in w.repo.git(&args, None)?.lines() {
+                            if !l.is_empty() && !dirty.iter().any(|d| d == l) {
+                                dirty.push(l.to_string());
+                            }
+                        }
+                    }
+                }
+                let dirty_err = |paths: Vec<String>| {
+                    ws_err_with(
+                        "dirty_worktree",
+                        format!(
+                            "{branch} is checked out in this workspace with local changes to {}; commit or stash them, then land again; nothing changed",
+                            if paths.is_empty() { "its files".to_string() } else { paths.join(", ") }
+                        ),
+                        json!({ "branch": branch, "paths": paths }),
+                    )
+                };
+                if !dirty.is_empty() {
+                    return Err(dirty_err(dirty));
+                }
+                if w.repo
+                    .git(&["merge", "--ff-only", "--quiet", commit], None)
+                    .is_err()
+                {
+                    let _ = w.repo.git(&["reset", "--keep", "--quiet", &tip], None);
+                    return Err(dirty_err(Vec::new()));
+                }
             } else {
                 w.repo.git(
                     &["update-ref", &format!("refs/heads/{branch}"), commit, &tip],
@@ -946,6 +984,35 @@ pub fn edit_full(
         reason: None,
         result: Some(v),
     })
+}
+
+/// The newest entry of workspace `target`'s stack undo log, to roll back to
+/// with [`undo_since`].
+pub fn undo_mark(cwd: &Path, target: &str) -> Result<Option<u64>> {
+    let here = Window::open(cwd)?;
+    let ws = find_local(&here, target)?;
+    let w = Window::open(&ws.path)?;
+    Ok(crate::stackundo::list(&w).first().map(|r| r.id))
+}
+
+/// Undo, newest first, every stack command workspace `target` recorded
+/// after `mark` (from [`undo_mark`]): puts back what a series of edits did
+/// when a later one of them failed.
+pub fn undo_since(cwd: &Path, target: &str, mark: Option<u64>) -> Result<()> {
+    let here = Window::open(cwd)?;
+    let ws = find_local(&here, target)?;
+    let _lock = lock(&ws.git_dir)?;
+    loop {
+        let mut w = Window::open(&ws.path)?;
+        let Some(id) = crate::stackundo::list(&w)
+            .into_iter()
+            .find(|r| !r.undone && r.undoes.is_none() && mark.is_none_or(|m| r.id > m))
+            .map(|r| r.id)
+        else {
+            return Ok(());
+        };
+        crate::stackundo::undo(&mut w, Some(id))?;
+    }
 }
 
 /// Refresh the PR checks and review of every local workspace's stack, so

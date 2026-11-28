@@ -133,6 +133,7 @@ pub fn state_word(s: AgentState) -> &'static str {
         AgentState::TestsFailing => "tests failing",
         AgentState::Failed => "failed",
         AgentState::Stopped => "stopped",
+        AgentState::Landing => "waiting to land",
         AgentState::Landed => "landed",
         AgentState::Discarded => "discarded",
     }
