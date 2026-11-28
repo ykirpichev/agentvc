@@ -14,6 +14,7 @@ const STATES: Record<AgentState, { label: string; tone: AgentTone }> = {
   tests_failing: { label: 'Tests failing', tone: 'bad' },
   failed: { label: 'Failed', tone: 'bad' },
   stopped: { label: 'Stopped', tone: 'mute' },
+  landing: { label: 'Waiting to land', tone: 'run' },
   landed: { label: 'Landed', tone: 'mute' },
   discarded: { label: 'Discarded', tone: 'mute' },
 }

@@ -225,6 +225,10 @@ pub enum AgentState {
     Failed,
     /// Stopped by a person.
     Stopped,
+    /// Its landing waits in the workspace's edit queue (an agent works in
+    /// that workspace's checkout); `landed` or back to how it was once the
+    /// queued edit runs.
+    Landing,
     Landed,
     Discarded,
 }
@@ -350,6 +354,13 @@ pub struct Landing {
     /// Landed by itself when the agent finished (auto-land), not by Land.
     #[serde(default)]
     pub automatic: bool,
+    /// The state it goes back to if a queued landing fails.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<AgentState>,
+    /// The branch its worktree had checked out, checked out there again if
+    /// a queued landing fails.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
 }
 
 /// One message of the conversation with the agent.
@@ -1760,9 +1771,10 @@ pub fn reply(cwd: &Path, id: &str, text: &str, exe: &Path) -> Result<Agent> {
         return Err(agent_err("reply_required", "the reply is empty"));
     }
     let dir = agent_dir(cwd, id)?;
-    let a = read_agent(&dir)?;
+    let a = settle_landing(&dir, read_agent(&dir)?, &Window::open(cwd)?);
     match a.state {
         AgentState::Asking => return answer(cwd, id, Some(text), None),
+        AgentState::Landing => return Err(landing_queued(&a)),
         AgentState::NeedsApproval => {
             return Err(agent_err(
                 "needs_approval",
@@ -2152,15 +2164,25 @@ fn land_as(cwd: &Path, id: &str, automatic: bool) -> Result<(Agent, EditOutcome)
         }
     }
     // The branches must not stay checked out in the agent's worktree, or
-    // the workspace could not check them out.
+    // the workspace could not check them out. The worktree itself stays
+    // until the work is on the stack (#203).
     let head = git_in(&a.worktree)
         .git(&["symbolic-ref", "--short", "-q", "HEAD"], None)
         .ok()
         .filter(|b| !b.is_empty())
         .unwrap_or_else(|| a.branch.clone());
-    remove_worktree(&w, &a);
-    let mut out = None;
-    for (i, op) in ops.into_iter().enumerate() {
+    if a.worktree.is_dir() {
+        git_in(&a.worktree).git(&["checkout", "--quiet", "--detach"], None)?;
+    }
+    // Where the stack's undo log stood, to put back a landing of several
+    // branches whose later part fails.
+    let mark = workspace::undo_mark(cwd, &a.workspace).ok().flatten();
+    let mut out: Option<EditOutcome> = None;
+    for op in ops {
+        // Once one part waits in the queue, the rest wait behind it.
+        let queue = out
+            .as_ref()
+            .is_some_and(|o| o.outcome == RequestStatus::Queued);
         // Branches above that conflict go to agents of their own (or stop
         // for the person), as the workspace's `conflicts` setting says.
         match workspace::edit_full(
@@ -2168,20 +2190,79 @@ fn land_as(cwd: &Path, id: &str, automatic: bool) -> Result<(Agent, EditOutcome)
             &a.workspace,
             op,
             Some(&from),
-            false,
+            queue,
             workspace::OnConflict::Resolve,
         ) {
             Ok(o) => out = Some(o),
             Err(e) => {
-                if i == 0 {
-                    // Nothing landed: give the agent its worktree back.
-                    restore_worktree(&w, &a, &head);
+                let applied = out
+                    .as_ref()
+                    .is_some_and(|o| o.outcome == RequestStatus::Applied);
+                let undone = if applied {
+                    workspace::undo_since(cwd, &a.workspace, mark)
+                } else {
+                    Ok(())
+                };
+                reattach_worktree(&w, &a, &head);
+                if let Err(u) = undone {
+                    return Err(agent_err_with(
+                        "land_incomplete",
+                        format!(
+                            "{id} landed only in part ({e}), and putting the stack back failed ({u}); see `agentvc stack undo --list`"
+                        ),
+                        json!({ "code": e.code(), "undo_code": u.code() }),
+                    ));
                 }
                 return Err(e);
             }
         }
     }
     let out = out.expect("at least one branch to land");
+    let landing = Landing {
+        outcome: out.outcome,
+        request_id: out.request_id.clone(),
+        branch: landed_on,
+        at: now(),
+        automatic,
+        from: None,
+        head: None,
+    };
+    if out.outcome == RequestStatus::Queued {
+        // Not landed yet: the agent keeps its worktree, and goes back to how
+        // it was if the queued edit fails ([`settle_landing`]).
+        let why = out.reason.clone().unwrap_or_default();
+        let state = a.state;
+        let a = update(&dir, |a| {
+            a.state = AgentState::Landing;
+            a.landed = Some(Landing {
+                from: Some(state),
+                head: Some(head.clone()),
+                ..landing.clone()
+            });
+            a.land_error = None;
+            Ok(())
+        })?;
+        add_step(
+            &dir,
+            "line",
+            &format!("Waiting to land on {}: {why}", landing.branch),
+        );
+        return Ok((a, out));
+    }
+    let a = complete_landing(&w, &dir, &a, &parts, landing)?;
+    Ok((a, out))
+}
+
+/// The work is on the stack: let go of the agent's worktree and of the
+/// branches the landing used up, and mark the agent landed.
+fn complete_landing(
+    w: &Window,
+    dir: &Path,
+    a: &Agent,
+    parts: &[String],
+    landing: Landing,
+) -> Result<Agent> {
+    remove_worktree(w, a);
     // Its own branch, when the work went elsewhere (a revise, or reviews on
     // branches of their own).
     let own_unused = !parts.contains(&a.branch)
@@ -2190,40 +2271,59 @@ fn land_as(cwd: &Path, id: &str, automatic: bool) -> Result<(Agent, EditOutcome)
         let _ = w.repo.git(&["branch", "-D", &a.branch], None);
     }
     // A revise or a resolve moved the start branch to the first commit.
-    if a.mode != Mode::New && out.outcome == RequestStatus::Applied {
-        let _ = w.repo.git(&["branch", "-D", &parts[0]], None);
+    if a.mode != Mode::New {
+        if let Some(first) = parts.first() {
+            let _ = w.repo.git(&["branch", "-D", first], None);
+        }
     }
-    let landing = Landing {
-        outcome: out.outcome,
-        request_id: out.request_id.clone(),
-        branch: landed_on,
-        at: now(),
-        automatic,
-    };
-    let a = update(&dir, |a| {
+    let automatic = landing.automatic;
+    let a = update(dir, |a| {
         a.state = AgentState::Landed;
-        a.landed = Some(landing);
+        a.landed = Some(Landing {
+            outcome: RequestStatus::Applied,
+            from: None,
+            head: None,
+            ..landing.clone()
+        });
         a.land_error = None;
         Ok(())
     })?;
     add_step(
-        &dir,
+        dir,
         "result",
         &format!(
             "Landed on {}{}",
-            a.landed.as_ref().map(|l| l.branch.as_str()).unwrap_or(""),
+            landing.branch,
             if automatic { " automatically" } else { "" }
         ),
     );
-    Ok((a, out))
+    Ok(a)
+}
+
+/// The error for a follow-up to an agent whose landing waits in its
+/// workspace's edit queue.
+fn landing_queued(a: &Agent) -> Error {
+    agent_err_with(
+        "landing_queued",
+        format!(
+            "{}'s work waits to land in workspace {}; try again once it has, or cancel it with `agentvc workspace cancel {}`",
+            a.id,
+            a.workspace_name,
+            a.landed.as_ref().map(|l| l.request_id.as_str()).unwrap_or("REQUEST")
+        ),
+        json!({ "request_id": a.landed.as_ref().map(|l| l.request_id.clone()) }),
+    )
 }
 
 /// A landing that waited in the workspace's edit queue: once the request
-/// ran, record how it went. A failed one puts the agent back to ready, with
-/// its worktree and the reason (#203).
+/// ran, record how it went. A failed or cancelled one puts the agent back
+/// to how it was, with its worktree and the reason (#203).
 fn settle_landing(dir: &Path, a: Agent, here: &Window) -> Agent {
     let Some(l) = a.landed.clone() else { return a };
-    if a.state != AgentState::Landed || l.outcome != RequestStatus::Queued {
+    // `landed` with a queued outcome: a record from before `landing`.
+    let waiting = a.state == AgentState::Landing
+        || (a.state == AgentState::Landed && l.outcome == RequestStatus::Queued);
+    if !waiting {
         return a;
     }
     let Ok(w) = agent_window(here.path(), &a) else {
@@ -2245,33 +2345,46 @@ fn settle_landing(dir: &Path, a: Agent, here: &Window) -> Agent {
     match req.status {
         RequestStatus::Queued => a,
         RequestStatus::Applied => {
-            if a.mode != Mode::New {
-                let _ = w.repo.git(&["branch", "-D", &a.branch], None);
-            }
-            update(dir, |a| {
-                if let Some(l) = a.landed.as_mut() {
-                    l.outcome = RequestStatus::Applied;
-                }
-                Ok(())
-            })
-            .unwrap_or(a)
+            let parts = if a.mode == Mode::Resolve {
+                vec![a.branch.clone()]
+            } else {
+                parts_of(&a)
+            };
+            complete_landing(&w, dir, &a, &parts, l).unwrap_or(a)
         }
         RequestStatus::Failed | RequestStatus::Cancelled => {
-            let why = req
-                .reason
+            let why = req.reason.clone().unwrap_or_else(|| {
+                if req.status == RequestStatus::Cancelled {
+                    "the queued landing was cancelled".into()
+                } else {
+                    "the workspace did not apply it".into()
+                }
+            });
+            let head = l
+                .head
                 .clone()
-                .unwrap_or_else(|| "the workspace did not apply it".into());
-            let head = a.stack.last().cloned().unwrap_or_else(|| a.branch.clone());
-            restore_worktree(&w, &a, &head);
+                .or_else(|| a.stack.last().cloned())
+                .unwrap_or_else(|| a.branch.clone());
+            reattach_worktree(&w, &a, &head);
             add_step(dir, "line", &format!("Did not land: {why}"));
             update(dir, |a| {
-                a.state = AgentState::Ready;
+                a.state = l.from.filter(|s| s.is_done()).unwrap_or(AgentState::Ready);
                 a.landed = None;
                 a.land_error = Some(why.clone());
                 Ok(())
             })
             .unwrap_or(a)
         }
+    }
+}
+
+/// Check `branch` out again in the agent's worktree, detached for a
+/// landing that did not happen; a worktree that is gone is added back.
+fn reattach_worktree(w: &Window, a: &Agent, branch: &str) {
+    if a.worktree.is_dir() {
+        let _ = git_in(&a.worktree).git(&["checkout", "--quiet", branch], None);
+    } else {
+        restore_worktree(w, a, branch);
     }
 }
 
@@ -2330,13 +2443,7 @@ fn reopen(cwd: &Path, dir: &Path, a: &Agent) -> Result<()> {
         .as_ref()
         .ok_or_else(|| agent_err("agent_closed", format!("{} is closed", a.id)))?;
     if l.outcome != RequestStatus::Applied {
-        return Err(agent_err(
-            "landing_queued",
-            format!(
-                "{}'s work waits to land in workspace {}; reply once it has",
-                a.id, a.workspace_name
-            ),
-        ));
+        return Err(landing_queued(a));
     }
     let w = agent_window(cwd, a)?;
     let tip = w.branch_tip(&l.branch).ok_or_else(|| {
@@ -2400,9 +2507,12 @@ fn reopen(cwd: &Path, dir: &Path, a: &Agent) -> Result<()> {
 /// Throw the agent's work away: stop it, remove its worktree and branch.
 pub fn discard(cwd: &Path, id: &str) -> Result<Agent> {
     let dir = agent_dir(cwd, id)?;
-    let a = read_agent(&dir)?;
+    let a = settle_landing(&dir, read_agent(&dir)?, &Window::open(cwd)?);
     if a.state == AgentState::Landed {
         return Err(agent_err("agent_closed", format!("{id} already landed")));
+    }
+    if a.state == AgentState::Landing {
+        return Err(landing_queued(&a));
     }
     if a.state.is_active() {
         let _ = stop(cwd, id);
@@ -2432,6 +2542,7 @@ fn state_word(s: AgentState) -> &'static str {
         AgentState::TestsFailing => "failing tests",
         AgentState::Failed => "failed",
         AgentState::Stopped => "stopped",
+        AgentState::Landing => "landing",
         AgentState::Landed => "landed",
         AgentState::Discarded => "discarded",
     }
@@ -3765,6 +3876,170 @@ mod tests {
         let b = show(&work, &a.id).unwrap().agent;
         assert_eq!(b.state, AgentState::Ready);
         assert!(b.worktree.join("f2.txt").exists(), "worktree kept");
+        assert_eq!(
+            git(&b.worktree, &["symbolic-ref", "--short", "HEAD"]),
+            a.branch,
+            "its branch is checked out there again"
+        );
+        // Once the cause is fixed, the same agent lands.
+        let mut w = Window::open(&work).unwrap();
+        w.untrack("feat").unwrap();
+        let (l, _) = land(&work, &a.id).unwrap();
+        assert_eq!(l.state, AgentState::Landed);
+        assert!(!l.worktree.exists());
+    }
+
+    #[test]
+    fn a_revise_whose_upstack_restack_conflicts_changes_nothing() {
+        // #203: the branch above changes the same lines as the revise.
+        let (_t, work) = repo();
+        let mut w = Window::open(&work).unwrap();
+        fs::write(work.join("b.txt"), "top\n").unwrap();
+        git(&work, &["add", "."]);
+        w.create(Some("top"), Some("top"), false).unwrap();
+        let a = start_inline(
+            &work,
+            StartRequest {
+                from: Some("feat".into()),
+                mode: Mode::Revise,
+                ..req("Tweak b", "printf 'feat 2\\n' > b.txt")
+            },
+        );
+        assert_eq!(a.state, AgentState::Ready, "{a:?}");
+        let w = Window::open(&work).unwrap();
+        let (feat, top) = (w.branch_tip("feat").unwrap(), w.branch_tip("top").unwrap());
+        let tip = w.branch_tip(&a.branch).unwrap();
+        let ws = work.to_string_lossy().into_owned();
+        // Both the branch it is on (`top`) and one checked out elsewhere.
+        for on in ["top", "feat"] {
+            git(&work, &["checkout", "--quiet", on]);
+            let e = workspace::edit_full(
+                &work,
+                &ws,
+                Op::Revise {
+                    branch: "feat".into(),
+                    commit: tip.clone(),
+                    base: feat.clone(),
+                },
+                None,
+                false,
+                workspace::OnConflict::Fail,
+            )
+            .unwrap_err();
+            assert_eq!(e.code(), "conflict", "{e}");
+            let w = Window::open(&work).unwrap();
+            assert_eq!(w.branch_tip("feat").unwrap(), feat, "rolled back ({on})");
+            assert_eq!(w.branch_tip("top").unwrap(), top);
+            assert!(!w.rebase_in_progress());
+        }
+        // Landing hands the conflict to an agent (the default) and lands.
+        set_settings(
+            &work,
+            None,
+            AgentSettings {
+                runner: Some("command".into()),
+                command: Some("true".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (l, out) = land(&work, &a.id).unwrap();
+        assert_eq!(l.state, AgentState::Landed);
+        let v = out.result.unwrap();
+        assert_eq!(v["resolving"][0]["branch"], "top", "{v}");
+        assert_eq!(
+            Window::open(&work).unwrap().branch_tip("feat").unwrap(),
+            tip
+        );
+    }
+
+    #[test]
+    fn a_revise_into_a_dirty_checkout_changes_nothing() {
+        // #203: `feat` is checked out in the workspace, with b.txt edited.
+        let (_t, work) = repo();
+        let a = start_inline(
+            &work,
+            StartRequest {
+                mode: Mode::Revise,
+                ..req("Tweak b", "printf 'feat 2\\n' > b.txt")
+            },
+        );
+        let before = Window::open(&work).unwrap().branch_tip("feat").unwrap();
+        fs::write(work.join("b.txt"), "mine\n").unwrap();
+        let e = land(&work, &a.id).unwrap_err();
+        assert_eq!(e.code(), "dirty_worktree", "{e}");
+        assert!(e.to_string().contains("b.txt"), "{e}");
+        assert_eq!(
+            Window::open(&work).unwrap().branch_tip("feat").unwrap(),
+            before
+        );
+        assert_eq!(fs::read_to_string(work.join("b.txt")).unwrap(), "mine\n");
+        let b = show(&work, &a.id).unwrap().agent;
+        assert_eq!(b.state, AgentState::Ready);
+        assert_eq!(
+            git(&b.worktree, &["symbolic-ref", "--short", "HEAD"]),
+            a.branch
+        );
+        // Changes to other files are no obstacle.
+        git(&work, &["checkout", "--", "b.txt"]);
+        fs::write(work.join("a.txt"), "local\n").unwrap();
+        let (l, _) = land(&work, &a.id).unwrap();
+        assert_eq!(l.state, AgentState::Landed);
+        assert_eq!(fs::read_to_string(work.join("b.txt")).unwrap(), "feat 2\n");
+        assert_eq!(fs::read_to_string(work.join("a.txt")).unwrap(), "local\n");
+    }
+
+    #[test]
+    fn a_landing_of_several_branches_can_be_put_back() {
+        // What `land` does when a later part of a stack of reviews fails.
+        let (_t, work) = repo();
+        git(&work, &["branch", "x", "feat"]);
+        git(&work, &["branch", "y", "feat"]);
+        let ws = work.to_string_lossy().into_owned();
+        let mark = workspace::undo_mark(&work, &ws).unwrap();
+        for (b, p) in [("x", "feat"), ("y", "x")] {
+            let op = Op::Adopt {
+                branch: b.into(),
+                parent: p.into(),
+            };
+            workspace::edit(&work, &ws, op, None, false).unwrap();
+        }
+        assert!(Window::open(&work).unwrap().tracks("y"));
+        workspace::undo_since(&work, &ws, mark).unwrap();
+        let w = Window::open(&work).unwrap();
+        assert!(!w.tracks("x") && !w.tracks("y"));
+        assert!(w.tracks("feat"));
+        // Nothing more to put back.
+        workspace::undo_since(&work, &ws, mark).unwrap();
+        assert!(Window::open(&work).unwrap().tracks("feat"));
+    }
+
+    #[test]
+    fn a_queued_landing_waits_as_landing_and_lands_when_the_queue_runs() {
+        let (_t, work) = repo();
+        let a = start_inline(&work, req("Add c", "printf 'c\\n' > c.txt"));
+        workspace::set_activity(&work, workspace::Activity::AgentRunning, Some("agent:x")).unwrap();
+        let (l, out) = land(&work, &a.id).unwrap();
+        assert_eq!(out.outcome, RequestStatus::Queued);
+        assert_eq!(l.state, AgentState::Landing);
+        assert!(l.worktree.join("c.txt").exists(), "kept until it lands");
+        // Not again, and no follow-ups, while it waits.
+        assert_eq!(land(&work, &a.id).unwrap_err().code(), "not_ready");
+        assert_eq!(
+            reply(&work, &a.id, "more", Path::new("true"))
+                .unwrap_err()
+                .code(),
+            "landing_queued"
+        );
+        assert_eq!(discard(&work, &a.id).unwrap_err().code(), "landing_queued");
+        assert!(!Window::open(&work).unwrap().tracks(&a.branch));
+        // The workspace goes idle: the queue runs and the agent lands.
+        workspace::set_activity(&work, workspace::Activity::Idle, None).unwrap();
+        let b = show(&work, &a.id).unwrap().agent;
+        assert_eq!(b.state, AgentState::Landed, "{b:?}");
+        assert_eq!(b.landed.as_ref().unwrap().outcome, RequestStatus::Applied);
+        assert!(!b.worktree.exists());
+        assert!(Window::open(&work).unwrap().tracks(&a.branch));
     }
 
     #[test]
@@ -3774,6 +4049,7 @@ mod tests {
         // An agent works in the workspace's own checkout: the landing waits.
         workspace::set_activity(&work, workspace::Activity::AgentRunning, Some("agent:x")).unwrap();
         let (l, _) = land(&work, &a.id).unwrap();
+        assert_eq!(l.state, AgentState::Landing);
         let landing = l.landed.unwrap();
         assert_eq!(landing.outcome, RequestStatus::Queued);
         // The request fails when it runs.
@@ -3792,6 +4068,10 @@ mod tests {
         assert!(b.landed.is_none());
         assert_eq!(b.land_error.as_deref(), Some("restack conflict in b.txt"));
         assert!(b.worktree.join("c.txt").exists());
+        assert_eq!(
+            git(&b.worktree, &["symbolic-ref", "--short", "HEAD"]),
+            a.branch
+        );
     }
 
     #[test]

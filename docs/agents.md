@@ -85,12 +85,28 @@ state across three workspaces, plus review comments in every state
 | `stopped` | Stopped | 4th | `land`, `reply` to continue, or `discard` |
 | `queued` | Waiting for a slot | no | nothing: it starts when a slot frees up |
 | `running` | Working | no | watch its last step, or `stop` it |
+| `landing` | Waiting to land | no | nothing: its landing waits in the workspace's edit queue (an agent works in that checkout); `agentvc workspace cancel REQUEST` takes it back |
 | `landed` | Landed | no | review its branch; `reply` (or review comments on that branch) sends it back to revise it |
 | `discarded` | | no | kept for history (`ls --all`) |
 
 An agent is **stale** when its start branch moved after the agent started.
 It can still land as a new branch, and the stack's restack moves it on top.
 A revision of a branch that moved is refused with `branch_moved`.
+
+Landing is all or nothing (#203). It moves (or adds) the branches and
+restacks the ones above; only then is the agent `landed` and its worktree
+removed. When any step fails, the branches are put back, the agent stays as
+it was with its worktree, and the error says why: for example
+`branch_missing` (a tracked branch below was deleted), `conflict` (a branch
+above conflicts and the workspace's `conflicts` setting does not hand it to
+an agent), or `dirty_worktree` (the revised branch is checked out in the
+workspace with local changes to the files it changes). When the
+workspace's edit queue holds the landing, the agent is `landing`, keeps its
+worktree, and `reply`/`discard` get `landing_queued`; once the queued edit
+runs it becomes `landed`, or goes back to its earlier state with the reason
+in `land_error` if the edit failed or was cancelled. `land_incomplete`
+means a later branch of a stack of reviews failed and putting the earlier
+ones back failed too (see `agentvc stack undo --list`).
 
 Processes. The runner and the check each run in their own process group,
 recorded as the agent's `child_pid`. `stop` sends the group SIGTERM, then
@@ -249,4 +265,6 @@ says how to allow it.
 `allow_required`, `not_running`, `not_ready`, `nothing_to_land`,
 `branch_moved`, `agent_closed`, `not_an_agent`, `remote_agents_off`,
 `bad_setting`, `command_required`, `remote_shell_off`, `message_required`,
-`bad_branch`, `branch_exists`, `nothing_to_commit`, `landing_queued`.
+`bad_branch`, `branch_exists`, `nothing_to_commit`, `landing_queued`,
+`land_incomplete`; a failed landing also passes on the stack's codes
+(`branch_missing`, `conflict`, `dirty_worktree`, ...).

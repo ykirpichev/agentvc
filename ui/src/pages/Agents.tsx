@@ -164,7 +164,7 @@ function Actions({ a, compact = false }: { a: Agent; compact?: boolean }) {
           Stop
         </button>
       )}
-      {a.state !== 'landed' && a.state !== 'discarded' && (
+      {a.state !== 'landed' && a.state !== 'landing' && a.state !== 'discarded' && (
         <button type="button" className="btn btn-ghost" disabled={busy} title="Throw away its worktree and branch" onClick={() => void act(() => api.agentDiscard(a.id), `Discarded ${a.title}.`)}>
           Discard
         </button>
@@ -221,7 +221,7 @@ function ResolveActions({ a, compact, done }: { a: Agent; compact: boolean; done
           Resolve myself
         </button>
       )}
-      {a.state !== 'landed' && a.state !== 'discarded' && (
+      {a.state !== 'landed' && a.state !== 'landing' && a.state !== 'discarded' && (
         <button type="button" className="btn btn-ghost" disabled={busy} title={`Throw the resolution away; ${a.start.branch} stays where it was`} onClick={() => void act(() => api.agentDiscard(a.id), `Discarded; ${a.start.branch} stays where it was.`)}>
           Discard
         </button>
@@ -848,7 +848,9 @@ export function AgentPage() {
             </>
           ) : null}
           {a.landed
-            ? ` · landed ${a.landed.automatic ? 'automatically ' : ''}on ${a.landed.branch}${a.landed.outcome === 'queued' ? ' (waiting for that workspace)' : ''}`
+            ? a.landed.outcome === 'queued'
+              ? ` · waiting to land on ${a.landed.branch} (that workspace is busy)`
+              : ` · landed ${a.landed.automatic ? 'automatically ' : ''}on ${a.landed.branch}`
             : ''}
           {(a.state !== 'discarded' || a.result?.commit) && (
             <>

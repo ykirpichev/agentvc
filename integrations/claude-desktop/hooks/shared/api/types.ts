@@ -699,6 +699,7 @@ export type AgentState =
   | 'tests_failing'
   | 'failed'
   | 'stopped'
+  | 'landing'
   | 'landed'
   | 'discarded'
 
@@ -749,7 +750,7 @@ export interface Agent {
   result: { commit: string | null; files: number; insertions: number; deletions: number; paths: string[]; changes?: { path: string; kind: ChangeKind }[] } | null
   error: string | null
   /** `automatic`: auto-land put it there when the agent finished. */
-  landed: { outcome: 'applied' | 'queued'; request_id: string; branch: string; at: number; automatic?: boolean } | null
+  landed: { outcome: 'applied' | 'queued'; request_id: string; branch: string; at: number; automatic?: boolean; from?: AgentState; head?: string } | null
   /** Lands by itself when a turn ends with its checks passing. */
   auto_land?: boolean
   /** Why the last automatic landing did not happen (it waits for Land). */
