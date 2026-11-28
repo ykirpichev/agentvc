@@ -90,6 +90,22 @@ until you accept.
 Without `--resolve` or `--keep-conflicts` the command line still fails with
 `conflict` and changes nothing, so scripts never start an agent by surprise.
 
+### Git LFS files
+
+Repositories that keep files in Git LFS work as usual (#79): workspaces, agent
+worktrees and `workspace new` check out the real content, commits store LFS
+pointers and push their objects through git's own `pre-push` hook, and the
+review UI shows and diffs the content, not the pointer.
+
+Restacks merge an LFS file by its content, not its pointer lines. A text file
+(up to 16 MiB) gets the same auto-resolution as any other file, and a real clash
+gets markers around its content, both with `--keep-conflicts` and in a resolve
+agent's worktree; `git add` stores the resolution as a pointer again. A binary
+LFS file can't be merged: `--keep-conflicts` leaves the trunk's side in the
+file, as git does for binary files, and a resolve agent is told to keep one side
+with `git checkout <commit> -- <path>`. Content not in the local LFS store is
+fetched with `git lfs smudge`; if that fails the file stays a conflict.
+
 ## Commands
 
 | Command | Does |

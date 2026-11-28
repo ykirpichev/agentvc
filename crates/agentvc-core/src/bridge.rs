@@ -141,7 +141,10 @@ fn write_path(space: &Space, root: &Path, rel: &str, want: Option<(Mode, Oid)>) 
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).at(parent)?;
     }
-    let data = space.objects().read_blob(&oid)?;
+    let data = match mode {
+        Mode::Symlink => space.objects().read_blob(&oid)?,
+        _ => crate::lfs::Smudger::new(root).smudge(rel, space.objects().read_blob(&oid)?),
+    };
     match mode {
         Mode::Symlink => {
             let target = String::from_utf8_lossy(&data).into_owned();

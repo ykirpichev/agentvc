@@ -15,7 +15,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::error::{IoContext, Result};
 use crate::objects::{Mode, Oid};
 
-const HEADER: &str = "agentvc-index v1";
+// v2: LFS files are captured as pointers (#79); v1 entries may hold content.
+const HEADER: &str = "agentvc-index v2";
 
 /// Entries modified this close to (or after) the index write are not trusted.
 pub const RACY_WINDOW_NS: i128 = 2_000_000_000;

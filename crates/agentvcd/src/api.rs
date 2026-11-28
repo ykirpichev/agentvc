@@ -565,6 +565,12 @@ struct FileQuery {
 }
 
 #[derive(Serialize)]
+struct LfsInfo {
+    oid: String,
+    size: u64,
+}
+
+#[derive(Serialize)]
 struct FileResponse {
     #[serde(rename = "ref")]
     r#ref: String,
@@ -581,6 +587,11 @@ struct FileResponse {
     too_large: bool,
     /// UTF-8 text, or null for binary and oversized files.
     content: Option<String>,
+    /// Set for a Git LFS file: git stores this pointer, and `content` is
+    /// what it points to, or the pointer itself when the content is not in
+    /// the local LFS store.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lfs: Option<LfsInfo>,
 }
 
 fn mode_name(m: Mode) -> &'static str {
@@ -633,7 +644,10 @@ async fn file(State(st): State<AppState>, Query(q): Query<FileQuery>) -> ApiResu
                 id: format!("{}:{}", q.r#ref, q.path),
             };
             let (mode, oid) = lookup(s, &tree, &q.path)?.ok_or_else(not_found)?;
-            let data = s.objects().read_blob(&oid)?;
+            // Git LFS (#79): show the content, not the pointer, when the
+            // local LFS store has it.
+            let (data, lfs) =
+                agentvc_core::lfs::Smudger::new(s.workdir()).show(s.objects().read_blob(&oid)?);
             let size = data.len();
             let too_large = size > MAX_FILE_BYTES;
             let text = if too_large {
@@ -654,6 +668,10 @@ async fn file(State(st): State<AppState>, Query(q): Query<FileQuery>) -> ApiResu
                 binary: !too_large && text.is_none(),
                 too_large,
                 content: text,
+                lfs: lfs.map(|p| LfsInfo {
+                    oid: p.oid,
+                    size: p.size,
+                }),
             }))
         })
         .await??;

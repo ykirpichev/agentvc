@@ -177,6 +177,11 @@ export interface FileResponse {
   binary: boolean
   too_large: boolean
   content: string | null
+  /**
+   * Set for a Git LFS file: the pointer git stores. `content` is what it
+   * points to, or the pointer text when the local LFS store lacks it.
+   */
+  lfs?: { oid: string; size: number }
 }
 
 /**

@@ -26,6 +26,7 @@ pub mod hooks;
 pub mod import;
 pub mod index;
 pub mod land;
+pub mod lfs;
 pub mod objects;
 pub mod overlaps;
 #[cfg(target_os = "linux")]

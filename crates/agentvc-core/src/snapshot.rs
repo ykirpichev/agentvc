@@ -131,26 +131,66 @@ pub fn capture_with_modes(
         return Err(e);
     }
 
-    for (rel, is_symlink, meta) in found.into_inner().expect("lock") {
-        let path = dir.join(&rel);
-        let mode = if is_symlink {
-            Mode::Symlink
-        } else {
+    // Path, symlink, mode, stat and the blob id the stat index trusts.
+    let found: Vec<(PathBuf, String, bool, Mode, Stat, Option<Oid>)> = found
+        .into_inner()
+        .expect("lock")
+        .into_iter()
+        .map(|(rel, is_symlink, meta)| {
             let key = rel.to_string_lossy().replace('\\', "/");
-            match (mode_from_meta(&meta), previous.get(&key)) {
-                (Mode::File, Some((m @ (Mode::Executable | Mode::Symlink), _))) => *m,
-                (m, _) => m,
-            }
-        };
-        let stat = Stat::of(&meta, mode);
-        let cached = index.lookup(&rel, &stat);
+            let mode = if is_symlink {
+                Mode::Symlink
+            } else {
+                match (mode_from_meta(&meta), previous.get(&key)) {
+                    (Mode::File, Some((m @ (Mode::Executable | Mode::Symlink), _))) => *m,
+                    (m, _) => m,
+                }
+            };
+            let stat = Stat::of(&meta, mode);
+            let cached = index.lookup(&rel, &stat);
+            (rel, key, is_symlink, mode, stat, cached)
+        })
+        .collect();
+    // Git LFS (#79): files git keeps as pointers are captured as those
+    // pointers, so trees match git's and a checkout's content never looks
+    // changed against its commit. Looked up only when a `.gitattributes`
+    // mentions LFS, and only for files that are hashed again.
+    let lfs = found
+        .iter()
+        .any(|(rel, _, link, ..)| {
+            !link
+                && rel.file_name().is_some_and(|n| n == ".gitattributes")
+                && fs::read_to_string(dir.join(rel))
+                    .is_ok_and(|t| crate::lfs::attributes_mention_lfs(&t))
+        })
+        .then(|| crate::lfs::Lfs::open(dir))
+        .flatten();
+    let lfs_tracked = match &lfs {
+        Some(l) => l.tracked(
+            &found
+                .iter()
+                .filter(|(_, _, link, _, _, cached)| !link && cached.is_none())
+                .map(|(_, key, ..)| key.clone())
+                .collect::<Vec<_>>(),
+        ),
+        None => Default::default(),
+    };
+
+    for (rel, key, is_symlink, mode, stat, cached) in found {
+        let path = dir.join(&rel);
         let oid = match cached {
             Some(oid) => oid,
             None if is_symlink => {
                 let target = fs::read_link(&path).at(&path)?;
                 store.write_blob(target.to_string_lossy().as_bytes())?
             }
-            None => store.write_blob(&fs::read(&path).at(&path)?)?,
+            None => {
+                let data = fs::read(&path).at(&path)?;
+                match &lfs {
+                    Some(l) if lfs_tracked.contains(&key) => store.write_blob(&l.clean(&data))?,
+                    _ => store.write_blob(&data)?,
+                }
+            }
         };
         index.record(rel.clone(), stat, oid, cached.is_some());
         files.insert(rel, (mode, oid));
@@ -254,15 +294,28 @@ pub fn tree_from_files(store: &ObjectStore, files: &BTreeMap<String, (Mode, Oid)
     build_tree(store, &files, Path::new(""))
 }
 
-/// Write the tree `oid` out into `dest`, which must not exist yet.
+/// Write the tree `oid` out into `dest`, which must not exist yet. Git LFS
+/// pointers are written as their content where it can be had (#79).
 pub fn materialize(store: &ObjectStore, oid: &Oid, dest: &Path) -> Result<()> {
+    let lfs = crate::lfs::Smudger::new(store.root());
+    materialize_into(store, oid, dest, "", &lfs)
+}
+
+fn materialize_into(
+    store: &ObjectStore,
+    oid: &Oid,
+    dest: &Path,
+    prefix: &str,
+    lfs: &crate::lfs::Smudger,
+) -> Result<()> {
     fs::create_dir_all(dest).at(dest)?;
     for e in store.read_tree(oid)? {
         let path = dest.join(&e.name);
+        let rel = format!("{prefix}{}", e.name);
         match e.mode {
-            Mode::Tree => materialize(store, &e.oid, &path)?,
+            Mode::Tree => materialize_into(store, &e.oid, &path, &format!("{rel}/"), lfs)?,
             Mode::File | Mode::Executable => {
-                fs::write(&path, store.read_blob(&e.oid)?).at(&path)?;
+                fs::write(&path, lfs.smudge(&rel, store.read_blob(&e.oid)?)).at(&path)?;
                 #[cfg(unix)]
                 if e.mode == Mode::Executable {
                     use std::os::unix::fs::PermissionsExt;
@@ -485,7 +538,7 @@ mod tests {
         // Age the index so entries are not racy, then capture again.
         let mut text = fs::read_to_string(&idx).unwrap();
         let header_end = text.find('\n').unwrap();
-        text.replace_range(..header_end, "agentvc-index v1 99999999999999999999");
+        text.replace_range(..header_end, "agentvc-index v2 99999999999999999999");
         fs::write(&idx, &text).unwrap();
         let mut loaded = StatIndex::load(&idx);
         let rel = Path::new("src/lib.rs");
