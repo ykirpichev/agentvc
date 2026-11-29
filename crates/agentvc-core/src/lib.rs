@@ -33,6 +33,7 @@ pub mod overlaps;
 pub mod overlay;
 pub mod overview;
 pub mod patch;
+pub mod prdesc;
 pub mod query;
 pub mod rebase;
 pub mod relay;

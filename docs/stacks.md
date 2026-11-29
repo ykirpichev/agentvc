@@ -202,6 +202,24 @@ recorded.
 
 ## Pull requests
 
+Each PR body has two parts `submit` rewrites every time, each between HTML
+comment markers so text you write outside them stays:
+
+- **Stack**: every PR of the stack, bottom first, this one marked. PRs of the
+  stack that already merged stay at the top, marked merged, so an upper PR
+  still links back to them after `stack merge` (which re-submits the rest).
+- **Summary**: what the branch changes and why. When an agent did the work
+  (its commits carry `Agent: agN`), this is the report the agent ended its
+  last turn with, then what it was asked (each follow-up once), earlier
+  turns folded; otherwise the commit messages, each once. Then the files
+  changed with line counts, the agent's check result, and the distinct
+  commit subjects. A body without summary markers that someone wrote by
+  hand is left alone; one older versions generated (only commit subjects)
+  gets a summary.
+
+Agent commits say what each turn did: the subject is that turn's ask (the
+first prompt, then each follow-up) and the body the agent's report.
+
 `submit` pushes the branches that changed, all at once (`--atomic`), with a
 lease on what this window last pushed: if anyone else pushed to one of them
 (a teammate, or the restack Action), nothing is pushed and the command fails
