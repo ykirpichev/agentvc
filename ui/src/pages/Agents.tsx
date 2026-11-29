@@ -15,7 +15,7 @@ import { Markdown } from '../components/Markdown'
 import { ReviewBar, ThreadList } from '../components/Comments'
 import { scrollToThread, useThreads } from '../core/comments'
 import { useToast } from '../components/Toaster'
-import { agentLink, agentState, agentsOn, canFollowUp, CLAUDE_MODELS, CONFLICT_WORDS, DEFAULT_PERMISSIONS, modelLabel, needsYou, PERMISSION_CHIP, PERMISSION_HELP, PERMISSION_WORDS, PERMISSIONS_LINK, resultWords, RUNNER_MODELS, RUNNER_WORDS, settingsLine, TOOL_MODEL_HOME, working } from '../core/agents'
+import { agentLink, agentState, agentsOn, canFollowUp, CLAUDE_MODELS, CONFLICT_WORDS, DEFAULT_PERMISSIONS, effortLabel, modelLabel, needsYou, PERMISSION_CHIP, PERMISSION_HELP, PERMISSION_WORDS, PERMISSIONS_LINK, resultWords, RUNNER_EFFORTS, RUNNER_MODELS, RUNNER_WORDS, settingsLine, TOOL_MODEL_HOME, working } from '../core/agents'
 import { ChipMenu, type MenuEntry } from '../components/ChipMenu'
 import { Icon } from '../components/Icon'
 import { branchLink } from '../core/links'
@@ -455,6 +455,7 @@ export function StartAgent({
   const [runnerPick, setRunner] = useState<AgentRunner | ''>('')
   const [model, setModel] = useState('')
   const [otherModel, setOtherModel] = useState(false)
+  const [effort, setEffort] = useState('')
   const [permissions, setPermissions] = useState<AgentPermissions | ''>('')
   const [check, setCheck] = useState('')
   const [checkOpen, setCheckOpen] = useState(false)
@@ -481,6 +482,7 @@ export function StartAgent({
         mode,
         runner: runnerPick || undefined,
         model: model.trim() || undefined,
+        effort: effort && RUNNER_EFFORTS[runner]?.some((e) => e.id === effort) ? effort : undefined,
         permissions: runner === 'claude' && permissions ? permissions : undefined,
         check: check.trim() || undefined,
         auto_land: autoLandPick,
@@ -509,8 +511,37 @@ export function StartAgent({
     setRunner(r === wsRunner ? '' : r)
     setModel(m)
     setOtherModel(other)
+    // Levels differ between runners: keep a pick only where it exists.
+    if (!RUNNER_EFFORTS[r]?.some((e) => e.id === effort)) setEffort('')
   }
-  const modelEntries: MenuEntry[] = runners.flatMap((r, i): MenuEntry[] => {
+  // Effort first, like Cursor's model menu: for the runner in use only.
+  const efforts = RUNNER_EFFORTS[runner] ?? []
+  const wsEffort = runner === wsRunner ? (settings?.effort ?? data.data?.defaults.effort) : undefined
+  const toolEffort = data.data?.tool_efforts?.[runner]
+  const defaultEffort = wsEffort ?? toolEffort?.effort
+  const effortEntries: MenuEntry[] = efforts.length
+    ? [
+        { kind: 'header', text: 'Effort' },
+        {
+          key: 'effort:',
+          label: 'Default',
+          detail: defaultEffort ? effortLabel(runner, defaultEffort) : `${RUNNER_WORDS[runner]}'s own`,
+          title: wsEffort ? "The workspace's effort" : toolEffort ? `From ${toolEffort.source}` : `${RUNNER_WORDS[runner]} decides`,
+          checked: effort === '',
+          onSelect: () => setEffort(''),
+        },
+        ...efforts.map((e) => ({
+          key: `effort:${e.id}`,
+          label: e.label,
+          detail: e.detail,
+          title: runner === 'claude' ? `claude --effort ${e.id}` : `model_reasoning_effort = ${e.id}`,
+          checked: effort === e.id,
+          onSelect: () => setEffort(e.id),
+        })),
+        { kind: 'sep' },
+      ]
+    : []
+  const modelEntries: MenuEntry[] = [...effortEntries, ...runners.flatMap((r, i): MenuEntry[] => {
     const here = runner === r
     const inherited = r === wsRunner ? settings?.model : undefined
     const def = modelChip(r, '', inherited, r === wsRunner ? data.data?.defaults.model : undefined, tools?.[r])
@@ -547,9 +578,12 @@ export function StartAgent({
             },
           ]),
     ]
-  })
+  })]
   const chip = modelChip(runner, model, runner === wsRunner ? settings?.model : undefined, runner === wsRunner ? data.data?.defaults.model : undefined, tools?.[runner])
-  const modelLabelText = runner === 'claude' ? chip.label : `${chip.label === 'Default' ? RUNNER_WORDS[runner] : `${chip.label} · ${RUNNER_WORDS[runner]}`}`
+  const shownEffort = effort || (efforts.length ? defaultEffort : undefined)
+  const modelLabelText =
+    (runner === 'claude' ? chip.label : chip.label === 'Default' ? RUNNER_WORDS[runner] : `${chip.label} · ${RUNNER_WORDS[runner]}`) +
+    (shownEffort ? ` · ${effortLabel(runner, shownEffort)}` : '')
 
   const permEntries: MenuEntry[] = [
     {
@@ -828,7 +862,7 @@ export function AgentSettingsForm({ workspace }: { workspace: string }) {
   const [busy, setBusy] = useState(false)
   if (data.error) return <ErrorNote error={data.error} />
   if (!data.data) return <Skeleton rows={2} />
-  const { settings, defaults, machine_limit, tool_models } = data.data
+  const { settings, defaults, machine_limit, tool_models, tool_efforts } = data.data
   const s = draft ?? settings
   const set = (patch: Partial<AgentSettings>) => setDraft({ ...s, ...patch })
   const runner = s.runner ?? defaults.runner ?? 'claude'
@@ -908,6 +942,34 @@ export function AgentSettingsForm({ workspace }: { workspace: string }) {
             fallback={defaultModel(runner, defaults.model, tool)}
           />
         </Setting>
+        {RUNNER_EFFORTS[runner] && (
+          <Setting
+            id={id('effort')}
+            name="Effort"
+            help={
+              runner === 'claude' ? (
+                <>
+                  How hard the model thinks (<code>claude --effort</code>). Default is your Claude Code setting
+                  {tool_efforts?.claude ? `, now ${tool_efforts.claude.effort} from ${tool_efforts.claude.source}` : ''}.
+                </>
+              ) : (
+                <>
+                  Codex's <code>model_reasoning_effort</code>. Default is your <code>config.toml</code>
+                  {tool_efforts?.codex ? `, now ${tool_efforts.codex.effort}` : ''}.
+                </>
+              )
+            }
+          >
+            <Select id={id('effort')} value={s.effort ?? ''} disabled={!steer} onChange={(v) => set({ effort: v || undefined })}>
+              <option value="">Default ({defaults.effort ?? tool_efforts?.[runner]?.effort ?? `${RUNNER_WORDS[runner]}'s own`})</option>
+              {RUNNER_EFFORTS[runner]!.map((e) => (
+                <option key={e.id} value={e.id}>
+                  {e.label}
+                </option>
+              ))}
+            </Select>
+          </Setting>
+        )}
         <Setting id={id('check')} name="Check command" help="Runs when an agent stops; a failure shows on the agent's page.">
           <input id={id('check')} {...txt('check')} placeholder={defaults.check ?? 'none, e.g. cargo test'} />
         </Setting>

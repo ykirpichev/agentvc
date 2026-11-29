@@ -65,9 +65,12 @@ losing track of them.
 - **Branch page** (click a branch or main): **Start agent**, a prompt box
   like the chat composers of Cursor, Claude Code and Codex. Enter starts the
   agent, Shift+Enter adds a line (Cmd/Ctrl+Enter also starts). Chips under
-  the prompt pick, for this agent only: the model (one menu grouped by
-  runner; picking a Codex or Cursor model switches the runner; "Default" is
-  the model you picked in that tool), the permission level (Claude Code), and
+  the prompt pick, for this agent only: the model and its effort (one menu
+  grouped by runner; picking a Codex or Cursor model switches the runner;
+  "Default" is what you picked in that tool; effort is Claude Code's
+  `--effort`, low to max, or Codex's `model_reasoning_effort`, minimal to
+  xhigh, and defaults to Claude Code's `effortLevel` /
+  `CLAUDE_CODE_EFFORT_LEVEL` or Codex's `config.toml`), the permission level (Claude Code), and
   the result (new branch on top or a new version of this branch, landing by
   itself when checks pass, a check command). The workspace's defaults are
   under **Agent settings**, folded at the bottom of the main page. The page
@@ -240,6 +243,7 @@ Repo-wide defaults and the machine's cap:
 | `git config` | Default | Meaning |
 | --- | --- | --- |
 | `agentvc.agent-check` | none | check command run when an agent stops, e.g. `cargo test --workspace` |
+| `agentvc.agent-effort` | none | effort level: `--effort` for Claude Code, `model_reasoning_effort` for Codex |
 | `agentvc.agent-runner`, `-model`, `-permissions`, `-sandbox`, `-command`, `-auto-land` | | defaults for the workspace settings above |
 | `agentvc.agents-max` | 8 | safety cap: agents working at once on this machine across all workspaces and repos (slots in `$AGENTVC_HOME/agent-slots`, default `~/.agentvc`); the rest wait as `queued` |
 | `agentvc.agents-stall-after` | `15m` | a `running` agent whose runner wrote nothing for this long is marked `stalled` and shows in Needs you; `0` turns it off |

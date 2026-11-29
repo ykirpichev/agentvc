@@ -88,6 +88,8 @@ pub const DEFAULT_PERMISSIONS: &str = "auto";
 pub const DEFAULT_AUTO_LAND: bool = true;
 /// What conflicts do, the default first.
 pub const CONFLICTS: &[&str] = &["agent", "manual"];
+/// Effort levels: Claude Code's (low..max) and Codex's (minimal..xhigh).
+pub const EFFORTS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "max"];
 
 /// Claude Code's `--permission-mode` for an agentvc permission level.
 pub fn claude_permission_mode(level: Option<&str>) -> &'static str {
@@ -113,6 +115,11 @@ pub struct AgentSettings {
     pub command: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// How hard the model thinks: Claude Code's `--effort` (low, medium,
+    /// high, xhigh, max), Codex's `model_reasoning_effort` (minimal, low,
+    /// medium, high, xhigh). Unset: the tool's own setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// Check command run when an agent stops.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check: Option<String>,
@@ -416,6 +423,9 @@ pub struct Agent {
     pub command: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Effort level passed to the runner; unset uses the tool's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     /// Check command run when it stops.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check: Option<String>,
@@ -869,6 +879,8 @@ pub struct StartRequest {
     pub prompt: String,
     pub mode: Mode,
     pub model: Option<String>,
+    /// Effort level; defaults to the workspace's, then the tool's own.
+    pub effort: Option<String>,
     /// Check command; defaults to `git config agentvc.agent-check`.
     pub check: Option<String>,
     /// A shell command to run instead of Claude Code.
@@ -904,6 +916,9 @@ impl AgentSettings {
         if let Some(p) = &self.permissions {
             check_choice("permissions", p, PERMISSIONS)?;
         }
+        if let Some(e) = &self.effort {
+            check_choice("effort", e, EFFORTS)?;
+        }
         if let Some(c) = &self.conflicts {
             check_choice("conflicts", c, CONFLICTS)?;
         }
@@ -919,6 +934,7 @@ impl AgentSettings {
             runner: self.runner.clone().or_else(|| under.runner.clone()),
             command: self.command.clone().or_else(|| under.command.clone()),
             model: self.model.clone().or_else(|| under.model.clone()),
+            effort: self.effort.clone().or_else(|| under.effort.clone()),
             check: self.check.clone().or_else(|| under.check.clone()),
             permissions: self
                 .permissions
@@ -938,6 +954,7 @@ fn repo_defaults(w: &Window) -> AgentSettings {
         runner: config(w, "agentvc.agent-runner"),
         command: config(w, "agentvc.agent-command"),
         model: config(w, "agentvc.agent-model"),
+        effort: config(w, "agentvc.agent-effort"),
         check: config(w, "agentvc.agent-check"),
         permissions: config(w, "agentvc.agent-permissions"),
         sandbox: config(w, "agentvc.agent-sandbox").map(|v| v == "true"),
@@ -962,6 +979,9 @@ pub struct WorkspaceAgentSettings {
     /// The model each runner's own tool picks when no model is set (Claude
     /// Code's `/model`, Codex's `config.toml`), keyed by runner.
     pub tool_models: std::collections::BTreeMap<String, crate::tool_model::ToolModel>,
+    /// The effort each runner's own tool uses when none is set (Claude
+    /// Code's `effortLevel`, Codex's `model_reasoning_effort`).
+    pub tool_efforts: std::collections::BTreeMap<String, crate::tool_model::ToolEffort>,
 }
 
 /// The agent settings of `workspace` (id, name or directory; default: the
@@ -980,6 +1000,7 @@ pub fn settings(cwd: &Path, workspace: Option<&str>) -> Result<WorkspaceAgentSet
         defaults: repo_defaults(&w),
         machine_limit: limit(&w),
         tool_models: crate::tool_model::tool_models(&ws.path),
+        tool_efforts: crate::tool_model::tool_efforts(&ws.path),
     })
 }
 
@@ -994,6 +1015,7 @@ pub fn set_settings(
         runner: blank(new.runner),
         command: blank(new.command),
         model: blank(new.model),
+        effort: blank(new.effort),
         check: blank(new.check),
         permissions: blank(new.permissions),
         sandbox: new.sandbox,
@@ -1169,6 +1191,7 @@ fn start_inner(
             .or_else(|| req.command.as_ref().map(|_| "command".to_string())),
         command: req.command.clone(),
         model: req.model.clone(),
+        effort: req.effort.clone(),
         check: req.check.clone(),
         permissions: req.permissions.clone(),
         sandbox: None,
@@ -1334,6 +1357,7 @@ fn start_inner(
         setup_from: Some(canon(&ws.path)),
         claude_mode: None,
         model: eff.model.clone(),
+        effort: eff.effort.clone(),
         check: eff.check.clone(),
         machine: workspace::machine(),
         state: AgentState::Queued,
@@ -1519,6 +1543,7 @@ pub fn start_resolve(
         prompt: resolve_prompt(h, &binary_lfs),
         mode: Mode::Resolve,
         model: None,
+        effort: None,
         check: None,
         command: None,
         runner: None,
@@ -2916,7 +2941,7 @@ fn on_stream_line(dir: &Path, line: &str, st: &mut Stream) {
 }
 
 /// The Codex CLI, non-interactive. `AGENTVC_CODEX` names another program.
-const CODEX: &str = r#"exec "${AGENTVC_CODEX:-codex}" exec --full-auto ${AGENTVC_AGENT_MODEL:+-m "$AGENTVC_AGENT_MODEL"} "$AGENTVC_AGENT_PROMPT""#;
+const CODEX: &str = r#"exec "${AGENTVC_CODEX:-codex}" exec --full-auto ${AGENTVC_AGENT_MODEL:+-m "$AGENTVC_AGENT_MODEL"} ${AGENTVC_AGENT_EFFORT:+-c "model_reasoning_effort=\"$AGENTVC_AGENT_EFFORT\""} "$AGENTVC_AGENT_PROMPT""#;
 /// The Cursor CLI in print mode. `AGENTVC_CURSOR` names another program.
 const CURSOR: &str = r#"exec "${AGENTVC_CURSOR:-cursor-agent}" -p --force --output-format text ${AGENTVC_AGENT_MODEL:+--model "$AGENTVC_AGENT_MODEL"} "$AGENTVC_AGENT_PROMPT""#;
 
@@ -2933,6 +2958,7 @@ fn turn_command(a: &Agent, dir: &Path, exe: &Path, prompt: &str) -> Command {
             c.arg("-c").arg(script);
             c.env("AGENTVC_AGENT_PROMPT", prompt)
                 .env("AGENTVC_AGENT_MODEL", a.model.as_deref().unwrap_or(""))
+                .env("AGENTVC_AGENT_EFFORT", a.effort.as_deref().unwrap_or(""))
                 .env("AGENTVC_BIN", exe);
             c
         }
@@ -2982,6 +3008,9 @@ fn turn_command(a: &Agent, dir: &Path, exe: &Path, prompt: &str) -> Command {
             }
             if let Some(m) = &a.model {
                 c.arg("--model").arg(m);
+            }
+            if let Some(e) = &a.effort {
+                c.arg("--effort").arg(e);
             }
             c
         }
@@ -3854,6 +3883,7 @@ mod tests {
             prompt: prompt.into(),
             mode: Mode::New,
             model: None,
+            effort: None,
             check: None,
             command: Some(command.into()),
             runner: None,
@@ -3906,6 +3936,7 @@ mod tests {
                 command: Some("printf 'ws\\n' > ws.txt".into()),
                 check: Some("grep -q ws ws.txt".into()),
                 model: Some("  ".into()),
+                effort: None,
                 permissions: Some("edits".into()),
                 sandbox: Some(true),
                 max: Some(2),
@@ -4853,6 +4884,7 @@ echo '{"type":"result","total_cost_usd":0.25,"num_turns":3,"is_error":false,"res
             &StartRequest {
                 runner: None,
                 permissions: None,
+                effort: Some("high".into()),
                 exe: PathBuf::from("true"),
                 ..req("Stream", "true")
             },
@@ -4884,6 +4916,7 @@ echo '{"type":"result","total_cost_usd":0.25,"num_turns":3,"is_error":false,"res
         let args: Vec<&str> = args.lines().collect();
         let after = |flag: &str| args[args.iter().position(|a| *a == flag).unwrap() + 1];
         assert_eq!(after("--permission-mode"), "auto");
+        assert_eq!(after("--effort"), "high");
         let settings: Value = serde_json::from_str(after("--settings")).unwrap();
         assert!(settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
             .as_str()
@@ -5034,6 +5067,53 @@ echo '{"type":"result","total_cost_usd":0.1,"num_turns":2,"is_error":false,"resu
             ]
         );
         assert!(live_text(&dir).is_none(), "nothing streams once it stopped");
+    }
+
+    #[test]
+    fn codex_gets_model_and_reasoning_effort() {
+        let t = tempfile::tempdir().unwrap();
+        let fake = t.path().join("fake-codex");
+        fs::write(&fake, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
+        Command::new("chmod").arg("+x").arg(&fake).status().unwrap();
+        let run = |effort: &str| {
+            let out = Command::new("sh")
+                .arg("-c")
+                .arg(CODEX)
+                .env("AGENTVC_CODEX", &fake)
+                .env("AGENTVC_AGENT_MODEL", "gpt-5.1-codex")
+                .env("AGENTVC_AGENT_EFFORT", effort)
+                .env("AGENTVC_AGENT_PROMPT", "do it")
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap()
+        };
+        assert_eq!(
+            run("high").lines().collect::<Vec<_>>(),
+            [
+                "exec",
+                "--full-auto",
+                "-m",
+                "gpt-5.1-codex",
+                "-c",
+                "model_reasoning_effort=\"high\"",
+                "do it"
+            ]
+        );
+        assert!(!run("").contains("model_reasoning_effort"));
+    }
+
+    #[test]
+    fn effort_must_be_a_known_level() {
+        let bad = AgentSettings {
+            effort: Some("ultra".into()),
+            ..Default::default()
+        };
+        assert!(bad.validate().is_err());
+        let ok = AgentSettings {
+            effort: Some("xhigh".into()),
+            ..Default::default()
+        };
+        assert!(ok.validate().is_ok());
     }
 
     /// `feat` also changes a.txt, and origin/main changes the same line.

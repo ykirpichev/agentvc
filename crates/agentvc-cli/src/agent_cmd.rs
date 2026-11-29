@@ -28,6 +28,11 @@ pub enum AgentCmd {
         revise: bool,
         #[arg(long)]
         model: Option<String>,
+        /// How hard the model thinks: low, medium, high, xhigh or max
+        /// (Claude Code); minimal to xhigh (Codex). Defaults to the
+        /// workspace's, then the tool's own setting.
+        #[arg(long)]
+        effort: Option<String>,
         /// Check command run when the agent stops. Defaults to the
         /// workspace's, then `git config agentvc.agent-check`.
         #[arg(long)]
@@ -184,6 +189,7 @@ pub fn run(cwd: &Path, cmd: AgentCmd) -> anyhow::Result<(Value, String)> {
             at,
             revise,
             model,
+            effort,
             check,
             command,
             runner,
@@ -201,6 +207,7 @@ pub fn run(cwd: &Path, cmd: AgentCmd) -> anyhow::Result<(Value, String)> {
                     prompt: prompt.join(" "),
                     mode: if revise { Mode::Revise } else { Mode::New },
                     model,
+                    effort,
                     check,
                     command,
                     runner,

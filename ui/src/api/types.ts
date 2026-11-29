@@ -828,6 +828,7 @@ export interface StartAgent {
   prompt: string
   mode: 'new' | 'revise'
   model?: string
+  effort?: string
   check?: string
   runner?: AgentRunner
   permissions?: AgentPermissions
@@ -843,6 +844,8 @@ export interface AgentSettings {
   runner?: AgentRunner
   command?: string
   model?: string
+  /** Claude Code's --effort, Codex's model_reasoning_effort; unset: the tool's own. */
+  effort?: string
   check?: string
   permissions?: AgentPermissions
   /** Claude Code: run commands in its sandbox (writes only in the worktree). */
@@ -863,6 +866,14 @@ export interface WorkspaceAgentSettings {
   machine_limit: number
   /** The model each runner's own tool picks when none is set (Claude Code's /model), by runner. */
   tool_models?: Partial<Record<AgentRunner, ToolModel>>
+  /** The effort each tool uses when none is set, and where it was found. */
+  tool_efforts?: Partial<Record<AgentRunner, ToolEffort>>
+}
+
+/** A tool's own effort setting, e.g. effortLevel in ~/.claude/settings.json. */
+export interface ToolEffort {
+  effort: string
+  source: string
 }
 
 /** A tool's own model choice and where it was found, e.g. ~/.claude/settings.json. */

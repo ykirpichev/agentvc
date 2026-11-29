@@ -164,6 +164,32 @@ export const RUNNER_MODELS: Partial<Record<AgentRunner, ModelChoice[]>> = {
   ],
 }
 
+/**
+ * Effort levels each runner takes: Claude Code's `--effort`, Codex's
+ * `model_reasoning_effort`. Cursor's agent CLI has none (its models carry it).
+ */
+export const RUNNER_EFFORTS: Partial<Record<AgentRunner, ModelChoice[]>> = {
+  claude: [
+    { id: 'low', label: 'Low', detail: 'Fastest' },
+    { id: 'medium', label: 'Medium' },
+    { id: 'high', label: 'High' },
+    { id: 'xhigh', label: 'Extra high' },
+    { id: 'max', label: 'Max', detail: 'Deepest, slowest' },
+  ],
+  codex: [
+    { id: 'minimal', label: 'Minimal', detail: 'Fastest' },
+    { id: 'low', label: 'Low' },
+    { id: 'medium', label: 'Medium' },
+    { id: 'high', label: 'High' },
+    { id: 'xhigh', label: 'Extra high', detail: 'Deepest, slowest' },
+  ],
+}
+
+/** An effort level as its menu names it: `xhigh` -> Extra high. */
+export function effortLabel(runner: AgentRunner, id: string): string {
+  return RUNNER_EFFORTS[runner]?.find((e) => e.id === id)?.label ?? id
+}
+
 /** A model id as its menu names it: `opus` -> Opus; unknown names stay as they are. */
 export function modelLabel(runner: AgentRunner, id: string): string {
   return RUNNER_MODELS[runner]?.find((m) => m.id === id)?.label ?? id
@@ -194,6 +220,7 @@ export function settingsLine(s: AgentSettings | undefined): string {
   const runner = s?.runner ?? 'claude'
   const parts = [RUNNER_WORDS[runner]]
   if (s?.model) parts.push(s.model)
+  if (s?.effort) parts.push(`${s.effort} effort`)
   if (s?.check) parts.push(`checks: ${s.check}`)
   if (runner === 'claude') parts.push(PERMISSION_SHORT[s?.permissions ?? DEFAULT_PERMISSIONS])
   if (runner === 'claude' && s?.sandbox) parts.push('sandboxed')

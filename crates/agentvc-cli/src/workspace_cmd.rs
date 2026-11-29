@@ -38,6 +38,10 @@ pub enum WorkspaceCmd {
         command: Option<String>,
         #[arg(long)]
         model: Option<String>,
+        /// Effort: low, medium, high, xhigh, max (Claude Code) or minimal to
+        /// xhigh (Codex). Unset: the tool's own setting.
+        #[arg(long)]
+        effort: Option<String>,
         /// Check command run when an agent stops.
         #[arg(long)]
         check: Option<String>,
@@ -398,6 +402,7 @@ pub fn run(cwd: &Path, cmd: WorkspaceCmd) -> anyhow::Result<(Value, String)> {
             runner,
             command,
             model,
+            effort,
             check,
             permissions,
             sandbox,
@@ -411,6 +416,7 @@ pub fn run(cwd: &Path, cmd: WorkspaceCmd) -> anyhow::Result<(Value, String)> {
                 runner,
                 command,
                 model,
+                effort,
                 check,
                 permissions,
                 sandbox,
@@ -453,6 +459,16 @@ pub fn run(cwd: &Path, cmd: WorkspaceCmd) -> anyhow::Result<(Value, String)> {
                 if eff.auto_land.unwrap_or(agent::DEFAULT_AUTO_LAND) { "on" } else { "off" },
                 eff.max.map(|m| m.to_string()).unwrap_or_else(|| "no limit".into()),
                 r.machine_limit
+            ));
+            text.push_str(&format!(
+                "\n  effort       {}",
+                eff.effort.clone().unwrap_or_else(|| {
+                    let runner = eff.runner.as_deref().unwrap_or("claude");
+                    match r.tool_efforts.get(runner) {
+                        Some(t) => format!("default ({}, from {})", t.effort, t.source),
+                        None => "default".into(),
+                    }
+                })
             ));
             text.push_str(&format!(
                 "\n  conflicts    {}",
