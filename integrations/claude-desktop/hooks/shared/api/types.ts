@@ -753,7 +753,7 @@ export interface Agent {
   last_step: string | null
   question: AgentQuestion | null
   tests: { command: string; exit_code: number | null; passed: boolean; tail: string[]; duration_ms: number } | null
-  result: { commit: string | null; files: number; insertions: number; deletions: number; paths: string[]; changes?: { path: string; kind: ChangeKind }[] } | null
+  result: { commit: string | null; files: number; insertions: number; deletions: number; paths: string[]; changes?: { path: string; kind: ChangeKind; insertions?: number; deletions?: number }[] } | null
   error: string | null
   /** `automatic`: auto-land put it there when the agent finished. */
   landed: { outcome: 'applied' | 'queued'; request_id: string; branch: string; at: number; automatic?: boolean; from?: AgentState; head?: string } | null
@@ -818,7 +818,7 @@ export interface AgentList {
 export interface AgentStep {
   at: number
   /** `output` is a tool call's result, paired with its `tool` step by `id`. */
-  kind: 'text' | 'tool' | 'output' | 'you' | 'question' | 'result' | 'check' | 'line'
+  kind: 'text' | 'tool' | 'output' | 'thinking' | 'you' | 'question' | 'result' | 'check' | 'line'
   text: string
   id?: string
   /** `tool`: Bash, Read, Edit, Write… */
