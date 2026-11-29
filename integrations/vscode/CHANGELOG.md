@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.7
+
+- Links to GitHub (*PR on GitHub*, comment and PR links) open in your browser;
+  the PR and comment badges in the side bar are clickable (#253).
+- Review comments go to the branch's PR by default, and *Post on PR #N* sends
+  ones written before; the branch page's *More* menu closes on a click outside
+  or Escape (#253).
+
 ## 0.2.6
 
 - The branch page has *Commit*, *Submit for review* and *Merge*; merging the
