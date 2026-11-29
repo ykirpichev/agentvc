@@ -10,6 +10,20 @@ import type { Ref } from './types'
 
 export const BRANCHES_VIEW = 'agentvc.branches'
 
+/** The review tab, when one is open: files open beside it, not over it. */
+let reviewPanel: vscode.WebviewPanel | undefined
+
+/**
+ * Where a file opened from agentvc goes: next to the review tab while it is
+ * showing, so the review stays in view and is one click away; otherwise the
+ * active group, as usual.
+ */
+export function besideReview(): vscode.ViewColumn {
+  const p = reviewPanel
+  if (!p || !p.visible || p.viewColumn === undefined) return vscode.ViewColumn.Active
+  return p.viewColumn === vscode.ViewColumn.One ? vscode.ViewColumn.Two : vscode.ViewColumn.One
+}
+
 type FromWebview = { type?: unknown; url?: unknown; path?: unknown; command?: unknown; file?: unknown; line?: unknown; base?: unknown; head?: unknown; ref?: unknown; folder?: unknown }
 
 export class ReviewHost implements vscode.WebviewViewProvider, vscode.Disposable {
@@ -18,6 +32,9 @@ export class ReviewHost implements vscode.WebviewViewProvider, vscode.Disposable
   private panelPath = '/review'
   private readonly subs: vscode.Disposable[] = []
   private shown: string | undefined
+  private readonly branchesShown = new vscode.EventEmitter<void>()
+  /** The Branches view came back into sight (the person is back in agentvc). */
+  readonly onDidShowBranches = this.branchesShown.event
 
   constructor(
     private readonly conn: Connection,
@@ -47,6 +64,7 @@ export class ReviewHost implements vscode.WebviewViewProvider, vscode.Disposable
     view.webview.options = { enableScripts: true }
     view.webview.onDidReceiveMessage((m: FromWebview) => this.onMessage(m), undefined, this.subs)
     view.onDidDispose(() => (this.view = undefined), undefined, this.subs)
+    view.onDidChangeVisibility(() => view.visible && this.branchesShown.fire(), undefined, this.subs)
     void this.render(view.webview, 'sidebar', '/review')
   }
 
@@ -63,8 +81,16 @@ export class ReviewHost implements vscode.WebviewViewProvider, vscode.Disposable
       retainContextWhenHidden: true,
     })
     this.panel = panel
+    reviewPanel = panel
     panel.webview.onDidReceiveMessage((m: FromWebview) => this.onMessage(m), undefined, this.subs)
-    panel.onDidDispose(() => (this.panel = undefined), undefined, this.subs)
+    panel.onDidDispose(
+      () => {
+        this.panel = undefined
+        if (reviewPanel === panel) reviewPanel = undefined
+      },
+      undefined,
+      this.subs,
+    )
     await this.render(panel.webview, 'panel', this.panelPath)
   }
 
@@ -108,6 +134,13 @@ export class ReviewHost implements vscode.WebviewViewProvider, vscode.Disposable
     webview.html = frameHtml({ base, path, surface, folder, cspSource: webview.cspSource, nonce: n })
   }
 
+  /** Bring the review tab back into view, if it is open. */
+  revealPanel(): boolean {
+    if (!this.panel) return false
+    this.panel.reveal(this.panel.viewColumn, false)
+    return true
+  }
+
   /** The review tab's page, for tests. */
   get panelHtml(): string | undefined {
     return this.panel?.webview.html
@@ -116,6 +149,7 @@ export class ReviewHost implements vscode.WebviewViewProvider, vscode.Disposable
   dispose() {
     this.subs.forEach((s) => s.dispose())
     this.subs.length = 0
+    this.branchesShown.dispose()
     this.panel?.dispose()
   }
 }
@@ -136,7 +170,7 @@ export async function openFile(file: string, line?: number): Promise<boolean> {
     return false
   }
   const at = line && line > 0 ? new vscode.Position(line - 1, 0) : undefined
-  await vscode.window.showTextDocument(uri, { preview: false, selection: at ? new vscode.Range(at, at) : undefined })
+  await vscode.window.showTextDocument(uri, { preview: false, viewColumn: besideReview(), selection: at ? new vscode.Range(at, at) : undefined })
   return true
 }
 
@@ -151,7 +185,10 @@ export async function openDiff(base: unknown, head: unknown, path: unknown): Pro
   const b = safeRef(head) as Ref | null
   const p = safePath(path)
   if (!a || !b || !p) return false
-  await vscode.commands.executeCommand('vscode.diff', fileUri(a, p), fileUri(b, p), `${p} (${refLabel(a)} ↔ ${refLabel(b)})`, { preview: true })
+  await vscode.commands.executeCommand('vscode.diff', fileUri(a, p), fileUri(b, p), `${p} (${refLabel(a)} ↔ ${refLabel(b)})`, {
+    preview: true,
+    viewColumn: besideReview(),
+  })
   return true
 }
 
@@ -160,6 +197,6 @@ export async function openRef(ref: unknown, path: unknown): Promise<boolean> {
   const r = safeRef(ref) as Ref | null
   const p = safePath(path)
   if (!r || !p) return false
-  await vscode.window.showTextDocument(fileUri(r, p), { preview: true })
+  await vscode.window.showTextDocument(fileUri(r, p), { preview: true, viewColumn: besideReview() })
   return true
 }

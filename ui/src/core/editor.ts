@@ -77,6 +77,6 @@ export function isHostFolder(folder: string, host: string | null = hostFolder): 
 
 /** What the link says inside an editor. */
 export function editorBrowseLabel(folder: string | undefined, host: string | null = hostFolder): string {
-  if (!folder) return 'Browse in editor'
+  if (!folder) return 'Browse files'
   return isHostFolder(folder, host) ? 'Show in Explorer' : 'Open in new window'
 }

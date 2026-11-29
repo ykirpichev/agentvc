@@ -168,9 +168,14 @@ describe('agentvc extension', function () {
   it('browses code in the editor itself: this folder in the Explorer, other refs as a read-only tree', async () => {
     // This window's own folder: the Explorer, nothing new opened.
     assert.equal(await api.code.browse('main', fixture), 'explorer')
-    // Not on disk here: the agentvc Code view, changes marked like git's.
+    // ...with a way back to agentvc until the person takes it.
+    assert.equal(api.code.away, true)
+    await vscode.commands.executeCommand('agentvc.back')
+    assert.equal(api.code.away, false)
+    // Not on disk here: the Code view in agentvc's own side bar, changes marked like git's.
     assert.equal(await api.code.browse('a2'), 'tree')
     assert.equal(api.code.shown, 'a2')
+    assert.equal(api.code.away, false)
     const top = await api.code.getChildren()
     const names = top.map((n) => n.path)
     assert.deepEqual(names, ['a.txt', 'gone.txt', 'keep.txt', 'new.txt'])

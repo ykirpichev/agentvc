@@ -49,12 +49,10 @@
           "name": "Branches",
           "icon": "media/agentvc.svg",
           "contextualTitle": "agentvc"
-        }
-      ],
-      "explorer": [
+        },
         {
           "id": "agentvc.code",
-          "name": "agentvc Code",
+          "name": "Code",
           "when": "agentvc.codeOpen",
           "icon": "media/agentvc.svg",
           "contextualTitle": "agentvc"
@@ -288,10 +286,21 @@
         "title": "Close Code View",
         "category": "agentvc",
         "icon": "$(close)"
+      },
+      {
+        "command": "agentvc.back",
+        "title": "Back to agentvc",
+        "category": "agentvc",
+        "icon": "$(arrow-left)"
       }
     ],
     "menus": {
       "view/title": [
+        {
+          "command": "agentvc.back",
+          "when": "view == workbench.explorer.fileView && agentvc.away",
+          "group": "navigation@0"
+        },
         {
           "command": "agentvc.openReview",
           "when": "view == agentvc.branches",
@@ -404,6 +413,10 @@
         {
           "command": "agentvc.code.close",
           "when": "agentvc.codeOpen"
+        },
+        {
+          "command": "agentvc.back",
+          "when": "agentvc.away"
         }
       ]
     },

@@ -2,7 +2,7 @@
 // opens the built-in Code tab; inside VS Code / Cursor the editor itself is
 // the code browser: files on this machine open as their folder (this
 // window's in the Explorer, another in a new window), anything else as a
-// read-only tree in the Explorer (integrations/vscode/src/browse.ts).
+// read-only Code view in agentvc's own side bar (integrations/vscode/src/browse.ts).
 
 import { Link } from 'react-router'
 import { editorBrowseLabel, inEditor, isHostFolder } from '../core/editor'
@@ -32,9 +32,9 @@ export function BrowseCode({
   const text = editorBrowseLabel(folder)
   const tip = folder
     ? isHostFolder(folder)
-      ? `Show ${folder} in the Explorer`
+      ? `Show ${folder} in the Explorer (a Back to agentvc button brings you back)`
       : `Open ${folder} in a new editor window`
-    : 'Browse every file in the Explorer, read-only, changes marked'
+    : 'Browse every file in the agentvc side bar, read-only, changes marked'
   return (
     <button type="button" className="link-btn rv-code-link" title={tip} onClick={() => toHost({ type: 'agentvc.browse', ref: codeRef, folder })}>
       {text}

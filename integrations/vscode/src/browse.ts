@@ -3,22 +3,27 @@
 // instead of opening agentvc's own browser (which stays for the web).
 //
 // - A folder on this machine opens as itself: this window's folder shows in
-//   the Explorer, another one (a workspace, an agent's worktree) opens in a
+//   the Explorer (with a "Back to agentvc" button in its title and the status
+//   bar until the person is back), another one (a workspace, an agent's worktree) opens in a
 //   new window, with search, go to definition and everything else.
 // - Anything that is not on disk (a branch that is not checked out, a
-//   version, a commit) shows in the Explorer's "agentvc Code" view, a
-//   read-only tree whose files open as `agentvc:` documents, changed files
-//   marked like the editor marks git changes.
+//   version, a commit) shows in agentvc's own side bar, as a "Code" view
+//   under Branches: a read-only tree whose files open as `agentvc:` documents
+//   beside the review tab, changed files marked like the editor marks git
+//   changes. Nothing switches away from agentvc.
 
 import * as path from 'node:path'
 import * as vscode from 'vscode'
 import { errorText, type Connection } from './connection'
 import { SCHEME, fileUri } from './content'
+import { besideReview } from './review'
 import { inThisWindow, refLabel, safeFolder, safeRef } from './reviewHtml'
 import type { ChangeKind, Ref, TreeResponse } from './types'
 
 export const CODE_VIEW = 'agentvc.code'
 const OPEN_CONTEXT = 'agentvc.codeOpen'
+/** Set while the person was sent to the Explorer from agentvc and has not come back. */
+const AWAY_CONTEXT = 'agentvc.away'
 
 interface Node {
   path: string
@@ -56,11 +61,15 @@ export class CodeBrowser implements vscode.TreeDataProvider<Node>, vscode.FileDe
   readonly onDidChangeTreeData = this.treeChanged.event
   private readonly decoChanged = new vscode.EventEmitter<vscode.Uri[] | undefined>()
   readonly onDidChangeFileDecorations = this.decoChanged.event
+  private backItem: vscode.StatusBarItem | undefined
+  private awayFlag = false
 
   constructor(
     private readonly conn: Connection,
     /** Opens a path of the review UI in its tab (the built-in browser, for search). */
     private readonly openReview: (p: string) => Promise<void>,
+    /** Brings the review tab back into view; false when none is open. */
+    private readonly revealReview: () => boolean = () => false,
   ) {}
 
   register(ctx: vscode.ExtensionContext) {
@@ -73,9 +82,45 @@ export class CodeBrowser implements vscode.TreeDataProvider<Node>, vscode.FileDe
       vscode.commands.registerCommand('agentvc.code.refresh', () => this.refresh()),
       vscode.commands.registerCommand('agentvc.code.inReview', () => this.ref && this.openReview(`/review/code/${encodeURIComponent(this.ref)}`)),
       vscode.commands.registerCommand('agentvc.code.close', () => this.close()),
+      vscode.commands.registerCommand('agentvc.back', () => this.back()),
       this,
     )
     void vscode.commands.executeCommand('setContext', OPEN_CONTEXT, false)
+    void vscode.commands.executeCommand('setContext', AWAY_CONTEXT, false)
+  }
+
+  /** Whether the "Back to agentvc" affordances are showing, for tests. */
+  get away(): boolean {
+    return this.awayFlag
+  }
+
+  /** Sent to the Explorer: offer the way back, in its title and the status bar. */
+  private markAway() {
+    this.awayFlag = true
+    void vscode.commands.executeCommand('setContext', AWAY_CONTEXT, true)
+    if (!this.backItem) {
+      this.backItem = vscode.window.createStatusBarItem('agentvc.back', vscode.StatusBarAlignment.Left, 1000)
+      this.backItem.name = 'Back to agentvc'
+      this.backItem.text = '$(arrow-left) agentvc'
+      this.backItem.tooltip = 'Back to the agentvc side bar and review'
+      this.backItem.command = 'agentvc.back'
+    }
+    this.backItem.show()
+  }
+
+  /** The person is back in agentvc (by the button or on their own): drop the affordances. */
+  clearAway() {
+    if (!this.awayFlag) return
+    this.awayFlag = false
+    this.backItem?.hide()
+    void vscode.commands.executeCommand('setContext', AWAY_CONTEXT, false)
+  }
+
+  /** Back to the agentvc side bar, and the review tab when one is open. */
+  async back() {
+    this.clearAway()
+    await vscode.commands.executeCommand('workbench.view.extension.agentvc')
+    this.revealReview()
   }
 
   /** The ref the code view shows, for tests. */
@@ -94,6 +139,7 @@ export class CodeBrowser implements vscode.TreeDataProvider<Node>, vscode.FileDe
       const mine = (vscode.workspace.workspaceFolders ?? []).filter((w) => w.uri.scheme === 'file').map((w) => w.uri.fsPath)
       if (inThisWindow(f, mine)) {
         await vscode.commands.executeCommand('workbench.view.explorer')
+        this.markAway()
         return 'explorer'
       }
       await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(f), { forceNewWindow: true })
@@ -152,7 +198,7 @@ export class CodeBrowser implements vscode.TreeDataProvider<Node>, vscode.FileDe
     this.changes.clear()
     this.changedDirs.clear()
     if (this.view) {
-      this.view.title = 'agentvc Code'
+      this.view.title = 'Code'
       this.view.description = undefined
       this.view.message = undefined
     }
@@ -184,7 +230,7 @@ export class CodeBrowser implements vscode.TreeDataProvider<Node>, vscode.FileDe
     else if (n.removed) item.iconPath = vscode.ThemeIcon.File
     else {
       item.iconPath = vscode.ThemeIcon.File
-      item.command = { command: 'vscode.open', title: 'Open', arguments: [uri, { preview: true }] }
+      item.command = { command: 'vscode.open', title: 'Open', arguments: [uri, { preview: true, viewColumn: besideReview() }] }
     }
     return item
   }
@@ -217,11 +263,12 @@ export class CodeBrowser implements vscode.TreeDataProvider<Node>, vscode.FileDe
       paths.map((p) => ({ label: path.posix.basename(p), description: path.posix.dirname(p) === '.' ? '' : path.posix.dirname(p), path: p })),
       { title: `Go to file in ${this.label}`, matchOnDescription: true, placeHolder: 'File name' },
     )
-    if (pick) await vscode.commands.executeCommand('vscode.open', fileUri(ref, pick.path), { preview: false })
+    if (pick) await vscode.commands.executeCommand('vscode.open', fileUri(ref, pick.path), { preview: false, viewColumn: besideReview() })
   }
 
   dispose() {
     this.subs.forEach((s) => s.dispose())
+    this.backItem?.dispose()
     this.treeChanged.dispose()
     this.decoChanged.dispose()
   }

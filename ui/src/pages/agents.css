@@ -583,13 +583,10 @@
   font-size: inherit;
 }
 :root[data-native] .set-name {
-  color: var(--vscode-foreground, var(--text));
+  color: var(--text);
 }
 .set-help a {
   color: var(--accent-text);
-}
-:root[data-native] .set-help a {
-  color: var(--vscode-textLink-foreground, var(--accent-text));
 }
 
 /* Start agent as a composer: one rounded box holding the prompt and, under
@@ -665,16 +662,15 @@
   height: 26px;
   border: 0;
   border-radius: 50%;
-  background: var(--vscode-button-background, var(--accent));
-  color: var(--vscode-button-foreground, #fff);
+  background: var(--accent);
+  color: #fff;
   cursor: pointer;
 }
 .ag-send:hover:not(:disabled) {
-  background: var(--vscode-button-hoverBackground, var(--accent));
   filter: brightness(1.08);
 }
 .ag-send:disabled {
-  opacity: 0.35;
+  opacity: 0.45;
   cursor: default;
 }
 .ag-composer-foot {

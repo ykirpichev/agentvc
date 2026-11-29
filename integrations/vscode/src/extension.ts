@@ -33,10 +33,16 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<AgentvcApi
   commands.register(ctx)
   // The branch graph and review: the same UI as the browser, in a frame.
   // Browse code in the editor's own Explorer, not a second code browser.
-  const code: CodeBrowser = new CodeBrowser(conn, (p): Promise<void> => review.openPanel(p))
+  const code: CodeBrowser = new CodeBrowser(
+    conn,
+    (p): Promise<void> => review.openPanel(p),
+    () => review.revealPanel(),
+  )
   const review: ReviewHost = new ReviewHost(conn, (ref, folder): Promise<unknown> => code.browse(ref, folder))
   review.register(ctx)
   code.register(ctx)
+  // Back in the agentvc side bar on their own: the way back is no longer needed.
+  ctx.subscriptions.push(review.onDidShowBranches(() => code.clearAway()))
   // This window's own stack (#107): CLI only, no space or daemon needed.
   const stack = new StackView(log)
   stack.register(ctx)
