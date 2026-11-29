@@ -887,3 +887,58 @@
   font-size: 13px;
   line-height: 1.7;
 }
+
+/* Hover cards on Sync and Undo: what clicking will do, for this workspace. */
+/* Cards hang from the right edge of the tools (not their own button), so
+   the Undo card does not run off the narrow sidebar's left side. */
+.sp-tools:has(.sp-hc) {
+  position: relative;
+}
+.sp-hc {
+  display: inline-flex;
+}
+.sp-hc-card {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 30;
+  width: min(300px, calc(100vw - 24px));
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text-2);
+  box-shadow: var(--shadow-lg);
+  font-size: 12.5px;
+  font-weight: normal;
+  line-height: 1.45;
+  text-align: left;
+  white-space: normal;
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity 0.12s, visibility 0s linear 0.12s;
+  pointer-events: none;
+}
+.sp-hc:hover > .sp-hc-card,
+.sp-hc:focus-within > .sp-hc-card {
+  visibility: visible;
+  opacity: 1;
+  transition-delay: 0.25s, 0.25s;
+}
+.sp-hc-title {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--text);
+}
+.sp-hc-steps {
+  margin: 0 0 6px;
+  padding-left: 18px;
+}
+.sp-hc-steps li + li {
+  margin-top: 3px;
+}
+.sp-hc-note {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+}

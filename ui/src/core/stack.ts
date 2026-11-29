@@ -109,3 +109,43 @@ export function windowState(w: WorkspaceInfo): { label: string; tone: 'bad' | 'r
 
 /** The window's name without the remote prefix on its trunk, e.g. `main`. */
 export const trunkName = (w: Pick<WorkspaceInfo, 'trunk'>) => w.trunk.replace(/^origin\//, '')
+
+const list = (names: string[]) =>
+  names.length <= 3 ? names.join(', ') : `${names.slice(0, 3).join(', ')} and ${names.length - 3} more`
+
+/**
+ * What the Sync button will do to this workspace, in plain words, for its
+ * hover card: what is known now (main ahead, merged PRs, branches off their
+ * parent), what it never touches, and what happens on a clash.
+ */
+export function syncPlan(
+  w: Pick<WorkspaceInfo, 'branches' | 'trunk' | 'agent_settings'>,
+): { title: string; steps: string[]; notes: string[] } {
+  const trunk = trunkName(w)
+  const ahead = mainAhead(w)
+  const live = w.branches.filter((b) => b.pr?.state !== 'merged')
+  const merged = w.branches.filter((b) => b.pr?.state === 'merged').map((b) => b.name)
+  const onTrunk = live.filter((b) => b.parent_kind === 'trunk' && b.behind > 0).map((b) => b.name)
+  const offParent = live.filter((b) => b.needs_restack && !onTrunk.includes(b.name)).map((b) => b.name)
+  const steps = [`Fetch the latest ${trunk} from origin.`]
+  if (merged.length)
+    steps.push(`Remove ${list(merged)}: ${merged.length === 1 ? 'its PR is' : 'their PRs are'} merged. Branches above move onto ${trunk}.`)
+  if (onTrunk.length)
+    steps.push(`Rebase ${list(onTrunk)} onto ${trunk}, which is ${ahead} commit${ahead === 1 ? '' : 's'} ahead. Branches stacked on ${onTrunk.length === 1 ? 'it' : 'them'} follow.`)
+  if (offParent.length) steps.push(`Rebase ${list(offParent)} onto ${offParent.length === 1 ? 'its' : 'their'} parent's new tip.`)
+  if (steps.length === 1)
+    steps.push(
+      live.length
+        ? `Nothing else is known to be out of date. If ${trunk} moved on origin, your branches are rebased onto it.`
+        : `No branches to move; this just brings ${trunk} up to date for new work.`,
+    )
+  const manual = w.agent_settings?.conflicts === 'manual'
+  const notes = [
+    manual
+      ? 'If a branch clashes, Sync stops there and shows the clash for you to resolve.'
+      : 'If a branch clashes, an agent resolves it and you review and accept the result.',
+    `Your local ${trunk} branch and other workspaces are not touched, and nothing is pushed to GitHub.`,
+    'Undo (↶) reverts the whole sync.',
+  ]
+  return { title: `Sync with ${trunk}`, steps, notes }
+}
