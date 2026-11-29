@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.5
+
+- The agent page uses the full width: the conversation, with *Worked for* and
+  *Thought* rows that fold, on one side and the plan and live changes on the
+  other, plus *Run again* (#249).
+
 ## 0.2.4
 
 - Effort in the model menu: Claude Code's `--effort` (low to max) and Codex's
