@@ -986,6 +986,25 @@ impl Window {
         out
     }
 
+    /// The tops of what is left of `stack` that is already on GitHub (has
+    /// a PR or was pushed): submitting each re-pushes it and what it sits
+    /// on. Branches never submitted stay local.
+    fn resubmit_tops(&self, stack: &HashSet<String>) -> Vec<String> {
+        let live: Vec<&Tracked> = self
+            .state
+            .branches
+            .iter()
+            .filter(|b| stack.contains(&b.name) && (b.pr.is_some() || b.pushed.is_some()))
+            .collect();
+        let mut tops: Vec<String> = live
+            .iter()
+            .filter(|b| !live.iter().any(|c| c.parent == b.name))
+            .map(|b| b.name.clone())
+            .collect();
+        tops.sort();
+        tops
+    }
+
     /// `name` and everything stacked on it.
     pub fn upstack(&self, name: &str) -> HashSet<String> {
         let mut set = HashSet::new();
@@ -2940,6 +2959,8 @@ impl Window {
         }
         let mut chain = self.downstack(&target);
         chain.reverse();
+        // The whole stack merging touches: re-pushed after each merge.
+        let stack = self.upstack(&chain[0]);
         let bottom = &self.state.branches[self.find(&chain[0]).expect("tracked")];
         if bottom.parent != self.state.trunk {
             return Err(stack_err_with(
@@ -3092,21 +3113,30 @@ impl Window {
                 ));
                 break;
             }
-            if self.tracks(&target) {
+            // Re-push what the sync restacked: every branch of this stack
+            // already on GitHub, the ones above --branch too. Otherwise
+            // their PRs keep the merged commits (merging only the bottom PR
+            // left the rest looking like they still carry it).
+            let mut failed = None;
+            for top in self.resubmit_tops(&stack) {
                 let sub = SubmitOptions {
-                    branch: Some(target.clone()),
+                    branch: Some(top),
                     repo: Some(repo.clone()),
                     ..Default::default()
                 };
                 if let Err(e) = self.submit_with(&sub, Some(api)) {
-                    result.stopped = Some(stop(
-                        &name,
-                        Some(n),
-                        e.code(),
-                        format!("merged PR #{n}, but re-submitting the rest failed: {e}"),
-                    ));
+                    failed = Some(e);
                     break;
                 }
+            }
+            if let Some(e) = failed {
+                result.stopped = Some(stop(
+                    &name,
+                    Some(n),
+                    e.code(),
+                    format!("merged PR #{n}, but re-submitting the rest failed: {e}"),
+                ));
+                break;
             }
             let remote = self.state.remote.clone();
             let _ = self
@@ -5244,6 +5274,56 @@ mod tests {
         assert_eq!(
             w.merge_stack_with(&o4, &api).unwrap_err().code(),
             "checks_failed"
+        );
+    }
+
+    #[test]
+    fn merging_only_the_bottom_pr_restacks_and_re_pushes_the_rest() {
+        // Graphite's "merge one, keep the rest": merge m1 alone, then m2
+        // and m3 must sit on the new main on GitHub too, not only locally,
+        // or their PRs list m1's changes again.
+        let f = setup();
+        let mut w = Window::open(&f.w1).unwrap();
+        for i in 1..=3 {
+            fs::write(f.w1.join(format!("b{i}.txt")), format!("{i}\n")).unwrap();
+            w.create(Some(&format!("b{i}")), Some(&format!("Step {i}")), true)
+                .unwrap();
+        }
+        let (api, prs) = fake_github_on(Some(f.origin.clone()));
+        let sub = SubmitOptions {
+            repo: Some("o/r".into()),
+            ..Default::default()
+        };
+        w.submit_with(&sub, Some(&api)).unwrap();
+        let old_b2 = w.branch_tip("b2").unwrap();
+        let opts = MergeOptions {
+            branch: Some("b1".into()),
+            repo: Some("o/r".into()),
+            ..Default::default()
+        };
+        let r = w.merge_stack_with(&opts, &api).unwrap();
+        assert_eq!(r.merged.len(), 1);
+        assert!(r.stopped.is_none(), "{:?}", r.stopped);
+        assert!(!w.tracks("b1"));
+        let main = git(&f.origin, &["rev-parse", "main"]);
+        for (n, base) in [("b2", "main"), ("b3", "b2")] {
+            let local = w.branch_tip(n).unwrap();
+            let remote = git(&f.origin, &["rev-parse", n]);
+            assert_eq!(remote, local, "{n} was re-pushed after the restack");
+            let pr = prs
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|p| p["head"]["ref"] == n)
+                .cloned()
+                .unwrap();
+            assert_eq!(pr["base"]["ref"], base, "{n} PR base");
+        }
+        assert_ne!(w.branch_tip("b2").unwrap(), old_b2);
+        assert_eq!(
+            git(&f.origin, &["rev-parse", "b2~1"]),
+            main,
+            "b2 sits on the new main"
         );
     }
 

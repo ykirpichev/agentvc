@@ -320,6 +320,9 @@ function WindowStack({
     )
     .slice(0, 1)
   const stoppedAt = w.pending?.branch ?? w.branches.find((b) => b.conflicts > 0)?.name
+  // Where uncommitted edits would go: the checked-out branch, else the trunk.
+  const currentBranch = w.branches.find((b) => b.current)?.name
+  const currentName = currentBranch ?? trunk
 
   const doSync = () => void run(w, { op: 'sync' }, `Synced ${w.name} with ${trunk}.`, true)
   const restackFirst = w.branches.some((b) => b.needs_restack)
@@ -406,6 +409,17 @@ function WindowStack({
         </div>
       ) : null}
       {w.state === 'agent_running' && <div className="sp-note">An agent is working here; changes wait until it stops.</div>}
+      {!readOnly && !stoppedAt && (w.uncommitted_count ?? 0) > 0 && (
+        <div className="sp-banner sp-banner-edit">
+          <span title={(w.uncommitted ?? []).join('\n')}>
+            {plural(w.uncommitted_count ?? 0, 'uncommitted file')}
+            {currentName ? ` on ${currentName}` : ''}
+          </span>
+          <button type="button" className="sp-btn sp-btn-pri" onClick={() => go(`${branchLink(w.id, currentBranch ?? w.trunk)}#ship`)}>
+            Commit
+          </button>
+        </div>
+      )}
 
       <div className="sp-rows" role="tree" aria-label={`${w.name} branches`} style={{ ['--gutter' as string]: `${g.lanes * LANE}px` }}>
 

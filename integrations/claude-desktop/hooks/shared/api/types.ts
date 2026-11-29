@@ -556,12 +556,14 @@ export interface WsBranch {
   current: boolean
   depth: number
   children: string[]
-  pr: { number: number; state: string | null; status?: PrBrief } | null
+  pr: { number: number; state: string | null; status?: PrBrief; url?: string } | null
   attempt: number | null
   task: number | null
   status: string | null
   /** Open review comments on it. */
   comments?: number
+  /** What this workspace last pushed for it; not `tip` means commits not on its PR yet. */
+  pushed?: string
 }
 
 /** A stack PR's checks and review as last fetched (`stack log --prs`, the daemon's poller). */
@@ -587,7 +589,10 @@ export type WsOp =
   | { op: 'undo' }
   | { op: 'merge'; branch: string }
   | { op: 'sync' }
-  | { op: 'submit' }
+  /** Every branch, or `branch` and the branches below it. */
+  | { op: 'submit'; branch?: string }
+  /** Commit every uncommitted change: onto the checked-out branch, or as `new_branch` on top of it. */
+  | { op: 'commit'; message: string; new_branch?: string }
 
 export interface WsRequest {
   id: string
@@ -639,6 +644,9 @@ export interface WorkspaceInfo {
   tool?: string
   /** For a tool's worktree: the workspace it belongs under. */
   nested_in?: string
+  /** Files changed in its folder and not committed (the first 50). */
+  uncommitted?: string[]
+  uncommitted_count?: number
 }
 
 export interface WorkspaceList {
