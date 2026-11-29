@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.6
+
+- The branch page has *Commit*, *Submit for review* and *Merge*; merging the
+  bottom PR restacks the rest of the stack and pushes it (#251).
+
 ## 0.2.5
 
 - The agent page uses the full width: the conversation, with *Worked for* and
