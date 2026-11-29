@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.4
+
+- Effort in the model menu: Claude Code's `--effort` (low to max) and Codex's
+  reasoning effort (minimal to xhigh), defaulting to your own setting there.
+- An agent's steps open to the full command, its output and the files it
+  touched (#245).
+
 ## 0.2.3
 
 - Start agent is a composer like Cursor's, Claude Code's and Codex's: Enter
@@ -14,8 +21,6 @@
   File and Refresh. The browser keeps the built-in Code tab.
 - The Branches side bar has a folder button on every other workspace of this
   machine that opens it in a new window.
-- Effort in the model menu: Claude Code's `--effort` (low to max) and Codex's
-  reasoning effort (minimal to xhigh), defaulting to your own setting there.
 
 ## 0.2.2
 
