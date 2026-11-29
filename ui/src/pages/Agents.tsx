@@ -135,7 +135,7 @@ function ReplyBox({ a, placeholder, onSent }: { a: Agent; placeholder: string; o
       </button>
       {working && (
         <>
-          <button type="button" className="btn" disabled={busy || !text.trim()} onClick={() => void send(false)} title="It gets your message when this turn ends">
+          <button type="button" className="btn btn-ghost" disabled={busy || !text.trim()} onClick={() => void send(false)} title="It gets your message when this turn ends">
             After this turn
           </button>
           <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => void act(() => api.agentStop(a.id), 'Stopping; what it did so far is kept.')} title="Stop it; what it did so far is kept">
