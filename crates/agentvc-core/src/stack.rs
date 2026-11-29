@@ -1501,6 +1501,14 @@ impl Window {
         if r.is_ok() || self.rebase_in_progress() {
             if r.is_ok() {
                 self.settle()?;
+            } else {
+                // LFS files: content with markers, not pointer lines (#79).
+                let onto = &c.onto[..12.min(c.onto.len())];
+                crate::lfs::checkout_conflicts_to_content(
+                    &self.repo.workdir,
+                    &format!("HEAD ({onto})"),
+                    &c.branch,
+                );
             }
             return Ok(());
         }

@@ -418,7 +418,7 @@ fn lineage(s: &Space, attempt: &Attempt) -> agentvc_core::Result<BTreeSet<i64>> 
 }
 
 fn read_text(s: &Space, oid: &Oid) -> agentvc_core::Result<Option<String>> {
-    let data = s.objects().read_blob(oid)?;
+    let (data, _) = agentvc_core::lfs::Smudger::new(s.workdir()).show(s.objects().read_blob(oid)?);
     if data.len() > MAX_FILE_BYTES {
         return Ok(None);
     }

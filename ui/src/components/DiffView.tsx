@@ -235,7 +235,7 @@ export function DiffView({
       {files.loading && <Skeleton rows={6} />}
       {result?.binary && (
         <div className="diff-note">
-          Binary or large file
+          {result.a?.lfs || result.b?.lfs ? 'Git LFS file' : 'Binary or large file'}
           {result.b && ` · ${bytes(result.b.size)}`}
           {result.a && result.b && ` (was ${bytes(result.a.size)})`}
         </div>

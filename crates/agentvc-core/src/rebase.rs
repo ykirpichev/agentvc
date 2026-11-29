@@ -640,24 +640,112 @@ pub(crate) fn merge_commits(
     let mut rules = rules.clone();
     rules.load_attributes(&repo.workdir, &paths);
     let mut git = CatFile::start(repo)?;
-    let mut text = |oid: &str| -> Result<Option<String>> {
-        let (_, data) = git.read(&Oid::from_hex(oid)?)?;
-        Ok(String::from_utf8(data).ok().filter(|t| !t.contains('\0')))
-    };
+    let mut blob = |oid: &str| -> Result<Vec<u8>> { Ok(git.read(&Oid::from_hex(oid)?)?.1) };
+    let as_text = |data: Vec<u8>| String::from_utf8(data).ok().filter(|t| !t.contains('\0'));
+    let lfs = crate::lfs::Smudger::new(&repo.workdir);
     let mut updates = String::new();
     for path in paths {
         let strategy = rules.strategy_for(&path);
         let st = stages.get(&path).cloned().unwrap_or_default();
         let sides_ok = matches!((&st[1], &st[2]), (Some((mo, _)), Some((mt, _))) if is_file_mode(mo) && is_file_mode(mt))
             && st[0].as_ref().is_none_or(|(m, _)| is_file_mode(m));
-        let texts = if sides_ok {
+        let raw = if sides_ok {
             let b = match &st[0] {
-                Some((_, oid)) => text(oid)?.map(Some),
+                Some((_, oid)) => Some(blob(oid)?),
+                None => None,
+            };
+            let o = blob(&st[1].as_ref().expect("checked").1)?;
+            let t = blob(&st[2].as_ref().expect("checked").1)?;
+            Some((b, o, t))
+        } else {
+            None
+        };
+        // Git LFS (#79): the sides are pointers; merge what they point to,
+        // never the pointer lines (a line merge of two pointers is not a
+        // pointer). Binary content, or content not to be had, stays a
+        // conflict unless the strategy picks a side.
+        let lfs_sides = raw.as_ref().and_then(|(b, o, t)| {
+            crate::lfs::all_pointers(&[b.as_deref(), Some(o.as_slice()), Some(t.as_slice())])
+        });
+        if let (Some(ptrs), Some((b, o, t))) = (lfs_sides, raw.as_ref()) {
+            let content = |p: &Option<crate::lfs::Pointer>, d: &[u8]| -> Option<String> {
+                match p {
+                    Some(p) if p.size <= MAX_LFS_MERGE_BYTES => {
+                        // Still the pointer: the content is not here.
+                        as_text(lfs.smudge(&path, d.to_vec()))
+                            .filter(|t| crate::lfs::parse_pointer(t.as_bytes()).is_none())
+                    }
+                    Some(_) => None,
+                    None => Some(String::new()),
+                }
+            };
+            let texts = match (
+                b.as_ref().map(|d| content(&ptrs[0], d)),
+                content(&ptrs[1], o),
+                content(&ptrs[2], t),
+            ) {
+                (None, Some(o), Some(t)) => Some((None, o, t)),
+                (Some(Some(b)), Some(o), Some(t)) => Some((Some(b), o, t)),
+                _ => None,
+            };
+            let (mb, mo, mt) = (
+                st[0].as_ref().map(|s| s.0.as_str()),
+                st[1].as_ref().map(|s| s.0.as_str()).unwrap_or("100644"),
+                st[2].as_ref().map(|s| s.0.as_str()).unwrap_or("100644"),
+            );
+            let mode = if mo == mt || mb == Some(mt) { mo } else { mt };
+            let picked = match (texts, strategy) {
+                // Content to store back as a pointer needs the LFS store.
+                (Some((b, o, t)), _) if crate::lfs::Lfs::open(&repo.workdir).is_some() => {
+                    let fm = merge_file(
+                        b.as_deref(),
+                        &o,
+                        &t,
+                        strategy,
+                        rules.formatter_for(&path),
+                        sides,
+                    );
+                    let lfs = crate::lfs::Lfs::open(&repo.workdir).expect("checked");
+                    let ptr = lfs.clean(fm.text.as_bytes());
+                    Some((ptr, fm.strategy, fm.resolved, fm.conflicts))
+                }
+                (_, Strategy::Ours) => Some((o.clone(), Strategy::Ours, 1, 0)),
+                (_, Strategy::Theirs) => Some((t.clone(), Strategy::Theirs, 1, 0)),
+                _ => None,
+            };
+            let Some((data, how, resolved, left)) = picked else {
+                merge.files.push(Resolution {
+                    path: path.clone(),
+                    strategy: Strategy::None,
+                    hunks: 0,
+                    remaining: 1,
+                });
+                merge.conflicts.push(path);
+                continue;
+            };
+            let id = repo.git(
+                &["hash-object", "-w", "--stdin"],
+                Some(&String::from_utf8_lossy(&data)),
+            )?;
+            updates.push_str(&format!("{mode} {id}\t{path}\0"));
+            merge.blobs.insert(path.clone(), id);
+            merge.files.push(Resolution {
+                path: path.clone(),
+                strategy: how,
+                hunks: resolved,
+                remaining: left,
+            });
+            if left > 0 {
+                merge.conflicts.push(path);
+            }
+            continue;
+        }
+        let texts = if let Some((b, o, t)) = raw {
+            let b = match b {
+                Some(d) => as_text(d).map(Some),
                 None => Some(None),
             };
-            let o = text(&st[1].as_ref().expect("checked").1)?;
-            let t = text(&st[2].as_ref().expect("checked").1)?;
-            match (b, o, t) {
+            match (b, as_text(o), as_text(t)) {
                 (Some(b), Some(o), Some(t)) => Some((b, o, t)),
                 _ => None,
             }
@@ -731,6 +819,9 @@ pub(crate) fn merge_commits(
     }
     Ok(merge)
 }
+
+/// Largest LFS file whose content a merge reads to merge it as text (#79).
+const MAX_LFS_MERGE_BYTES: u64 = 16 << 20;
 
 /// A long-running `git cat-file --batch`, for reading many objects.
 pub(crate) struct CatFile {
@@ -823,6 +914,7 @@ pub(crate) fn write_changes(
     changes: &[FileChange],
 ) -> Result<()> {
     let target: BTreeMap<String, (Mode, Oid)> = snapshot::flatten(store, to)?;
+    let lfs = crate::lfs::Smudger::new(view);
     // Removals first, so a file can become a directory and back.
     for c in changes.iter().filter(|c| c.kind == ChangeKind::Removed) {
         let path = view.join(&c.path);
@@ -855,7 +947,10 @@ pub(crate) fn write_changes(
                 fs::remove_file(&path).at(&path)?;
             }
         }
-        let data = store.read_blob(oid)?;
+        let data = match mode {
+            Mode::Symlink => store.read_blob(oid)?,
+            _ => lfs.smudge(&c.path, store.read_blob(oid)?),
+        };
         match mode {
             Mode::Symlink => {
                 let target = String::from_utf8_lossy(&data).into_owned();

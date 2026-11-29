@@ -416,7 +416,7 @@ function FileView({
           {!f && !file.error && <Skeleton rows={8} />}
           {f && f.content === null && (
             <div className="diff-note">
-              {f.too_large ? 'Too large to show' : 'Binary file'} · {bytes(f.size)}
+              {f.lfs ? 'Git LFS file' : f.too_large ? 'Too large to show' : 'Binary file'} · {bytes(f.size)}
             </div>
           )}
           {f && f.content !== null && <CodeLines text={f.content} path={path} wrap={wrap} lines={lines} onLines={onLines} />}

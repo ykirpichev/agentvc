@@ -1395,9 +1395,30 @@ fn short(id: &str) -> &str {
 }
 
 /// What a resolve agent is asked to do.
-fn resolve_prompt(h: &crate::stack::HandOff) -> String {
+fn resolve_prompt(h: &crate::stack::HandOff, binary_lfs: &[String]) -> String {
     let parent = h.parent.trim_start_matches("origin/");
     let files: String = h.paths.iter().map(|p| format!("- {p}\n")).collect();
+    let lfs = if binary_lfs.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n\n{}, so the markers are around their two LFS pointers, not content: \
+keep one side with `git checkout {onto} -- <path>` (what `{parent}` has) or `git checkout {c} -- <path>` \
+(this branch's), or write the file you want in its place.",
+            binary_lfs
+                .iter()
+                .map(|p| format!("`{p}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+                + if binary_lfs.len() == 1 {
+                    " is a binary Git LFS file"
+                } else {
+                    " are binary Git LFS files"
+                },
+            onto = short(&h.onto),
+            c = short(&h.commit),
+        )
+    };
     let rest = match h.rest {
         0 => String::new(),
         1 => " The branch has one more commit after it; agentvc replays it on your resolution."
@@ -1415,7 +1436,7 @@ Those files hold the merge with diff3 conflict markers: `<<<<<<< {onto}` starts 
 already merged.{rest}\n\n\
 Edit each file so it keeps what both sides meant, remove every marker, and leave the rest of the change as it is. \
 To see the two sides: `git diff {c}^ {c} -- <path>` (this branch's change) and `git diff {c}^ HEAD -- <path>` \
-(what {parent} changed). Build and test what you touched if you can. Do not commit, rebase or switch branches: \
+(what {parent} changed).{lfs} Build and test what you touched if you can. Do not commit, rebase or switch branches: \
 agentvc puts your resolution on the stack once the person accepts it. Finish with one line per file on how you \
 resolved it.",
         branch = h.branch,
@@ -1453,11 +1474,24 @@ pub fn start_resolve(
             }
         }
     }
+    // Binary LFS files keep git's clash of their pointers (#79).
+    let binary_lfs: Vec<String> = h
+        .paths
+        .iter()
+        .filter(|p| {
+            w.repo
+                .git_raw(&["cat-file", "blob", &format!("{}:{p}", h.tree)])
+                .is_ok_and(|t| {
+                    t.starts_with(crate::lfs::POINTER_VERSION) && t.contains("\n<<<<<<< ")
+                })
+        })
+        .cloned()
+        .collect();
     let req = StartRequest {
         workspace: Some(workspace.to_string()),
         from: Some(h.branch.clone()),
         at: None,
-        prompt: resolve_prompt(h),
+        prompt: resolve_prompt(h, &binary_lfs),
         mode: Mode::Resolve,
         model: None,
         check: None,
