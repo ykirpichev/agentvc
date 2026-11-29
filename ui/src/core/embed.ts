@@ -75,6 +75,10 @@ export type FromHost =
       vars?: Record<string, string>
     }
   | { type: 'agentvc.navigate'; path: string }
+  /** The host's answer to `agentvc.ready`: what it can do (older hosts never send it). */
+  | { type: 'agentvc.host'; features: string[]; version?: string }
+  /** Whether an `agentvc.openExternal` opened, and why not. */
+  | { type: 'agentvc.opened'; url: string; ok: boolean; reason?: string }
 
 /** A value of one editor theme variable, or null when it is not plain. */
 export function hostVar(name: string, value: unknown): string | null {
@@ -148,9 +152,64 @@ export function isExternal(href: string, here: string = window.location.origin):
   }
 }
 
+/** A link the host could not open: the page offers to copy it. */
+export type LinkFailure = { url: string; reason: string }
+
+/** What the host said it can do; null until it says (an older extension never does). */
+let hostFeatures: string[] | null = null
+const pendingLinks = new Map<string, number>()
+const linkFailed = new Set<(f: LinkFailure) => void>()
+
+/** Hear about links the editor did not open; returns the unsubscribe. */
+export function onLinkFailed(fn: (f: LinkFailure) => void): () => void {
+  linkFailed.add(fn)
+  return () => linkFailed.delete(fn)
+}
+
+function failLink(url: string, reason: string) {
+  console.warn(`[agentvc] could not open ${url}: ${reason}`)
+  linkFailed.forEach((fn) => fn({ url, reason }))
+}
+
+/** How long the host has to say it opened a link before the page offers to copy it. */
+const LINK_ANSWER_MS = 2000
+
+/** Ask the host to open `url` in the system browser, and notice when it doesn't. */
+function openThroughHost(url: string) {
+  console.info(`[agentvc] asking the editor to open ${url}`)
+  toHost({ type: 'agentvc.openExternal', url })
+  window.clearTimeout(pendingLinks.get(url))
+  pendingLinks.set(
+    url,
+    window.setTimeout(() => {
+      pendingLinks.delete(url)
+      failLink(
+        url,
+        hostFeatures?.includes('openExternal')
+          ? 'the editor did not answer'
+          : 'this agentvc extension cannot open links yet: update it and reload the window',
+      )
+    }, LINK_ANSWER_MS),
+  )
+}
+
+if (embedMode !== null && typeof window !== 'undefined') {
+  window.addEventListener('message', (e: MessageEvent) => {
+    if (e.source !== window.parent) return
+    const d = e.data as FromHost | undefined
+    if (!d || typeof d !== 'object') return
+    if (d.type === 'agentvc.host') hostFeatures = Array.isArray(d.features) ? d.features.filter((f) => typeof f === 'string') : []
+    else if (d.type === 'agentvc.opened' && typeof d.url === 'string') {
+      window.clearTimeout(pendingLinks.get(d.url))
+      pendingLinks.delete(d.url)
+      if (!d.ok) failLink(d.url, d.reason || 'the editor did not open it')
+    }
+  })
+}
+
 /** Open a web page in a new tab, or, inside an editor, in the system browser through the host. */
 export function openExternal(url: string) {
-  if (embedMode !== null && isExternal(url)) toHost({ type: 'agentvc.openExternal', url })
+  if (embedMode !== null && isExternal(url)) openThroughHost(url)
   else window.open(url, '_blank', 'noopener')
 }
 
@@ -166,7 +225,7 @@ export function routeExternalLinks(doc: Document = document): () => void {
     const a = (e.target as Element | null)?.closest?.('a[href]') as HTMLAnchorElement | null
     if (!a || !isExternal(a.href)) return
     e.preventDefault()
-    toHost({ type: 'agentvc.openExternal', url: a.href })
+    openThroughHost(a.href)
   }
   // Capture: a row's handler that stops the click must not swallow it.
   doc.addEventListener('click', click, true)

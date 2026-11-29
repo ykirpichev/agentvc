@@ -165,6 +165,33 @@ describe('agentvc extension', function () {
     assert.ok(g.attempts.length >= 5)
   })
 
+  it('opens links from the review UI in the browser, and tells the page', async () => {
+    const opened: string[] = []
+    const sent: unknown[] = []
+    const webview = { postMessage: async (m: unknown) => (sent.push(m), true) } as unknown as vscode.Webview
+    const real = api.review.opener
+    try {
+      api.review.opener = async (uri) => (opened.push(uri.toString(true)), true)
+      // The page says hello: the host says it can open links.
+      api.review.onMessage({ type: 'agentvc.ready' }, webview)
+      assert.deepEqual(sent.shift(), { type: 'agentvc.host', features: ['openExternal'], version: (vscode.extensions.getExtension('avc.agentvc')!.packageJSON as { version: string }).version })
+      api.review.onMessage({ type: 'agentvc.openExternal', url: 'https://github.com/acme/widget/pull/7' }, webview)
+      await until('opened', () => opened.length > 0 && sent.length > 0)
+      assert.deepEqual(opened, ['https://github.com/acme/widget/pull/7'])
+      assert.deepEqual(sent.shift(), { type: 'agentvc.opened', url: 'https://github.com/acme/widget/pull/7', ok: true, reason: undefined })
+      // Not a web page: refused, and the page hears why.
+      assert.equal(await api.review.openExternal('file:///etc/passwd', webview), false)
+      assert.equal(opened.length, 1)
+      assert.deepEqual(sent.shift(), { type: 'agentvc.opened', url: 'file:///etc/passwd', ok: false, reason: 'not an http(s) link' })
+      // The editor refuses: the page hears that too.
+      api.review.opener = async () => false
+      assert.equal(await api.review.openExternal('https://github.com/x', webview), false)
+      assert.equal((sent.shift() as { ok: boolean }).ok, false)
+    } finally {
+      api.review.opener = real
+    }
+  })
+
   it('browses code in the editor itself: this folder in the Explorer, other refs as a read-only tree', async () => {
     // This window's own folder: the Explorer, nothing new opened.
     assert.equal(await api.code.browse('main', fixture), 'explorer')

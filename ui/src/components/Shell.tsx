@@ -13,6 +13,7 @@ import { SidebarResizer } from './SidebarResizer'
 import { useSidebarWidth } from './useSidebarWidth'
 import { StackPanel } from './StackPanel'
 import { ToastProvider } from './Toaster'
+import { LinkFallback } from './LinkFallback'
 import { embedMode, onHost, routeExternalLinks, toHost } from '../core/embed'
 import type { ReviewContext } from '../pages/reviewContext'
 
@@ -89,6 +90,8 @@ export function Shell() {
     // An editor's side bar: the one branch tree, nothing else.
     return (
       <ToastProvider>
+      <LinkFallback />
+        <LinkFallback />
         <div className="shell-embed shell-embed-sidebar">
           <div className="tree-scroll">{graphBox}</div>
         </div>
@@ -99,6 +102,8 @@ export function Shell() {
     // An editor tab: the review pane alone; the side bar has the graph.
     return (
       <ToastProvider>
+      <LinkFallback />
+        <LinkFallback />
         <div className="shell-embed shell-embed-panel">
           <main className="main">
             <Outlet context={ctx} />
@@ -115,6 +120,7 @@ export function Shell() {
 
   return (
     <ToastProvider>
+      <LinkFallback />
     <div className="shell" style={{ '--sidebar-w': `${sidebar.width}px` } as CSSProperties}>
       <aside className="sidebar">
         <div className="brand">

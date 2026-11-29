@@ -56,6 +56,17 @@ it from the page agentvcd serves.
 
 Fork and pull requests always run the CLI (`agentvc.cliPath`).
 
+### Links to GitHub
+
+The review UI runs in a frame that can't open browser tabs, so links to other
+sites (*PR #N on GitHub*, the PR badges, comment links) go through the
+extension, which opens them with the editor's *open external* and confirms
+each one to the page. Every attempt is logged in **View → Output → agentvc**
+(`open in browser <url>: opened` or `failed (<why>)`). When a link doesn't
+open, the page says why and offers *Copy link*; "cannot open links yet" means
+the extension running in this window is older than the review UI: install the
+latest `agentvc.vsix` and run **Developer: Reload Window**.
+
 ## Settings
 
 | Setting | Default | |
