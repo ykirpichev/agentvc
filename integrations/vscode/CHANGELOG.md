@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.8
+
+- The panel keeps agentvc's own text and accent colors inside the editor, so
+  headings, buttons and links stand out again instead of one flat gray (#254).
+- *Browse files* opens a read-only Code view in agentvc's side bar, files open
+  beside the review tab, and *Show in Explorer* offers *Back to agentvc* in the
+  Explorer title and status bar (#254).
+- Sync and Undo in the side bar explain what a click will do, for that
+  workspace (#254).
+- The agent page is one full-width column with Conversation / Changes tabs
+  (#255).
+- `stack submit` writes a PR summary from the agent's report and keeps merged
+  PRs in the stack list (#257).
+
 ## 0.2.7
 
 - Links to GitHub (*PR on GitHub*, comment and PR links) open in your browser;
