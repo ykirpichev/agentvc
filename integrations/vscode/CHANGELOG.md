@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.2
 
 - Sends agentvcd's token (`$AGENTVC_HOME/agentvcd.token`) with actions;
   agentvcd now refuses changes without it (#199).
