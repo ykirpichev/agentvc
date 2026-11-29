@@ -34,6 +34,7 @@ pub mod overlay;
 pub mod overview;
 pub mod patch;
 pub mod prdesc;
+pub mod prwriter;
 pub mod query;
 pub mod rebase;
 pub mod relay;

@@ -66,6 +66,11 @@ pub enum WorkspaceCmd {
         /// its own worktree for you to review) or manual (stop here).
         #[arg(long)]
         conflicts: Option<String>,
+        /// Who writes PR descriptions on `stack submit`: agent (default: the
+        /// runner reads the diff, commits and conversation and writes it),
+        /// plain (agentvc's own summary) or off.
+        #[arg(long)]
+        pr_descriptions: Option<String>,
         /// Clear every setting first (then apply any given here).
         #[arg(long)]
         clear: bool,
@@ -409,6 +414,7 @@ pub fn run(cwd: &Path, cmd: WorkspaceCmd) -> anyhow::Result<(Value, String)> {
             max,
             auto_land,
             conflicts,
+            pr_descriptions,
             clear,
         } => {
             use agentvc_core::agent::{self, AgentSettings};
@@ -423,6 +429,7 @@ pub fn run(cwd: &Path, cmd: WorkspaceCmd) -> anyhow::Result<(Value, String)> {
                 max,
                 auto_land,
                 conflicts,
+                pr_descriptions,
             };
             let r = if clear || !given.is_empty() {
                 let base = if clear {
@@ -473,6 +480,10 @@ pub fn run(cwd: &Path, cmd: WorkspaceCmd) -> anyhow::Result<(Value, String)> {
             text.push_str(&format!(
                 "\n  conflicts    {}",
                 or(&eff.conflicts, agent::CONFLICTS[0])
+            ));
+            text.push_str(&format!(
+                "\n  pr text      {}",
+                or(&eff.pr_descriptions, agent::PR_DESCRIPTIONS[0])
             ));
             (json!(r), text)
         }

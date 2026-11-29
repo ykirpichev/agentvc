@@ -208,14 +208,33 @@ comment markers so text you write outside them stays:
 - **Stack**: every PR of the stack, bottom first, this one marked. PRs of the
   stack that already merged stay at the top, marked merged, so an upper PR
   still links back to them after `stack merge` (which re-submits the rest).
-- **Summary**: what the branch changes and why. When an agent did the work
-  (its commits carry `Agent: agN`), this is the report the agent ended its
-  last turn with, then what it was asked (each follow-up once), earlier
-  turns folded; otherwise the commit messages, each once. Then the files
-  changed with line counts, the agent's check result, and the distinct
-  commit subjects. A body without summary markers that someone wrote by
-  hand is left alone; one older versions generated (only commit subjects)
-  gets a summary.
+- **Summary**: the description, written by an agent. The workspace's agent
+  runner (Claude Code headless by default, or Codex, Cursor or your
+  `command`; see `agentvc workspace agents`) gets the diff, the commits, what
+  the agent that did the work was asked and reported (commits carrying
+  `Agent: agN`), and its check result. It may read the repository with
+  read-only tools, and answers with a title and a description: Summary, Why,
+  Changes grouped by area, Testing, and Risks and review notes. agentvc adds
+  the changed files (a table) and the commits, folded, under it. Several PRs
+  of a stack are written at once (up to 4 in parallel; each may take up to
+  `AGENTVC_PR_WRITER_TIMEOUT` seconds, default 300).
+
+  The section remembers what it was written from. The agent runs again only
+  when the diff, commits or conversation change. If you edit the text, it
+  is kept from then on; `stack submit --describe agent` (or `plain`) writes
+  it again. The title is replaced only while it is still the one agentvc
+  gave (the first commit's subject, or the agent's last title). With no
+  runner, or one that fails or times out, the summary is agentvc's own:
+  the agent's last report, what it was asked, files, checks and commit
+  subjects. The next submit tries the agent again.
+
+  `agentvc workspace agents --pr-descriptions agent|plain|off` (or the
+  agent settings page, or `git config agentvc.agent-pr-descriptions`) picks
+  per workspace; `off` leaves descriptions alone. With no setting,
+  `AGENTVC_PR_DESCRIPTIONS` picks (default `agent`). `agentvc stack describe
+  [BRANCH]` prints what `submit` would write, without pushing. A body without summary
+  markers that someone wrote by hand is left alone; one older versions
+  generated gets a summary.
 
 Agent commits say what each turn did: the subject is that turn's ask (the
 first prompt, then each follow-up) and the body the agent's report.

@@ -812,6 +812,8 @@ export interface Resolving {
 }
 
 export type AgentConflicts = 'agent' | 'manual'
+/** Who writes PR descriptions on `stack submit`. */
+export type PrDescriptions = 'agent' | 'plain' | 'off'
 
 export interface AgentList {
   agents: Agent[]
@@ -878,6 +880,8 @@ export interface AgentSettings {
   auto_land?: boolean
   /** What a restack that conflicts does: an agent resolves it for review (default), or it stops for you. */
   conflicts?: AgentConflicts
+  /** Who writes PR descriptions on submit: an agent from the diff and conversation (default), agentvc's plain summary, or nobody. */
+  pr_descriptions?: PrDescriptions
 }
 
 export interface WorkspaceAgentSettings {

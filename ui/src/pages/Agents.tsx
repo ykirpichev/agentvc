@@ -6,7 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type Reac
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
 import { api } from '../api/client'
 import { useLive, useStreamingText } from '../api/live'
-import type { Agent, AgentConflicts, AgentStep, AgentList, AgentPermissions, AgentRunner, AgentSettings, ToolModel } from '../api/types'
+import type { Agent, AgentConflicts, AgentStep, AgentList, AgentPermissions, AgentRunner, AgentSettings, PrDescriptions, ToolModel } from '../api/types'
 import { useResource } from '../api/useResource'
 import { BrowseCode } from '../components/BrowseCode'
 import { ErrorNote, Skeleton } from '../components/bits'
@@ -14,7 +14,7 @@ import { Markdown } from '../components/Markdown'
 import { AgentSteps } from '../components/AgentSteps'
 import { useThreads } from '../core/comments'
 import { useToast } from '../components/Toaster'
-import { agentLink, agentState, agentsOn, canFollowUp, CLAUDE_MODELS, CONFLICT_WORDS, DEFAULT_PERMISSIONS, effortLabel, modelLabel, needsYou, PERMISSION_CHIP, PERMISSION_HELP, PERMISSION_WORDS, PERMISSIONS_LINK, resultWords, RUNNER_EFFORTS, RUNNER_MODELS, RUNNER_WORDS, settingsLine, TOOL_MODEL_HOME, working } from '../core/agents'
+import { agentLink, agentState, agentsOn, canFollowUp, CLAUDE_MODELS, CONFLICT_WORDS, PR_DESCRIPTION_WORDS, DEFAULT_PERMISSIONS, effortLabel, modelLabel, needsYou, PERMISSION_CHIP, PERMISSION_HELP, PERMISSION_WORDS, PERMISSIONS_LINK, resultWords, RUNNER_EFFORTS, RUNNER_MODELS, RUNNER_WORDS, settingsLine, TOOL_MODEL_HOME, working } from '../core/agents'
 import { ChipMenu, type MenuEntry } from '../components/ChipMenu'
 import { Icon } from '../components/Icon'
 import { branchLink } from '../core/links'
@@ -1122,6 +1122,20 @@ export function AgentSettingsForm({ workspace }: { workspace: string }) {
             {(Object.keys(CONFLICT_WORDS) as AgentConflicts[]).map((c) => (
               <option key={c} value={c}>
                 {CONFLICT_WORDS[c]}
+              </option>
+            ))}
+          </Select>
+        </Setting>
+        <Setting
+          id={id('pr_descriptions')}
+          name="PR descriptions"
+          help="What Submit writes on GitHub. An agent (the runner above) reads the diff, commits and conversation and writes the title and a full description, again only when the code changes; your edits are kept. Plain: agentvc's own summary. Without a working runner it falls back to plain."
+        >
+          <Select id={id('pr_descriptions')} value={s.pr_descriptions ?? ''} disabled={!steer} onChange={(v) => set({ pr_descriptions: (v || undefined) as PrDescriptions | undefined })}>
+            <option value="">Default ({PR_DESCRIPTION_WORDS[defaults.pr_descriptions ?? 'agent']})</option>
+            {(Object.keys(PR_DESCRIPTION_WORDS) as PrDescriptions[]).map((c) => (
+              <option key={c} value={c}>
+                {PR_DESCRIPTION_WORDS[c]}
               </option>
             ))}
           </Select>
