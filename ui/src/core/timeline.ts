@@ -43,6 +43,8 @@ export function timeline(messages: Message[], steps: AgentStep[], working: boole
       since = m.at
     }
   }
+  // Its replies show as messages; the same text as a step would show it twice.
+  const replies = new Set(messages.filter((m) => m.from === 'agent').map((m) => m.text.trim()))
   for (const s of steps) {
     if (s.kind === 'you') {
       const j = messages.findIndex((m, k) => k >= mi && m.from === 'you')
@@ -57,6 +59,11 @@ export function timeline(messages: Message[], steps: AgentStep[], working: boole
       }
       // The result repeats its last reply.
       if (s.kind === 'result') continue
+    }
+    if (s.kind === 'text' || s.kind === 'line') {
+      const t = s.text.trim()
+      const prev = work[work.length - 1]
+      if (replies.has(t) || (prev && prev.kind === s.kind && prev.text.trim() === t)) continue
     }
     if (WORK_KINDS.has(s.kind)) work.push(s)
   }

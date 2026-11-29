@@ -1,41 +1,46 @@
-// The agent page's side panel: its plan, the files it changed (each opening
-// to its diff, live while it works), what it did, and its checks. On a wide
-// screen it sits beside the conversation, like the review pane next to the
-// chat in Cursor or Codex.
+// The agent page's tabs beside the conversation: the files it changed (each
+// opening to its diff, live while it works) and its checks; and its plan,
+// pinned above the reply box like the to-do list in Claude Code.
 
 import { useState } from 'react'
 import { ref } from '../api/client'
-import type { Agent, AgentStep, ChangeKind, CommentThread, Ref } from '../api/types'
+import type { Agent, ChangeKind, CommentThread, Ref } from '../api/types'
 import { joinPath, openInEditor } from '../core/editor'
 import type { PlanItem } from '../core/plan'
 import { plural } from '../lib/format'
 import { DiffView } from './DiffView'
-import { AgentSteps } from './AgentSteps'
 import { ReviewBar, ThreadList } from './Comments'
 import { scrollToThread } from '../core/comments'
+import { Icon } from './Icon'
 
-/** The agent's own to-do list, as its last TodoWrite / update_plan left it. */
+/**
+ * The agent's own to-do list, as its last TodoWrite / update_plan left it.
+ * Folded to one line (what it is on now) unless opened.
+ */
 export function PlanCard({ plan, working }: { plan: PlanItem[]; working: boolean }) {
   const done = plan.filter((p) => p.status === 'completed').length
-  const [open, setOpen] = useState(true)
+  const [open, setOpen] = useState(false)
+  const now = plan.find((p) => p.status === 'in_progress')
+  const nowText = now ? (working && now.active ? now.active : now.text) : done === plan.length ? 'All done' : undefined
   return (
     <section className="ag-plan" aria-label="Plan">
       <button type="button" className="ag-plan-head" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <Icon name="chevron" size={11} className={`ag-plan-caret ${open ? 'ag-plan-caret-open' : ''}`} />
         <span className="ag-side-h">Plan</span>
-        <span className="muted">
-          {done} of {plan.length} done
+        <span className="muted ag-plan-n">
+          {done}/{plan.length}
         </span>
         <span className="ag-plan-bar" aria-hidden>
           <i style={{ width: `${(100 * done) / plan.length}%` }} />
         </span>
-        <span className="muted">{open ? '▾' : '▸'}</span>
+        {!open && nowText && <span className="ag-plan-now">{nowText}</span>}
       </button>
       {open && (
         <ol className="ag-plan-list">
           {plan.map((p, i) => (
             <li key={i} className={`ag-plan-${p.status}`}>
               <span className="ag-plan-box" aria-label={p.status.replace('_', ' ')}>
-                {p.status === 'completed' ? '✓' : p.status === 'in_progress' && working ? '' : ''}
+                {p.status === 'completed' ? '✓' : ''}
               </span>
               <span>{p.status === 'in_progress' && working && p.active ? p.active : p.text}</span>
             </li>
@@ -46,7 +51,7 @@ export function PlanCard({ plan, working }: { plan: PlanItem[]; working: boolean
   )
 }
 
-export type SideTab = 'changes' | 'steps' | 'checks'
+export type AgentTab = 'conversation' | 'changes' | 'checks'
 
 interface FileChange {
   path: string
@@ -186,12 +191,11 @@ export function ChangesPanel({
   )
 }
 
-/** The tabs of the side panel, with counts. */
-export function SideTabs({ tab, setTab, files, steps, a }: { tab: SideTab; setTab: (t: SideTab) => void; files: number; steps: AgentStep[]; a: Agent }) {
-  const tools = steps.filter((s) => s.kind === 'tool').length
-  const tabs: { id: SideTab; label: string; count?: string; tone?: string }[] = [
+/** The page's tabs, with counts: the conversation (what it did folds in there), its changes, its checks. */
+export function AgentTabs({ tab, setTab, files, a }: { tab: AgentTab; setTab: (t: AgentTab) => void; files: number; a: Agent }) {
+  const tabs: { id: AgentTab; label: string; count?: string; tone?: string }[] = [
+    { id: 'conversation', label: 'Conversation', count: a.messages.length ? String(a.messages.length) : undefined },
     { id: 'changes', label: 'Changes', count: files ? String(files) : undefined },
-    { id: 'steps', label: 'What it did', count: tools ? String(tools) : undefined },
   ]
   if (a.tests) tabs.push({ id: 'checks', label: 'Checks', count: a.tests.passed ? 'pass' : 'fail', tone: a.tests.passed ? 'ok' : 'bad' })
   return (
@@ -221,8 +225,4 @@ export function ChecksPanel({ a }: { a: Agent }) {
       {t.tail.length > 0 && <pre className="ag-cmd">{t.tail.join('\n')}</pre>}
     </div>
   )
-}
-
-export function StepsPanel({ a, steps }: { a: Agent; steps: AgentStep[] }) {
-  return <AgentSteps a={a} steps={steps} />
 }

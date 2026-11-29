@@ -1,5 +1,5 @@
-// "What it did": every step of an agent, one line each, that opens to the
-// whole thing: the full command (paths inside its worktree shortened), what
+// What it did between two messages, inside the conversation under "Worked
+// for 21s": every step, one line each, that opens to the whole thing: the full command (paths inside its worktree shortened), what
 // it printed and whether it failed, the file it read or wrote, and the files
 // a command mentions, to open in the editor or browse.
 
@@ -12,8 +12,9 @@ import { joinPath, openInEditor } from '../core/editor'
 import { CodeBlock, Markdown } from './Markdown'
 import { Icon } from './Icon'
 import { mentionedFiles, shortenPaths } from '../core/steps'
+import { PLAN_TOOLS } from '../core/plan'
 
-const SHOWN = 40
+const SHOWN = 200
 
 const str = (v: unknown) => (typeof v === 'string' ? v : undefined)
 
@@ -132,7 +133,7 @@ function Detail({ a, step, output }: { a: Agent; step: AgentStep; output?: Agent
 }
 
 /** Steps worth a line of their own; outputs open under their call. */
-const listed = (s: AgentStep) => s.kind !== 'you' && s.kind !== 'output'
+const listed = (s: AgentStep) => s.kind !== 'you' && s.kind !== 'output' && s.kind !== 'result' && !(s.kind === 'tool' && s.tool && PLAN_TOOLS.has(s.tool))
 
 /** A thought's first line, and how long it took (from the step before). */
 function thoughtLine(steps: AgentStep[], i: number): string {
@@ -142,17 +143,14 @@ function thoughtLine(steps: AgentStep[], i: number): string {
   return `Thought${secs > 0 ? ` ${secs}s` : ''}`
 }
 
-/**
- * `bare`: inside the conversation, under "Worked for…": no time column,
- * every step, thoughts as "Thought 7s".
- */
-export function AgentSteps({ a, steps, bare = false }: { a: Agent; steps: AgentStep[]; bare?: boolean }) {
+/** Its steps, thoughts as "Thought 7s"; the last few hundred of a long turn, the rest a click away. */
+export function AgentSteps({ a, steps }: { a: Agent; steps: AgentStep[] }) {
   const [all, setAll] = useState(false)
   const [open, setOpen] = useState<Set<number>>(new Set())
   const outputs = new Map<string, AgentStep>()
   for (const s of steps) if (s.kind === 'output' && s.id) outputs.set(s.id, s)
   const rows = steps.map((s, i) => ({ s, i })).filter(({ s }) => listed(s))
-  const shown = all || bare ? rows : rows.slice(-SHOWN)
+  const shown = all ? rows : rows.slice(-SHOWN)
   if (rows.length === 0) return <p className="muted">Nothing yet.</p>
   const toggle = (i: number) =>
     setOpen((o) => {
@@ -165,10 +163,10 @@ export function AgentSteps({ a, steps, bare = false }: { a: Agent; steps: AgentS
     <>
       {rows.length > shown.length && (
         <button type="button" className="btn btn-ghost ag-more" onClick={() => setAll(true)}>
-          Show all {rows.length} steps
+          Show the {rows.length - shown.length} earlier steps
         </button>
       )}
-      <ol className={`ag-steps ${bare ? 'ag-steps-bare' : ''}`}>
+      <ol className="ag-steps">
         {shown.map(({ s, i }) => {
           const out = s.id ? outputs.get(s.id) : undefined
           const first = shortenPaths(s.text, a.worktree).split('\n').find((l) => l.trim()) ?? ''
@@ -176,12 +174,20 @@ export function AgentSteps({ a, steps, bare = false }: { a: Agent; steps: AgentS
           const opens = s.kind === 'tool' || (s.kind === 'thinking' ? s.text.trim() !== '' : s.text.includes('\n') || s.text.length > 100)
           const isOpen = open.has(i)
           return (
-            <li key={i} className={isOpen ? 'st-open' : undefined}>
-              {!bare && <span className="muted">{new Date(s.at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>}
+            <li key={i} className={isOpen ? 'st-open' : undefined} title={new Date(s.at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}>
               <div className="st-main">
                 <button type="button" className="st-row" disabled={!opens} aria-expanded={opens ? isOpen : undefined} onClick={() => toggle(i)}>
                   {opens && <Icon name="chevron" size={11} className="st-caret" />}
-                  <span className={`ag-step ag-step-${s.kind}`}>{line}</span>
+                  <span className={`ag-step ag-step-${s.kind}`}>
+                    {s.kind === 'tool' && s.tool && line.startsWith(s.tool) ? (
+                      <>
+                        <b className="st-tool">{s.tool}</b>
+                        {line.slice(s.tool.length)}
+                      </>
+                    ) : (
+                      line
+                    )}
+                  </span>
                   {out?.error && <span className="st-bad st-flag">failed</span>}
                 </button>
                 {isOpen && <Detail a={a} step={s} output={out} />}

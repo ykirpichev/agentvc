@@ -23,6 +23,9 @@ const status = (v: unknown): PlanStatus => {
 const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
 
 /** The plan in `steps`, or null when the agent never wrote one. */
+/** Tools that only update its plan: the plan above the reply box shows them, so its steps leave them out. */
+export const PLAN_TOOLS = new Set(['TodoWrite', 'update_plan', 'TaskCreate', 'TaskUpdate'])
+
 export function planOf(steps: AgentStep[]): PlanItem[] | null {
   let plan: PlanItem[] | null = null
   // TaskCreate / TaskUpdate keep a list by id.
