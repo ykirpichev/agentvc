@@ -6,10 +6,12 @@
 //! - `POST /api/agents` `{workspace, from, at?, prompt, mode: "new"|"revise",
 //!   model?, check?, command?}`: `{agent}`.
 //! - `GET /api/agents/{id}`: `{agent, steps}`.
-//! - `POST /api/agents/{id}/reply {text}`, `/approve`, `/deny {reason?}`,
+//! - `POST /api/agents/{id}/reply {text, now?}` (to a working agent: after
+//!   its turn, or with `now` interrupting it), `/approve`, `/deny {reason?}`,
 //!   `/stop`, `/land`, `/discard`.
 //!
-//! Event: `agent_changed {agent, state}` whenever an agent's record changes.
+//! Events: `agent_changed {agent, state}` whenever an agent's record changes,
+//! and `agent_text {agent, text}` while a working agent's reply streams in.
 //!
 //! Calls relayed from the hosted service may read agents but not start,
 //! answer or land them unless the daemon runs with `--allow-remote-agents`:
@@ -17,7 +19,8 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 use agentvc_core::agent::{
     self, Agent, AgentDetail, AgentList, AgentSettings, AgentState, Mode, StartRequest,
@@ -244,6 +247,10 @@ async fn show(State(st): State<AppState>, Path(id): Path<String>) -> ApiResult<A
 #[derive(Deserialize)]
 struct ReplyBody {
     text: String,
+    /// To a working agent: interrupt its turn and go on with this now,
+    /// instead of after the turn.
+    #[serde(default)]
+    now: bool,
 }
 
 async fn reply(
@@ -255,7 +262,7 @@ async fn reply(
     local_or_allowed(&headers)?;
     let b = json_body(body)?;
     let dir = st.workdir().to_path_buf();
-    let a = blocking(move || agent::reply(&dir, &id, &b.text, &agentvc_exe())).await?;
+    let a = blocking(move || agent::reply_with(&dir, &id, &b.text, &agentvc_exe(), b.now)).await?;
     st.poke_agents();
     Ok(Json(AgentResponse { agent: a }))
 }
@@ -348,8 +355,20 @@ fn fingerprints(dir: &std::path::Path) -> BTreeMap<String, (AgentState, i64)> {
         .unwrap_or_default()
 }
 
+/// How often working agents' files are looked at, for streamed text and
+/// record changes. Only a `stat` per file, so it can be frequent.
+const WATCH_EVERY: Duration = Duration::from_millis(100);
+/// Record changes of one agent wake the full check at most this often:
+/// each `agent_changed` makes clients refetch.
+const CHANGE_EVERY: Duration = Duration::from_millis(300);
+
+/// Working agents and the files watched for each.
+type Watched = Arc<Mutex<Vec<(String, PathBuf)>>>;
+
 /// Turn changes in any agent's record into `agent_changed` events.
 pub(crate) fn spawn_poller(state: AppState, dir: PathBuf, every: Duration) {
+    let watched: Watched = Arc::default();
+    spawn_watcher(state.clone(), watched.clone());
     tokio::spawn(async move {
         let d = dir.clone();
         let Ok(mut last) = tokio::task::spawn_blocking(move || fingerprints(&d)).await else {
@@ -386,7 +405,95 @@ pub(crate) fn spawn_poller(state: AppState, dir: PathBuf, every: Duration) {
                     });
                 }
             }
+            let d = dir.clone();
+            let working: Vec<String> = now
+                .iter()
+                .filter(|(_, (s, _))| s.is_working())
+                .map(|(id, _)| id.clone())
+                .collect();
+            if let Ok(dirs) = tokio::task::spawn_blocking(move || {
+                working
+                    .into_iter()
+                    .filter_map(|id| agent::agent_dir(&d, &id).ok().map(|p| (id, p)))
+                    .collect::<Vec<_>>()
+            })
+            .await
+            {
+                *watched.lock().unwrap() = dirs;
+            }
             last = now;
+        }
+    });
+}
+
+/// Stamp of a file: length and modification time, `None` when missing.
+fn stamp(p: &std::path::Path) -> Option<(u64, SystemTime)> {
+    let m = std::fs::metadata(p).ok()?;
+    Some((m.len(), m.modified().ok()?))
+}
+
+/// Watch working agents' files: a reply streaming in goes out as
+/// `agent_text` right away; a record change wakes the poller sooner than
+/// its tick (at most every [`CHANGE_EVERY`] per agent).
+fn spawn_watcher(state: AppState, watched: Watched) {
+    tokio::spawn(async move {
+        #[derive(Default)]
+        struct Seen {
+            live: Option<(u64, SystemTime)>,
+            record: Option<(u64, SystemTime)>,
+            poked: Option<Instant>,
+        }
+        let mut seen: BTreeMap<String, Seen> = BTreeMap::new();
+        let mut tick = tokio::time::interval(WATCH_EVERY);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            let list = watched.lock().unwrap().clone();
+            if list.is_empty() {
+                seen.clear();
+                continue;
+            }
+            let Ok(found) = tokio::task::spawn_blocking(move || {
+                list.into_iter()
+                    .map(|(id, d)| {
+                        let live = stamp(&d.join("live.md"));
+                        let record = stamp(&d.join("agent.json"));
+                        (id, d, live, record)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await
+            else {
+                break;
+            };
+            seen.retain(|id, _| found.iter().any(|(i, ..)| i == id));
+            let mut poke = false;
+            for (id, d, live, record) in found {
+                let s = seen.entry(id.clone()).or_default();
+                if s.live != live {
+                    let first = s.live.is_none() && s.record.is_none();
+                    s.live = live;
+                    // A new watcher has nothing to say about text it never saw change.
+                    if !first {
+                        let text = agent::live_text(&d).unwrap_or_default();
+                        state.send(Event::AgentText {
+                            agent: id.clone(),
+                            text,
+                        });
+                    }
+                }
+                if s.record != record {
+                    let first = s.record.is_none();
+                    s.record = record;
+                    if !first && s.poked.is_none_or(|t| t.elapsed() >= CHANGE_EVERY) {
+                        s.poked = Some(Instant::now());
+                        poke = true;
+                    }
+                }
+            }
+            if poke {
+                state.poke_agents();
+            }
         }
     });
 }

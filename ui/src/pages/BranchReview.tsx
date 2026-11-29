@@ -21,7 +21,7 @@ import { canMoveBranch } from '../core/graph'
 import { HELP, prWords, shortSha, WORDS } from '../core/words'
 import { plural, timeAgo } from '../lib/format'
 import { agentLink, agentsOn, agentState, agentWorkingOn, resolverOf, resolvingWords, settingsLine } from '../core/agents'
-import { AgentSettingsForm, AgentsFrom, StartAgent } from './Agents'
+import { AgentSettingsForm, AgentsFrom, BranchConversation, StartAgent } from './Agents'
 import { branchLink, useGo } from '../core/links'
 import { joinPath } from '../core/editor'
 import { useReview } from './reviewContext'
@@ -41,6 +41,8 @@ export function BranchReview() {
   const [open, setOpen] = useState<string | null>(null)
   const agents = useReview().agents?.agents ?? []
   const target = `branch:${workspace}/${name}`
+  // The agent whose work this branch is: its conversation stays here.
+  const talkedTo = agentWorkingOn(agents, workspace, name)
   const { threads } = useThreads(workspace && name ? target : null)
   const prNumber = b?.pr && (b.pr.state === 'open' || b.pr.state === null) ? b.pr.number : undefined
   useGithubSync(target, prNumber, !!w && w.kind !== 'remote')
@@ -199,8 +201,9 @@ export function BranchReview() {
 
       {!readOnly && !stopped && <StartAgent workspace={w.id} branch={b.name} label={b.name} canRevise settings={w.agent_settings} settingsLink={`${branchLink(w.id, w.trunk)}#agent-settings`} />}
       <AgentsFrom agents={agentsOn(agents, w.id, b.name)} workspace={w.id} branch={b.name} />
+      {talkedTo && <BranchConversation a={talkedTo} readOnly={readOnly} />}
 
-      <ReviewBar target={target} threads={threads} agent={agentWorkingOn(agents, w.id, b.name)} readOnly={readOnly} pr={prNumber} />
+      <ReviewBar target={target} threads={threads} agent={talkedTo} readOnly={readOnly} pr={prNumber} />
       <ThreadList
         target={target}
         threads={threads}

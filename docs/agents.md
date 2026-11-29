@@ -80,6 +80,22 @@ DIR BINDIR` then `demo-agents.sh DIR BINDIR` start 11 script agents in every
 state across three workspaces, plus review comments in every state
 ([comments.md](comments.md)).
 
+### Conversation, steering and speed
+
+- The agent page shows the conversation like Claude Code or Cursor: every text the agent
+  writes, rendered as markdown (headings, tables, lists, code with highlighting), and the
+  reply it is writing now as it streams in (Claude Code runs with
+  `--include-partial-messages`; the daemon pushes `agent_text` events, ~100 ms behind).
+- The conversation stays with the agent after its work lands. The branch its work landed
+  on shows it too, with a box to continue it (same Claude Code session, next result lands
+  as a new version of that branch).
+- While it works, the message box steers it: **Send now** (Enter) interrupts its turn and
+  it goes on with your message, keeping what it did and its session; **After this turn**
+  (Alt+Enter) queues the message for the end of the turn. Stop sits next to the box.
+  CLI: `agentvc agent reply [--now] agN "..."`; API: `POST /api/agents/{id}/reply {text, now}`.
+- Starting returns at once: the agent's worker checks out its worktree (in parallel,
+  `checkout.workers=0`, unless you set `checkout.workers`).
+
 ## States
 
 | State | Shown as | Needs you | What you do |

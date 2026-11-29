@@ -99,9 +99,18 @@
 }
 .ag-reply {
   display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
   gap: 8px;
 }
-.ag-reply input,
+.ag-reply textarea {
+  flex: 1 1 260px;
+}
+.md code,
+.md-code {
+  font-variant-ligatures: none;
+}
+.ag-reply textarea,
 .ag-start textarea,
 .ag-opts input,
 .ag-opts select {
@@ -115,7 +124,7 @@
   font: inherit;
   font-size: 13px;
 }
-.ag-reply input:focus,
+.ag-reply textarea:focus,
 .ag-start textarea:focus,
 .ag-opts input:focus,
 .ag-opts select:focus {
@@ -291,9 +300,12 @@
   color: var(--muted);
 }
 .ag-msg-text {
-  white-space: pre-wrap;
   font-size: 13.5px;
-  line-height: 1.45;
+  line-height: 1.5;
+  min-width: 0;
+}
+.ag-msg-you .ag-msg-text {
+  white-space: pre-wrap;
 }
 .ag-steps {
   list-style: none;
@@ -746,4 +758,75 @@
   border: 0;
   background: transparent;
   padding: 8px 10px 2px;
+}
+
+/* Conversation: chat bubbles, the reply streaming in, the working line. */
+.ag-msg-at {
+  margin-left: 8px;
+  color: var(--faint);
+}
+.ag-msg-agent {
+  max-width: min(860px, 100%);
+}
+.ag-msg-live .ag-msg-text > :last-child::after {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: -2px;
+  background: var(--accent);
+  animation: ag-caret 1s steps(2) infinite;
+}
+@keyframes ag-caret {
+  50% {
+    opacity: 0;
+  }
+}
+.ag-msg-working {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  padding: 4px 2px;
+}
+.ag-dots {
+  display: inline-flex;
+  gap: 3px;
+}
+.ag-dots i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--muted);
+  animation: ag-dot 1.2s infinite ease-in-out;
+}
+.ag-dots i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+.ag-dots i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+@keyframes ag-dot {
+  0%,
+  80%,
+  100% {
+    opacity: 0.25;
+  }
+  40% {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ag-dots i,
+  .ag-msg-live .ag-msg-text > :last-child::after {
+    animation: none;
+  }
+}
+.ag-more {
+  margin-bottom: 8px;
+}
+.ag-reply textarea {
+  resize: none;
+  line-height: 1.45;
 }

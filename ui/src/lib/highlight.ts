@@ -181,3 +181,31 @@ export async function highlightLines(text: string, path: string): Promise<string
   if (text.endsWith('\n') && lines.length > 1 && lines[lines.length - 1] === '') lines.pop()
   return lines
 }
+
+const FENCE_NAMES: Record<string, string> = {
+  rust: 'rust',
+  typescript: 'typescript',
+  javascript: 'javascript',
+  python: 'python',
+  shell: 'bash',
+  sh: 'bash',
+  zsh: 'bash',
+  bash: 'bash',
+  console: 'bash',
+  golang: 'go',
+  'c++': 'cpp',
+  'c#': 'csharp',
+  html: 'xml',
+  jsonc: 'json',
+  yml: 'yaml',
+  toml: 'ini',
+  md: 'markdown',
+}
+
+/** Highlighted HTML for a fenced code block's text, by its info string (`rust`, `ts`, `sh`…), or null. */
+export async function highlightCode(text: string, lang: string): Promise<string | null> {
+  const name = FENCE_NAMES[lang] ?? (LOADERS[lang] ? lang : languageOf(`x.${lang}`))
+  if (!name || text.length > MAX_HIGHLIGHT_BYTES) return null
+  const hl = await hljsWith(name)
+  return hl ? hl.highlight(text, { language: name, ignoreIllegals: true }).value : null
+}

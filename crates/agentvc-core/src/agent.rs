@@ -156,6 +156,10 @@ const RECORD: &str = "agent.json";
 pub const AGENT_MARKER: &str = "agentvc-agent";
 const STEPS: &str = "steps.jsonl";
 const OUTPUT: &str = "output.log";
+/// The reply an agent is writing, as it streams in; empty between replies.
+const LIVE: &str = "live.md";
+/// How often the streamed reply is written out while it grows.
+const LIVE_EVERY: Duration = Duration::from_millis(80);
 /// The subdirectory of an agents root that archived agents move to.
 const ARCHIVE: &str = "archive";
 const LOCK_WAIT: Duration = Duration::from_secs(10);
@@ -450,6 +454,10 @@ pub struct Agent {
     pub pending_reply: Option<String>,
     #[serde(default)]
     pub stop_requested: bool,
+    /// A message came in with "send now": its runner is being interrupted,
+    /// and the turn goes on with the message, not as a failure.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub steer: bool,
     #[serde(default)]
     pub tests: Option<CheckResult>,
     #[serde(default)]
@@ -488,6 +496,10 @@ pub struct Agent {
     /// Computed on read: since when it has waited on a person.
     #[serde(default)]
     pub waiting_since: Option<i64>,
+    /// Computed on read, while it works: the reply it is writing now, as
+    /// far as it streamed in (Claude Code only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_text: Option<String>,
 }
 
 impl Agent {
@@ -1260,15 +1272,22 @@ fn start_inner(
         ));
     }
     let wt_s = wt.to_string_lossy().into_owned();
-    if let Err(e) = w.repo.git(
-        &["worktree", "add", "--quiet", "-b", &branch, &wt_s, &commit],
-        None,
-    ) {
+    // Only the branch now; its worker checks out the worktree, which takes
+    // seconds in a big repo, so the start returns at once (#conversation).
+    // A resolve agent's worktree is made here: it needs the clash's tree.
+    let made = match conflict {
+        Some(_) => add_worktree(&w, &wt_s, &["-b", &branch], &commit),
+        None => w
+            .repo
+            .git(&["branch", "--no-track", &branch, &commit], None)
+            .map(|_| ()),
+    };
+    if let Err(e) = made {
         let _ = fs::remove_dir_all(&dir);
         return Err(e);
     }
-    if let Ok(g) = git_in(&wt).git(&["rev-parse", "--absolute-git-dir"], None) {
-        let _ = fs::write(Path::new(&g).join(AGENT_MARKER), &id);
+    if conflict.is_some() {
+        mark_worktree(&wt, &id);
     }
     if let Some(h) = conflict {
         // The merge with its conflict markers, uncommitted: the agent's
@@ -1295,7 +1314,11 @@ fn start_inner(
         mode: req.mode,
         branch,
         stack: Vec::new(),
-        worktree: canon(&wt),
+        // Not there yet: its parent stands in for the canonical path.
+        worktree: match (wt.parent(), wt.file_name()) {
+            (Some(p), Some(n)) if fs::create_dir_all(p).is_ok() => canon(p).join(n),
+            _ => canon(&wt),
+        },
         command: if runner == "command" {
             eff.command.clone()
         } else {
@@ -1329,6 +1352,7 @@ fn start_inner(
         question: None,
         pending_reply: None,
         stop_requested: false,
+        steer: false,
         tests: None,
         result: None,
         error: None,
@@ -1346,6 +1370,7 @@ fn start_inner(
         stalled: false,
         urgency: None,
         waiting_since: None,
+        live_text: None,
     };
     write_agent(&dir, &a)?;
     add_step(&dir, "you", prompt);
@@ -1789,6 +1814,9 @@ pub fn show(cwd: &Path, id: &str) -> Result<AgentDetail> {
         agent.result = Some(changes_of(&agent, true));
         agent.stack = stack_of(&agent);
     }
+    if agent.state.is_working() {
+        agent.live_text = live_text(&dir);
+    }
     Ok(AgentDetail {
         agent,
         steps: steps(&dir, 200),
@@ -1800,6 +1828,15 @@ pub fn show(cwd: &Path, id: &str) -> Result<AgentDetail> {
 /// Send the agent a follow-up. An agent waiting on a question gets it as the
 /// answer; a stopped one starts another turn with it.
 pub fn reply(cwd: &Path, id: &str, text: &str, exe: &Path) -> Result<Agent> {
+    reply_with(cwd, id, text, exe, false)
+}
+
+/// [`reply`], steering an agent that is working: the message waits for
+/// the end of its turn and starts the next one (`now` false), or `now`
+/// interrupts the turn under way and the agent goes on with the message
+/// right away, its session and what it did so far kept. Like typing into
+/// Claude Code or Cursor while they work.
+pub fn reply_with(cwd: &Path, id: &str, text: &str, exe: &Path, now_: bool) -> Result<Agent> {
     let text = text.trim();
     if text.is_empty() {
         return Err(agent_err("reply_required", "the reply is empty"));
@@ -1815,12 +1852,7 @@ pub fn reply(cwd: &Path, id: &str, text: &str, exe: &Path) -> Result<Agent> {
                 format!("{id} is waiting for Approve or Deny"),
             ))
         }
-        AgentState::Queued | AgentState::Running => {
-            return Err(agent_err(
-                "agent_busy",
-                format!("{id} is working; reply when it stops or asks"),
-            ))
-        }
+        AgentState::Queued | AgentState::Running => return steer(&dir, text, now_),
         AgentState::Landed => reopen(cwd, &dir, &a)?,
         AgentState::Discarded => {
             return Err(agent_err(
@@ -1852,6 +1884,43 @@ pub fn reply(cwd: &Path, id: &str, text: &str, exe: &Path) -> Result<Agent> {
     add_step(&dir, "you", text);
     let _ = a;
     launch(exe, &dir)
+}
+
+/// A message for a working agent: queued for its next turn, and with `now`
+/// its runner is interrupted so that turn starts at once (see [`work`]).
+fn steer(dir: &Path, text: &str, now_: bool) -> Result<Agent> {
+    let a = update(dir, |a| {
+        if !matches!(a.state, AgentState::Queued | AgentState::Running) {
+            return Err(agent_err(
+                "agent_busy",
+                format!("{} is not working any more; reply again", a.id),
+            ));
+        }
+        a.pending_reply = Some(match a.pending_reply.take() {
+            Some(p) => format!("{p}\n\n{text}"),
+            None => text.to_string(),
+        });
+        if now_ && a.child_pid.is_some() {
+            a.steer = true;
+        }
+        a.messages.push(Message {
+            from: "you".into(),
+            text: text.into(),
+            at: now(),
+        });
+        Ok(())
+    })?;
+    add_step(
+        dir,
+        "you",
+        &format!("{} {text}", if a.steer { "(now)" } else { "(next)" }),
+    );
+    if a.steer {
+        if let Some(pid) = a.child_pid.filter(|p| pid_alive(*p)) {
+            terminate(pid);
+        }
+    }
+    read_agent(dir)
 }
 
 /// Answer the agent's open question: `text` for `ask_human`, `allow` (and
@@ -2083,6 +2152,60 @@ pub fn stop(cwd: &Path, id: &str) -> Result<Agent> {
         terminate(pid);
     }
     Ok(a)
+}
+
+/// `git worktree add` with a parallel checkout (one worker per core) unless
+/// the person set `checkout.workers` themselves: in a big repo this makes
+/// the agent's copy several times faster.
+fn add_worktree(w: &Window, path: &str, extra: &[&str], commit: &str) -> Result<()> {
+    let parallel = w
+        .repo
+        .git(&["config", "--get", "checkout.workers"], None)
+        .is_err();
+    let mut args: Vec<&str> = Vec::new();
+    if parallel {
+        args.extend(["-c", "checkout.workers=0"]);
+    }
+    args.extend(["worktree", "add", "--quiet"]);
+    args.extend(extra);
+    args.extend([path, commit]);
+    w.repo.git(&args, None).map(|_| ())
+}
+
+fn mark_worktree(wt: &Path, id: &str) {
+    if let Ok(g) = git_in(wt).git(&["rev-parse", "--absolute-git-dir"], None) {
+        let _ = fs::write(Path::new(&g).join(AGENT_MARKER), id);
+    }
+}
+
+/// Check out the agent's branch in its worktree, if that is not done yet:
+/// a new agent, or a landed one taking a follow-up.
+fn prepare_worktree(dir: &Path, a: &Agent) -> Result<()> {
+    if a.worktree.is_dir() {
+        return Ok(());
+    }
+    let from = a
+        .setup_from
+        .clone()
+        .or_else(|| dir.ancestors().nth(3).map(Path::to_path_buf))
+        .ok_or_else(|| agent_err("no_workspace", "the agent's workspace is gone"))?;
+    let w = Window::open(&from)?;
+    let t = Instant::now();
+    let _ = update(dir, |a| {
+        a.last_step = Some("Making its own copy of the repo".into());
+        Ok(())
+    });
+    if let Some(p) = a.worktree.parent() {
+        fs::create_dir_all(p).at(p)?;
+    }
+    add_worktree(&w, &a.worktree.to_string_lossy(), &[], &a.branch)?;
+    mark_worktree(&a.worktree, &a.id);
+    add_step(
+        dir,
+        "line",
+        &format!("Made its copy in {:.1}s", t.elapsed().as_secs_f64()),
+    );
+    Ok(())
 }
 
 fn remove_worktree(w: &Window, a: &Agent) {
@@ -2510,14 +2633,8 @@ fn reopen(cwd: &Path, dir: &Path, a: &Agent) -> Result<()> {
     if a.worktree.exists() {
         remove_worktree(&w, a);
     }
-    let wt = a.worktree.to_string_lossy().into_owned();
-    w.repo.git(
-        &["worktree", "add", "--quiet", "-b", &branch, &wt, &tip],
-        None,
-    )?;
-    if let Ok(g) = git_in(&a.worktree).git(&["rev-parse", "--absolute-git-dir"], None) {
-        let _ = fs::write(Path::new(&g).join(AGENT_MARKER), &a.id);
-    }
+    // Its worker checks the branch out again (see [`prepare_worktree`]).
+    w.repo.git(&["branch", "--no-track", &branch, &tip], None)?;
     let on = l.branch.clone();
     update(dir, |a| {
         a.start = StartPoint {
@@ -2620,12 +2737,81 @@ fn first_line(s: &str) -> String {
     }
 }
 
+/// The reply an agent working in `dir` is writing now, if any.
+pub fn live_text(dir: &Path) -> Option<String> {
+    fs::read_to_string(dir.join(LIVE))
+        .ok()
+        .filter(|t| !t.trim().is_empty())
+}
+
+/// What a turn's output stream has shown so far.
+#[derive(Default)]
+struct Stream {
+    /// The text block streaming in now.
+    live: String,
+    written: Option<Instant>,
+    dirty: bool,
+    /// The last reply put in the conversation this turn: the final result
+    /// repeats it.
+    last_said: Option<String>,
+}
+
+impl Stream {
+    fn flush(&mut self, dir: &Path, force: bool) {
+        if !self.dirty || (!force && self.written.is_some_and(|t| t.elapsed() < LIVE_EVERY)) {
+            return;
+        }
+        let path = dir.join(LIVE);
+        let tmp = dir.join(format!("{LIVE}.tmp"));
+        if fs::write(&tmp, &self.live).is_ok() {
+            let _ = fs::rename(&tmp, &path);
+        }
+        self.written = Some(Instant::now());
+        self.dirty = false;
+    }
+
+    fn clear(&mut self, dir: &Path) {
+        self.live.clear();
+        self.dirty = true;
+        self.flush(dir, true);
+    }
+}
+
 /// Apply one line of Claude Code's `stream-json` output to the record.
-fn on_stream_line(dir: &Path, line: &str) {
+/// Each text the agent writes joins the conversation as it finishes; with
+/// `--include-partial-messages` it also streams into [`LIVE`] as it is
+/// written, so the UI shows it word by word, like Claude Code does.
+fn on_stream_line(dir: &Path, line: &str, st: &mut Stream) {
     let Ok(v) = serde_json::from_str::<Value>(line) else {
         return;
     };
     match v.get("type").and_then(Value::as_str) {
+        Some("stream_event") => {
+            let Some(e) = v.get("event") else { return };
+            match e.get("type").and_then(Value::as_str) {
+                Some("content_block_start") => {
+                    if e.pointer("/content_block/type").and_then(Value::as_str) == Some("text") {
+                        st.live.clear();
+                        st.dirty = true;
+                    }
+                }
+                Some("content_block_delta") => {
+                    if let Some(t) = e
+                        .pointer("/delta/text")
+                        .and_then(Value::as_str)
+                        .filter(|_| {
+                            e.pointer("/delta/type").and_then(Value::as_str) == Some("text_delta")
+                        })
+                    {
+                        st.live.push_str(t);
+                        st.dirty = true;
+                        st.flush(dir, false);
+                    }
+                }
+                Some("content_block_stop") | Some("message_stop") => st.flush(dir, true),
+                _ => {}
+            }
+        }
         Some("system") => {
             if let Some(sid) = v.get("session_id").and_then(Value::as_str) {
                 let sid = sid.to_string();
@@ -2648,6 +2834,8 @@ fn on_stream_line(dir: &Path, line: &str) {
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
+            // A subagent's messages are its own business, not the reply.
+            let own = v.get("parent_tool_use_id").is_none_or(Value::is_null);
             for c in content {
                 let (kind, text) = match c.get("type").and_then(Value::as_str) {
                     Some("text") => (
@@ -2671,10 +2859,22 @@ fn on_stream_line(dir: &Path, line: &str) {
                 }
                 add_step(dir, kind, &text);
                 let step = first_line(&text);
+                let said = (kind == "text" && own).then(|| text.trim().to_string());
                 let _ = update(dir, |a| {
                     a.last_step = Some(step);
+                    if let Some(t) = &said {
+                        a.messages.push(Message {
+                            from: "agent".into(),
+                            text: t.clone(),
+                            at: now(),
+                        });
+                    }
                     Ok(())
                 });
+                if said.is_some() {
+                    st.last_said = said;
+                    st.clear(dir);
+                }
             }
         }
         Some("result") => {
@@ -2692,13 +2892,15 @@ fn on_stream_line(dir: &Path, line: &str) {
             if !text.is_empty() {
                 add_step(dir, "result", &text);
             }
+            // Usually the last text it wrote, already in the conversation.
+            let repeat = st.last_said.as_deref() == Some(text.trim());
             let _ = update(dir, |a| {
                 a.cost_usd += cost;
                 a.turns += turns;
-                if !text.is_empty() {
+                if !text.trim().is_empty() && !repeat {
                     a.messages.push(Message {
                         from: "agent".into(),
-                        text: text.clone(),
+                        text: text.trim().to_string(),
                         at: now(),
                     });
                 }
@@ -2707,6 +2909,7 @@ fn on_stream_line(dir: &Path, line: &str) {
                 }
                 Ok(())
             });
+            st.clear(dir);
         }
         _ => {}
     }
@@ -2757,6 +2960,8 @@ fn turn_command(a: &Agent, dir: &Path, exe: &Path, prompt: &str) -> Command {
             c.arg("-p")
                 .arg(prompt)
                 .args(["--output-format", "stream-json", "--verbose"])
+                // Stream the reply as it is written (see [`on_stream_line`]).
+                .arg("--include-partial-messages")
                 .args([
                     "--permission-mode",
                     claude_permission_mode(a.permissions.as_deref()),
@@ -3239,6 +3444,20 @@ pub fn work(dir: &Path, exe: &Path) -> Result<Agent> {
         a.worker_pid = Some(me);
         Ok(())
     })?;
+    if !a.state.is_closed() {
+        if let Err(e) = prepare_worktree(dir, &a) {
+            let why = format!("could not make the agent's worktree: {e}");
+            add_step(dir, "line", &why);
+            return update(dir, |a| {
+                a.state = AgentState::Failed;
+                a.error = Some(why);
+                a.pending_reply = None;
+                a.worker_pid = None;
+                a.finished_at = Some(now());
+                Ok(())
+            });
+        }
+    }
     // Wait for a free slot on this machine. Counting and taking the slot
     // happen under one lock on the agents directory, so two workers that
     // start together can't both take the last slot.
@@ -3253,6 +3472,7 @@ pub fn work(dir: &Path, exe: &Path) -> Result<Agent> {
             return update(dir, |a| {
                 a.state = AgentState::Stopped;
                 a.stop_requested = false;
+                a.pending_reply = None;
                 a.worker_pid = None;
                 Ok(())
             });
@@ -3341,9 +3561,13 @@ pub fn work(dir: &Path, exe: &Path) -> Result<Agent> {
         }
     };
     let pid = child.id() as i64;
+    let used = a.pending_reply.clone();
     update(dir, |a| {
         a.child_pid = Some(pid);
-        a.pending_reply = None;
+        // A message that came in since is for the next turn.
+        if a.pending_reply == used {
+            a.pending_reply = None;
+        }
         Ok(())
     })?;
     let timeout = wt.as_ref().map_or(DEFAULT_TURN_TIMEOUT, |w| {
@@ -3351,12 +3575,13 @@ pub fn work(dir: &Path, exe: &Path) -> Result<Agent> {
     });
     let watchdog = Watchdog::start(dir, pid, timeout);
     let stream = a.runner != "command";
+    let mut st = Stream::default();
     if let Some(out) = child.stdout.take() {
         for line in BufReader::new(out).lines() {
             let Ok(line) = line else { break };
             let _ = writeln!(log, "{line}");
             if stream {
-                on_stream_line(dir, &line);
+                on_stream_line(dir, &line, &mut st);
             } else if !line.trim().is_empty() {
                 add_step(dir, "line", &line);
                 let step = first_line(&line);
@@ -3369,6 +3594,8 @@ pub fn work(dir: &Path, exe: &Path) -> Result<Agent> {
     }
     let status = child.wait().at("runner")?;
     drop(watchdog);
+    // Whatever was still streaming when it stopped is not a reply.
+    let _ = fs::remove_file(dir.join(LIVE));
     let cur = read_agent(dir)?;
     // Discarded (or landed) while it ran: that is final, and its worktree
     // may be gone. Only let go of it.
@@ -3385,8 +3612,35 @@ pub fn work(dir: &Path, exe: &Path) -> Result<Agent> {
     let result = result_of(&cur);
     let stack = stack_of(&cur);
     let stopped = cur.stop_requested;
+    // Messages came in while it worked: its next turn starts with them,
+    // before any check or landing (an interrupted runner is no failure).
+    let steered = !stopped && cur.pending_reply.is_some();
     let markers = markers_in(&cur);
-    let failed = !status.success() && !stopped;
+    let failed = !status.success() && !stopped && !cur.steer;
+    if steered {
+        let a = update(dir, |a| {
+            a.seconds += now() - began;
+            a.turn_started_at = None;
+            a.stack = stack.clone();
+            a.worker_pid = None;
+            a.child_pid = None;
+            a.question = None;
+            a.result = Some(result.clone());
+            a.steer = false;
+            if let Err(e) = &committed {
+                a.error = Some(format!("could not commit the agent's work: {e}"));
+            }
+            if !a.state.is_closed() {
+                a.state = AgentState::Queued;
+            }
+            Ok(())
+        })?;
+        if a.state.is_closed() {
+            return Ok(a);
+        }
+        add_step(dir, "line", "Going on with your message");
+        return launch(exe, dir);
+    }
     let check = match (&cur.check, failed || stopped) {
         (Some(_), false) if read_agent(dir).is_ok_and(|a| a.stop_requested) => None,
         (Some(c), false) => {
@@ -3460,6 +3714,11 @@ pub fn work(dir: &Path, exe: &Path) -> Result<Agent> {
             AgentState::Ready
         };
         a.stop_requested = false;
+        a.steer = false;
+        // Stopped: a message waiting for the next turn is not sent.
+        if stopped {
+            a.pending_reply = None;
+        }
         if let Some(c) = &check {
             a.last_step = Some(
                 if c.passed {
@@ -3811,6 +4070,9 @@ mod tests {
         assert_eq!(r.mode, Mode::Revise);
         assert_eq!(r.start.branch, a.branch);
         assert_eq!(r.start.commit, first);
+        // Its worker checks the branch out again, not the reply.
+        assert!(!r.worktree.exists());
+        prepare_worktree(&dir, &r).unwrap();
         assert!(r.worktree.join("c.txt").exists());
         let b = work_inline(&dir);
         assert_eq!(b.state, AgentState::Landed, "{b:?}");
@@ -4248,6 +4510,7 @@ mod tests {
         )
         .unwrap();
         let dir = agent_dir(&work, &a.id).unwrap();
+        prepare_worktree(&dir, &a).unwrap();
         let wt = a.worktree.clone();
         let err = |r: Result<Review>| r.unwrap_err().code();
         assert_eq!(
@@ -4293,6 +4556,13 @@ mod tests {
         )
         .unwrap();
         let dir = agent_dir(&work, &a.id).unwrap();
+        // The start returns before the worktree is there; its worker makes it.
+        assert!(!a.worktree.exists());
+        prepare_worktree(&dir, &a).unwrap();
+        assert_eq!(
+            git(&a.worktree, &["symbolic-ref", "--short", "HEAD"]),
+            a.branch
+        );
         update(&dir, |a| {
             a.state = AgentState::Running;
             a.seconds = 10;
@@ -4629,6 +4899,141 @@ echo '{"type":"result","total_cost_usd":0.25,"num_turns":3,"is_error":false,"res
         assert_eq!(b.messages.last().unwrap().text, "Done: added x");
         let s = steps(&dir, 0);
         assert!(s.iter().any(|s| s.kind == "tool"));
+        assert!(args.contains(&"--include-partial-messages"));
+    }
+
+    /// Start `command` and run its worker in a thread until its runner is up.
+    fn running(work: &Path, command: &str) -> (PathBuf, std::thread::JoinHandle<Agent>) {
+        start(
+            work,
+            &StartRequest {
+                exe: PathBuf::from("true"),
+                ..req("Steer me", command)
+            },
+        )
+        .unwrap();
+        let dir = agent_dir(work, "ag1").unwrap();
+        let d = dir.clone();
+        let h = std::thread::spawn(move || work_inline(&d));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while read_agent(&dir).unwrap().child_pid.is_none() {
+            assert!(Instant::now() < deadline, "never started");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        (dir, h)
+    }
+
+    #[test]
+    fn a_message_now_interrupts_the_turn_and_it_goes_on_with_it() {
+        let (_t, work) = repo();
+        let (dir, h) = running(&work, "echo x > x.txt; sleep 30");
+        let t = Instant::now();
+        let a = reply_with(
+            &work,
+            "ag1",
+            "wrong file, stop that",
+            Path::new("true"),
+            true,
+        )
+        .unwrap();
+        assert_eq!(a.messages.last().unwrap().text, "wrong file, stop that");
+        let b = h.join().unwrap();
+        assert!(
+            t.elapsed() < Duration::from_secs(15),
+            "the runner was interrupted"
+        );
+        // Not failed, not stopped: queued for the next turn with the message.
+        assert_eq!(b.state, AgentState::Queued, "{b:?}");
+        assert_eq!(b.pending_reply.as_deref(), Some("wrong file, stop that"));
+        assert!(!b.steer && b.error.is_none());
+        // What it did so far is kept.
+        assert!(b
+            .result
+            .as_ref()
+            .is_some_and(|r| r.paths.contains(&"x.txt".to_string())));
+        let _ = dir;
+    }
+
+    #[test]
+    fn a_message_while_it_works_waits_for_the_end_of_the_turn() {
+        let (_t, work) = repo();
+        let (dir, h) = running(&work, "sleep 1; echo done > y.txt");
+        reply(&work, "ag1", "then add tests", Path::new("true")).unwrap();
+        let b = h.join().unwrap();
+        assert_eq!(b.state, AgentState::Queued, "{b:?}");
+        assert_eq!(b.pending_reply.as_deref(), Some("then add tests"));
+        assert!(b
+            .result
+            .as_ref()
+            .is_some_and(|r| r.paths.contains(&"y.txt".to_string())));
+        // Stop drops a message still waiting for its turn.
+        stop(&work, "ag1").unwrap();
+        let c = work_inline(&dir);
+        assert_eq!(c.state, AgentState::Stopped, "{c:?}");
+        assert_eq!(c.pending_reply, None);
+    }
+
+    #[test]
+    fn replies_stream_in_and_each_text_joins_the_conversation() {
+        let (_t, work) = repo();
+        // Two texts around a tool call, streamed in pieces; the result
+        // repeats the last one. Halfway, the stream is copied for the test.
+        let script = r###"d="$AGENTVC_AGENT_DIR"
+echo '{"type":"system","subtype":"init","session_id":"s-2"}'
+echo '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}'
+echo '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Looking "}}}'
+echo '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"first."}}}'
+echo '{"type":"stream_event","event":{"type":"content_block_stop","index":0}}'
+sleep 0.2; cp "$d/live.md" "$d/seen.md"
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Looking first."}]}}'
+echo '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"a.txt"}}]}}'
+echo '{"type":"assistant","parent_tool_use_id":"t1","message":{"content":[{"type":"text","text":"subagent chatter"}]}}'
+echo '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}'
+echo '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"## Done"}}}'
+echo '{"type":"stream_event","event":{"type":"content_block_stop","index":0}}'
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"## Done"}]}}'
+echo '{"type":"result","total_cost_usd":0.1,"num_turns":2,"is_error":false,"result":"## Done"}'"###;
+        start(
+            &work,
+            &StartRequest {
+                runner: None,
+                exe: PathBuf::from("true"),
+                ..req("Stream", "true")
+            },
+        )
+        .unwrap();
+        let dir = agent_dir(&work, "ag1").unwrap();
+        let fake = dir.join("fake-claude");
+        fs::write(&fake, format!("#!/bin/sh\n{script}\n")).unwrap();
+        Command::new("chmod").arg("+x").arg(&fake).status().unwrap();
+        update(&dir, |a| {
+            a.runner = "claude".into();
+            a.command = None;
+            Ok(())
+        })
+        .unwrap();
+        std::env::set_var(ENV_CLAUDE, &fake);
+        let b = work_inline(&dir);
+        std::env::remove_var(ENV_CLAUDE);
+        assert_eq!(b.state, AgentState::Ready, "{b:?}");
+        assert_eq!(
+            fs::read_to_string(dir.join("seen.md")).unwrap(),
+            "Looking first."
+        );
+        let said: Vec<(&str, &str)> = b
+            .messages
+            .iter()
+            .map(|m| (m.from.as_str(), m.text.as_str()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("you", "Stream"),
+                ("agent", "Looking first."),
+                ("agent", "## Done")
+            ]
+        );
+        assert!(live_text(&dir).is_none(), "nothing streams once it stopped");
     }
 
     /// `feat` also changes a.txt, and origin/main changes the same line.

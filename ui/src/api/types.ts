@@ -203,6 +203,7 @@ export type DaemonEvent =
   | { type: 'attempt_updated'; attempt: Attempt; previous_status: Status }
   | { type: 'snapshot_created'; snapshot: Snapshot }
   | { type: 'agent_changed'; agent: string; state: AgentState }
+  | { type: 'agent_text'; agent: string; text: string }
   | { type: 'comments_changed'; targets: string[] }
   | { type: 'resync' }
 
@@ -771,6 +772,12 @@ export interface Agent {
   /** Rank in Needs you, 1 most urgent; null when it does not need you. */
   urgency: number | null
   waiting_since: number | null
+  /** Your message(s) waiting for its next turn. */
+  pending_reply?: string | null
+  /** A "send now" message is interrupting its turn. */
+  steer?: boolean
+  /** While it works: the reply it is writing now, as far as it streamed in. */
+  live_text?: string
 }
 
 /** A branch whose restack conflicted, handed to an agent: `commit` of it clashed with `parent` at `onto`. */

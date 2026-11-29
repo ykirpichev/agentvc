@@ -180,7 +180,7 @@ export const api = {
   agents: (all = false) => get<AgentList>('/agents', { all: all ? '1' : undefined }),
   agent: (id: string) => get<{ agent: Agent; steps: AgentStep[] }>(`/agents/${encodeURIComponent(id)}`),
   startAgent: (body: StartAgent) => post<{ agent: Agent }>('/agents', body),
-  agentReply: (id: string, text: string) => post<{ agent: Agent }>(`/agents/${encodeURIComponent(id)}/reply`, { text }),
+  agentReply: (id: string, text: string, now = false) => post<{ agent: Agent }>(`/agents/${encodeURIComponent(id)}/reply`, now ? { text, now } : { text }),
   agentApprove: (id: string) => post<{ agent: Agent }>(`/agents/${encodeURIComponent(id)}/approve`),
   agentDeny: (id: string, reason?: string) => post<{ agent: Agent }>(`/agents/${encodeURIComponent(id)}/deny`, reason ? { reason } : {}),
   agentStop: (id: string) => post<{ agent: Agent }>(`/agents/${encodeURIComponent(id)}/stop`),

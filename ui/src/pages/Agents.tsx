@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
 import { api, ref } from '../api/client'
-import { useLive } from '../api/live'
+import { useLive, useStreamingText } from '../api/live'
 import type { Agent, AgentConflicts, AgentList, AgentPermissions, AgentRunner, AgentSettings, ToolModel } from '../api/types'
 import { useResource } from '../api/useResource'
 import { BrowseCode } from '../components/BrowseCode'
@@ -93,21 +93,136 @@ function Meta({ a }: { a: Agent }) {
 function ReplyBox({ a, placeholder, onSent }: { a: Agent; placeholder: string; onSent?: () => void }) {
   const [text, setText] = useState('')
   const { busy, act } = useAgentAction()
-  const send = async (e: FormEvent) => {
-    e.preventDefault()
-    if (!text.trim()) return
-    if (await act(() => api.agentReply(a.id, text.trim()), `Sent to ${a.title}.`)) {
+  // While it works, a message steers it: now (its turn is interrupted and
+  // it goes on with the message) or after its turn, like Claude Code and
+  // Cursor. Stop is right here too.
+  const working = a.state === 'running' || a.state === 'queued'
+  const send = async (now: boolean) => {
+    if (!text.trim() || busy) return
+    const done = !working ? `Sent to ${a.title}.` : now ? 'Sent; it goes on with your message now.' : 'Queued; it gets your message when this turn ends.'
+    if (await act(() => api.agentReply(a.id, text.trim(), working && now), done)) {
       setText('')
       onSent?.()
     }
   }
   return (
-    <form className="ag-reply" onSubmit={(e) => void send(e)}>
-      <input id={`reply-${a.id}`} value={text} onChange={(e) => setText(e.target.value)} placeholder={placeholder} aria-label={placeholder} />
-      <button type="submit" className="btn btn-primary" disabled={busy || !text.trim()}>
-        Send
+    <form
+      className="ag-reply"
+      onSubmit={(e) => {
+        e.preventDefault()
+        void send(true)
+      }}
+    >
+      <textarea
+        id={`reply-${a.id}`}
+        rows={Math.min(8, Math.max(1, text.split('\n').length))}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        // Like the start composer: Enter sends, Shift+Enter is a new line;
+        // while it works, Alt+Enter queues for after its turn.
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+            e.preventDefault()
+            void send(!(working && e.altKey))
+          }
+        }}
+        placeholder={working ? 'Steer it: Enter sends now, Alt+Enter after this turn…' : placeholder}
+        aria-label={working ? 'Message to the working agent' : placeholder}
+      />
+      <button type="submit" className="btn btn-primary" disabled={busy || !text.trim()} title={working ? 'Interrupt its turn; it goes on with your message, keeping what it did' : undefined}>
+        {working ? 'Send now' : 'Send'}
       </button>
+      {working && (
+        <>
+          <button type="button" className="btn" disabled={busy || !text.trim()} onClick={() => void send(false)} title="It gets your message when this turn ends">
+            After this turn
+          </button>
+          <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => void act(() => api.agentStop(a.id), 'Stopping; what it did so far is kept.')} title="Stop it; what it did so far is kept">
+            <Icon name="stop" size={12} /> Stop
+          </button>
+        </>
+      )}
     </form>
+  )
+}
+
+/**
+ * The conversation with an agent, like a chat in Claude Code or Cursor:
+ * every reply it wrote, rendered as markdown, and the one it is writing now
+ * as it streams in. Kept with the agent, so it is still here (and on the
+ * branch its work landed on) after its work goes onto the stack.
+ */
+export function Conversation({ a, from }: { a: Agent; from?: number }) {
+  const streamed = useStreamingText(a.id)
+  const working = WORKING_STATES.includes(a.state)
+  const live = working ? (streamed ?? a.live_text ?? '') : ''
+  const msgs = from ? a.messages.slice(from) : a.messages
+  const last = msgs[msgs.length - 1]
+  // Already in the conversation: the stream ended with it.
+  const showLive = live.trim() !== '' && !(last?.from === 'agent' && last.text === live.trim())
+  // Your messages still waiting for its next turn sit at the end.
+  let waitingFrom = msgs.length
+  if (a.state === 'running' && a.pending_reply) while (waitingFrom > 0 && msgs[waitingFrom - 1]!.from === 'you') waitingFrom--
+  return (
+    <ul className="ag-msgs" aria-live="polite">
+      {msgs.map((m, i) => (
+        <li key={i} className={`ag-msg ag-msg-${m.from}`}>
+          <span className="ag-msg-who">
+            {m.from === 'you' ? 'You' : 'Agent'}
+            <span className="ag-msg-at">{new Date(m.at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+            {i >= waitingFrom && <span className="ag-msg-at">{a.steer ? '· interrupting…' : '· after this turn'}</span>}
+          </span>
+          {m.from === 'you' ? <span className="ag-msg-text">{m.text}</span> : <Markdown className="ag-msg-text" text={m.text} />}
+        </li>
+      ))}
+      {showLive && (
+        <li className="ag-msg ag-msg-agent ag-msg-live">
+          <span className="ag-msg-who">Agent</span>
+          <Markdown className="ag-msg-text" text={live} />
+        </li>
+      )}
+      {working && !showLive && a.state !== 'asking' && a.state !== 'needs_approval' && (
+        <li className="ag-msg-working muted">
+          <span className="ag-dots" aria-hidden>
+            <i />
+            <i />
+            <i />
+          </span>
+          {a.state === 'queued' ? 'Starting…' : (a.last_step ?? 'Thinking…')}
+        </li>
+      )}
+    </ul>
+  )
+}
+
+/**
+ * On a branch page: the conversation with the agent whose work this branch
+ * is, so it is not lost once the work lands. A reply sends it back to work
+ * on the branch (its next result is a new version of it).
+ */
+export function BranchConversation({ a, readOnly }: { a: Agent; readOnly: boolean }) {
+  const [all, setAll] = useState(false)
+  const SHOWN = 6
+  const hidden = all ? 0 : Math.max(0, a.messages.length - SHOWN)
+  const busy = WORKING_STATES.includes(a.state)
+  return (
+    <section aria-label="Conversation">
+      <h2 className="rv-h2">
+        Conversation{' '}
+        <span className="muted">
+          · <Link to={agentLink(a.id)}>{a.title}</Link>
+        </span>
+      </h2>
+      {hidden > 0 && (
+        <button type="button" className="btn btn-ghost ag-more" onClick={() => setAll(true)}>
+          Show {plural(hidden, 'earlier message')}
+        </button>
+      )}
+      <Conversation a={a} from={hidden} />
+      {!readOnly && a.question?.kind !== 'approve' && (busy || canFollowUp(a) || a.state === 'ready' || a.state === 'stopped' || a.state === 'tests_failing' || a.state === 'failed' || a.question?.kind === 'ask') && (
+        <ReplyBox a={a} placeholder={a.question?.kind === 'ask' ? 'Answer the agent…' : `Continue: what should it change on this branch?`} />
+      )}
+    </section>
   )
 }
 
@@ -948,7 +1063,7 @@ export function AgentPage() {
   const { agent: a, steps } = data.data
   const q = a.question
   const files = a.result?.changes ?? a.result?.paths.map((path) => ({ path, kind: 'modified' as const })) ?? []
-  const canReply = q?.kind === 'ask' || a.state === 'ready' || a.state === 'tests_failing' || a.state === 'failed' || a.state === 'stopped' || canFollowUp(a)
+  const canReply = q?.kind === 'ask' || a.state === 'running' || a.state === 'queued' || a.state === 'ready' || a.state === 'tests_failing' || a.state === 'failed' || a.state === 'stopped' || canFollowUp(a)
   const clashed = new Set(a.conflict?.paths ?? [])
   const shown = open ?? (a.mode === 'resolve' ? (files.find((f) => clashed.has(f.path))?.path ?? null) : null)
   return (
@@ -1025,20 +1140,6 @@ export function AgentPage() {
           {a.auto_land ? ' by itself' : ''}.
         </p>
       )}
-      {steer && canReply && (
-        <ReplyBox
-          a={a}
-          placeholder={
-            q?.kind === 'ask'
-              ? 'Answer the agent…'
-              : a.mode === 'resolve'
-                ? 'Redo: say what to resolve differently…'
-                : canFollowUp(a)
-                  ? `Reply: what should it change on ${a.landed!.branch}?`
-                  : 'Reply: what should it do next?'
-          }
-        />
-      )}
       {a.land_error && a.state !== 'landed' && <p className="ag-err">Did not land by itself: {a.land_error}</p>}
       {a.mode === 'resolve' && a.conflict && (
         <section className="conf-box conf-agent" aria-label="The clash">
@@ -1059,14 +1160,21 @@ export function AgentPage() {
 
       <section>
         <h2 className="rv-h2">Conversation</h2>
-        <ul className="ag-msgs">
-          {a.messages.map((m, i) => (
-            <li key={i} className={`ag-msg ag-msg-${m.from}`}>
-              <span className="ag-msg-who">{m.from === 'you' ? 'You' : 'Agent'}</span>
-              {m.from === 'you' ? <span className="ag-msg-text">{m.text}</span> : <Markdown className="ag-msg-text" text={m.text} />}
-            </li>
-          ))}
-        </ul>
+        <Conversation a={a} />
+        {steer && canReply && (
+          <ReplyBox
+            a={a}
+            placeholder={
+              q?.kind === 'ask'
+                ? 'Answer the agent…'
+                : a.mode === 'resolve'
+                  ? 'Redo: say what to resolve differently…'
+                  : canFollowUp(a)
+                    ? `Reply: what should it change on ${a.landed!.branch}?`
+                    : 'Reply: what should it do next?'
+            }
+          />
+        )}
       </section>
 
       {a.tests && !a.tests.passed && (

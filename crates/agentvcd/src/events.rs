@@ -70,6 +70,12 @@ pub enum Event {
         agent: String,
         state: agentvc_core::agent::AgentState,
     },
+    /// The reply a working agent is writing grew (or was finished: empty).
+    /// Clients show it as it streams in, without refetching anything.
+    AgentText {
+        agent: String,
+        text: String,
+    },
     /// Review comments changed on these targets (`branch:WS/NAME`,
     /// `agent:agN`, `attempt:aN`; empty: unknown); refetch their threads.
     CommentsChanged {
