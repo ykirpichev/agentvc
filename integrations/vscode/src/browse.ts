@@ -23,6 +23,8 @@ const OPEN_CONTEXT = 'agentvc.codeOpen'
 interface Node {
   path: string
   dir: boolean
+  /** Removed on this ref: listed (marked D) but there is nothing to open. */
+  removed?: boolean
 }
 
 /** What a Browse code click did, for tests. */
@@ -164,7 +166,7 @@ export class CodeBrowser implements vscode.TreeDataProvider<Node>, vscode.FileDe
     try {
       const t = await d.tree(this.ref, n?.path ?? '')
       return (t.entries ?? [])
-        .map((e) => ({ path: e.path, dir: e.kind === 'dir' }))
+        .map((e) => ({ path: e.path, dir: e.kind === 'dir', removed: e.change === 'removed' }))
         .sort((a, b) => Number(b.dir) - Number(a.dir) || a.path.localeCompare(b.path))
     } catch (e) {
       void vscode.window.showErrorMessage(`agentvc: could not list ${n?.path || this.label}: ${errorText(e)}`)
@@ -176,9 +178,10 @@ export class CodeBrowser implements vscode.TreeDataProvider<Node>, vscode.FileDe
     const uri = fileUri(this.ref as Ref, n.path)
     const item = new vscode.TreeItem(uri, n.dir ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None)
     item.id = `${this.ref}:${n.path}`
-    item.tooltip = `${n.path} at ${this.label}${n.dir ? '' : ' (read-only)'}`
+    item.tooltip = n.removed ? `${n.path}: removed on ${this.label}` : `${n.path} at ${this.label}${n.dir ? '' : ' (read-only)'}`
     item.contextValue = n.dir ? 'agentvcCodeDir' : 'agentvcCodeFile'
     if (n.dir) item.iconPath = vscode.ThemeIcon.Folder
+    else if (n.removed) item.iconPath = vscode.ThemeIcon.File
     else {
       item.iconPath = vscode.ThemeIcon.File
       item.command = { command: 'vscode.open', title: 'Open', arguments: [uri, { preview: true }] }

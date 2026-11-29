@@ -173,7 +173,11 @@ describe('agentvc extension', function () {
     assert.equal(api.code.shown, 'a2')
     const top = await api.code.getChildren()
     const names = top.map((n) => n.path)
-    assert.ok(names.includes('new.txt') && names.includes('a.txt') && !names.includes('gone.txt'), names.join(','))
+    assert.deepEqual(names, ['a.txt', 'gone.txt', 'keep.txt', 'new.txt'])
+    // A removed file is listed, marked D, with nothing to open.
+    const gone = api.code.getTreeItem(top.find((n) => n.path === 'gone.txt')!)
+    assert.equal(gone.command, undefined)
+    assert.equal(api.code.provideFileDecoration(gone.resourceUri!)?.badge, 'D')
     const item = api.code.getTreeItem(top.find((n) => n.path === 'new.txt')!)
     assert.equal(item.resourceUri?.scheme, 'agentvc')
     assert.equal(item.command?.command, 'vscode.open')
