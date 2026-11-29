@@ -1109,6 +1109,74 @@ pub fn format_review(threads: &[Thread]) -> String {
     out
 }
 
+/// Post `by`'s threads on `target` that are already sent here but not on
+/// GitHub (posted before the branch had a PR, or without "Also on PR") as one
+/// review of its PR. Replies follow with the next [`github::sync`].
+pub fn publish(cwd: &Path, target: &Target, by: &str) -> Result<Submitted> {
+    let file = store_path(cwd)?;
+    let pr = github::pr_of(cwd, target)?;
+    let mut todo = list(
+        cwd,
+        &Filter {
+            target: Some(target.clone()),
+            ..Default::default()
+        },
+    )?;
+    todo.retain(|t| {
+        matches!(t.state, State::Open | State::Addressed) && t.github.is_none() && t.author() == by
+    });
+    if todo.is_empty() {
+        return Err(err_with(
+            "nothing_to_post",
+            format!(
+                "no comments of yours on {} that are not on PR #{} yet",
+                target.key(),
+                pr.number
+            ),
+            json!({ "target": target.key(), "pr": pr.number }),
+        ));
+    }
+    let posted = github::post_review(cwd, &pr, &todo, by)?;
+    let ids: Vec<String> = todo.iter().map(|t| t.id.clone()).collect();
+    let at = now();
+    let review = change(&file, |s| {
+        s.next_review += 1;
+        let mut r = Review {
+            id: format!("r{}", s.next_review),
+            target: target.clone(),
+            threads: ids.clone(),
+            by: by.to_string(),
+            at,
+            to_agent: false,
+            to_github: true,
+            agent: None,
+            delivered_at: None,
+            delivered_via: None,
+            github_review: None,
+        };
+        github::record(s, &mut r, &posted);
+        for t in s.threads.iter_mut().filter(|t| ids.contains(&t.id)) {
+            t.updated_at = at;
+        }
+        s.reviews.push(r.clone());
+        Ok(r)
+    })?;
+    let mut threads = list(
+        cwd,
+        &Filter {
+            target: Some(target.clone()),
+            ..Default::default()
+        },
+    )?;
+    threads.retain(|t| ids.contains(&t.id));
+    Ok(Submitted {
+        review,
+        threads,
+        delivery: Delivery::None,
+        agent: None,
+    })
+}
+
 /// Send the drafts of `by` on `target` as one review. With `to.agent`, the
 /// agent working on it gets them: as its next prompt when it has stopped
 /// (`exe` starts its worker), queued while it works.
@@ -2043,6 +2111,22 @@ mod tests {
             let out = github::sync(&work, &feat).unwrap();
             assert_eq!(out.updated, vec![a.id.clone()]);
             assert_eq!(get(&work, &a.id).unwrap().state, State::Open);
+
+            // A comment posted here only: publish sends it to the PR as a review.
+            let c = add_on(&work, &feat, 1, false);
+            assert_eq!(c.state, State::Open);
+            assert!(c.github.is_none());
+            let s = publish(&work, &feat, "human:t").unwrap();
+            assert_eq!(s.threads.len(), 1, "{:?}", s.threads);
+            assert_eq!(s.threads[0].id, c.id);
+            assert!(s.review.to_github && !s.review.to_agent);
+            assert_eq!(s.review.github_review, Some(500));
+            assert!(get(&work, &c.id).unwrap().github.is_some());
+            // Nothing left to post.
+            assert_eq!(
+                publish(&work, &feat, "human:t").unwrap_err().code(),
+                "nothing_to_post"
+            );
             *github::TEST_API.lock().unwrap() = None;
         }
     }

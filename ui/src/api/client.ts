@@ -206,6 +206,8 @@ export const api = {
   /** Send your drafts on `target` as one review, to the agent working on it and/or GitHub. */
   submitReview: (target: CommentTarget, to: 'agent' | 'github' | 'both' | 'none') =>
     post<SubmittedReview>('/reviews/submit', { target, to }),
+  /** Your comments on `target` that are not on its GitHub PR yet, posted there as one review. */
+  publishReview: (target: CommentTarget) => post<SubmittedReview>('/reviews/publish', { target }),
   discardDrafts: (target: CommentTarget) => post<{ discarded: string[] }>('/reviews/discard', { target }),
   /** One directory of any ref, marked against `changed` (`auto`: the ref's own base). */
   tree: (r: string, path = '', changed: string | undefined = 'auto') => get<TreeResponse>('/tree', { ref: r, path, changed }),

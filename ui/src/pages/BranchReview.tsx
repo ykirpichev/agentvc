@@ -2,7 +2,7 @@
 // changes, what you can do with it, and its conflicts when a restack stopped.
 
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { Link, useParams } from 'react-router'
+import { Link, useLocation, useParams } from 'react-router'
 import { api, ref } from '../api/client'
 import { useLive } from '../api/live'
 import type { ConflictHunk, HunkTake, PrBrief, WorkspaceInfo, WsConflicts, WsOp } from '../api/types'
@@ -47,6 +47,14 @@ export function BranchReview() {
   const { threads } = useThreads(workspace && name ? target : null)
   const prNumber = b?.pr && (b.pr.state === 'open' || b.pr.state === null) ? b.pr.number : undefined
   useGithubSync(target, prNumber, !!w && w.kind !== 'remote')
+  // `#comments` (the sidebar's comment badge): scroll to them once they show.
+  const { hash, key } = useLocation()
+  const commentsBox = useRef<HTMLDivElement>(null)
+  const haveThreads = threads.length > 0
+  const hasBranch = !!b
+  useEffect(() => {
+    if (hash === '#comments' && haveThreads) commentsBox.current?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+  }, [hash, key, haveThreads, hasBranch])
 
   const run = async (op: WsOp, done: string, keep = false) => {
     setBusy(true)
@@ -195,16 +203,18 @@ export function BranchReview() {
       <AgentsFrom agents={agentsOn(agents, w.id, b.name)} workspace={w.id} branch={b.name} />
       {talkedTo && <BranchConversation a={talkedTo} readOnly={readOnly} />}
 
-      <ReviewBar target={target} threads={threads} agent={talkedTo} readOnly={readOnly} pr={prNumber} />
-      <ThreadList
-        target={target}
-        threads={threads}
-        onJump={(t) => {
-          if (t.anchor) setOpen(t.anchor.path)
-          scrollToThread(t.id)
-        }}
-        readOnly={readOnly}
-      />
+      <div id="comments" ref={commentsBox} className="br-comments">
+        <ReviewBar target={target} threads={threads} agent={talkedTo} readOnly={readOnly} pr={prNumber} />
+        <ThreadList
+          target={target}
+          threads={threads}
+          onJump={(t) => {
+            if (t.anchor) setOpen(t.anchor.path)
+            scrollToThread(t.id)
+          }}
+          readOnly={readOnly}
+        />
+      </div>
 
       <section>
         <h2 className="rv-h2">Commits</h2>

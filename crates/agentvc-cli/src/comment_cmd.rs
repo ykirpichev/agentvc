@@ -116,6 +116,15 @@ pub enum CommentCmd {
         #[arg(long)]
         author: Option<String>,
     },
+    /// Post your comments on a branch that are not on its GitHub PR yet
+    /// (sent before it had one, or without --github) as one review there.
+    Publish {
+        target: String,
+        #[arg(long)]
+        workspace: Option<String>,
+        #[arg(long)]
+        author: Option<String>,
+    },
     /// Sync a branch's threads with its GitHub PR: bring in review threads,
     /// replies and resolutions from GitHub, push replies and states from
     /// here. Without a target, the checked-out branch.
@@ -431,6 +440,26 @@ pub fn run(cwd: &Path, cmd: CommentCmd) -> anyhow::Result<(Value, String)> {
                 }
                 _ => text,
             };
+            (serde_json::to_value(&s)?, text)
+        }
+        CommentCmd::Publish {
+            target,
+            workspace,
+            author: who,
+        } => {
+            let target = parse_target(cwd, &target, workspace.as_deref())?;
+            let s = comments::publish(cwd, &target, &author(who))?;
+            let pr = s
+                .threads
+                .iter()
+                .find_map(|t| t.github.as_ref())
+                .map(|l| l.pr);
+            let text = format!(
+                "{}: {} comments posted as a review of PR #{}",
+                s.review.id,
+                s.threads.len(),
+                pr.map(|n| n.to_string()).unwrap_or_else(|| "?".into())
+            );
             (serde_json::to_value(&s)?, text)
         }
         CommentCmd::Sync { target, workspace } => {

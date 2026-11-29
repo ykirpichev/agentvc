@@ -445,6 +445,7 @@ function WindowStack({
               setOver(null)
             }}
             onOpen={() => go(branchLink(w.id, b.name))}
+            onComments={() => go(`${branchLink(w.id, b.name)}#comments`)}
             onCheckout={() => !b.current && !readOnly && void run(w, { op: 'checkout', branch: b.name }, `Checked out ${b.name}.`)}
           />,
           ...agentsOf(b.name).map(agentRow),
@@ -516,6 +517,7 @@ function BranchRow({
   onDragStart,
   onDragEnd,
   onOpen,
+  onComments,
   onCheckout,
 }: {
   b: WsBranch
@@ -530,6 +532,8 @@ function BranchRow({
   onDragStart: (e: DragEvent) => void
   onDragEnd: () => void
   onOpen: () => void
+  /** Open the branch at its review comments. */
+  onComments: () => void
   onCheckout: () => void
 }) {
   const pr = b.pr ? prWords(b.pr.state, b.pr.status) : null
@@ -568,9 +572,17 @@ function BranchRow({
         )}
         {b.conflicts > 0 && <span className="sp-chip sp-chip-bad">clash</span>}
         {(b.comments ?? 0) > 0 && (
-          <span className="sp-chip sp-chip-warn" title={`${b.comments} open review comment${b.comments === 1 ? '' : 's'}`}>
+          <button
+            type="button"
+            className="sp-chip sp-chip-warn sp-chip-btn"
+            title={`${b.comments} open review comment${b.comments === 1 ? '' : 's'}: show them`}
+            onClick={(e) => {
+              e.stopPropagation()
+              onComments()
+            }}
+          >
             <Icon name="comment" size={11} className="sp-chip-icon" /> {b.comments}
-          </span>
+          </button>
         )}
         {b.parent_kind === 'other_window' && <span className="sp-chip sp-chip-mute">on {b.parent_workspace ?? 'another window'}</span>}
         {b.pr && (
