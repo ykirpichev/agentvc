@@ -1689,6 +1689,8 @@ body.sidebar-resizing {
 }
 .md-code code {
   padding: 0;
+  border: 0;
+  border-radius: 0;
   background: none;
   font-size: inherit;
 }

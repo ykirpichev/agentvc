@@ -12,6 +12,7 @@ import { BrowseCode } from '../components/BrowseCode'
 import { ErrorNote, Skeleton } from '../components/bits'
 import { DiffView } from '../components/DiffView'
 import { Markdown } from '../components/Markdown'
+import { AgentSteps } from '../components/AgentSteps'
 import { ReviewBar, ThreadList } from '../components/Comments'
 import { scrollToThread, useThreads } from '../core/comments'
 import { useToast } from '../components/Toaster'
@@ -1230,21 +1231,7 @@ export function AgentPage() {
 
       <section>
         <h2 className="rv-h2">What it did</h2>
-        {steps.length === 0 ? (
-          <p className="muted">Nothing yet.</p>
-        ) : (
-          <ol className="ag-steps">
-            {steps
-              .filter((s) => s.kind !== 'you')
-              .slice(-40)
-              .map((s, i) => (
-                <li key={i}>
-                  <span className="muted">{new Date(s.at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-                  <span className={`ag-step ag-step-${s.kind}`}>{s.text.split('\n')[0]}</span>
-                </li>
-              ))}
-          </ol>
-        )}
+        <AgentSteps a={a} steps={steps} />
       </section>
     </div>
   )
