@@ -817,8 +817,23 @@ export interface AgentList {
 
 export interface AgentStep {
   at: number
-  kind: 'text' | 'tool' | 'you' | 'question' | 'result' | 'check' | 'line'
+  /** `output` is a tool call's result, paired with its `tool` step by `id`. */
+  kind: 'text' | 'tool' | 'output' | 'you' | 'question' | 'result' | 'check' | 'line'
   text: string
+  id?: string
+  /** `tool`: Bash, Read, Edit, Write… */
+  tool?: string
+  /** `tool`: its whole input (shortened when `cut`). */
+  input?: Record<string, unknown>
+  /** `output`: the tool reported an error. */
+  error?: boolean
+  /** Shortened for the list; `api.agentTool` has it in full. */
+  cut?: boolean
+}
+
+export interface AgentToolCall {
+  call: AgentStep | null
+  output: AgentStep | null
 }
 
 export interface StartAgent {

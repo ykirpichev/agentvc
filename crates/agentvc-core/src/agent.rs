@@ -522,9 +522,128 @@ impl Agent {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Step {
     pub at: i64,
-    /// `text`, `tool`, `you`, `question`, `result`, `check` or `line`.
+    /// `text`, `tool`, `output` (a tool's result), `you`, `question`,
+    /// `result`, `check` or `line`.
     pub kind: String,
     pub text: String,
+    /// `tool` and its `output`: the tool call's id, which pairs them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// `tool`: the tool's name (`Bash`, `Read`, `Edit`…).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    /// `tool`: its whole input (the full command, the file written…).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<Value>,
+    /// `output`: the tool reported an error (a command that failed).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub error: bool,
+    /// On read: long text or input was shortened here; the whole of it is
+    /// in [`tool_call`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
+}
+
+/// Most of a tool's input or output kept in the steps file.
+const STEP_KEEP: usize = 64 * 1024;
+/// How much of a long output or input [`show`] sends; the rest on asking.
+const STEP_SHOWN: usize = 3000;
+
+/// `s` cut to about `max` bytes: its start and its end (the end of a
+/// command's output usually says how it went), with how much was left out.
+fn cut_middle(s: &str, max: usize) -> (String, bool) {
+    if s.len() <= max {
+        return (s.to_string(), false);
+    }
+    let head_end = floor_char(s, max / 3);
+    let tail_start = ceil_char(s, s.len() - (max - max / 3));
+    (
+        format!(
+            "{}\n… {} bytes not shown …\n{}",
+            &s[..head_end],
+            tail_start - head_end,
+            &s[tail_start..]
+        ),
+        true,
+    )
+}
+
+fn floor_char(s: &str, mut i: usize) -> usize {
+    while !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+fn ceil_char(s: &str, mut i: usize) -> usize {
+    while !s.is_char_boundary(i) {
+        i += 1;
+    }
+    i
+}
+
+/// Every string in `v` cut to `max` bytes; whether any was.
+fn cut_strings(v: &mut Value, max: usize) -> bool {
+    match v {
+        Value::String(s) => {
+            let (c, was) = cut_middle(s, max);
+            if was {
+                *s = c;
+            }
+            was
+        }
+        Value::Array(a) => a.iter_mut().fold(false, |acc, x| cut_strings(x, max) | acc),
+        Value::Object(o) => o
+            .values_mut()
+            .fold(false, |acc, x| cut_strings(x, max) | acc),
+        _ => false,
+    }
+}
+
+impl Step {
+    /// The step as [`show`] sends it: long output and input shortened.
+    fn shortened(mut self) -> Step {
+        if self.kind == "output" || self.kind == "tool" {
+            let (t, a) = cut_middle(&self.text, STEP_SHOWN);
+            self.text = t;
+            let b = self
+                .input
+                .as_mut()
+                .is_some_and(|i| cut_strings(i, STEP_SHOWN));
+            self.cut = a || b;
+        }
+        self
+    }
+}
+
+/// One tool call of an agent in full: the call and what it returned.
+#[derive(Clone, Debug, Serialize)]
+pub struct ToolCall {
+    pub call: Option<Step>,
+    pub output: Option<Step>,
+}
+
+/// The tool call `tool_id` of agent `id`, with its whole input and output.
+pub fn tool_call(cwd: &Path, id: &str, tool_id: &str) -> Result<ToolCall> {
+    let dir = agent_dir(cwd, id)?;
+    let mut call = None;
+    let mut output = None;
+    for s in steps(&dir, 0) {
+        if s.id.as_deref() == Some(tool_id) {
+            if s.kind == "tool" {
+                call = Some(s);
+            } else if s.kind == "output" {
+                output = Some(s);
+            }
+        }
+    }
+    if call.is_none() && output.is_none() {
+        return Err(agent_err(
+            "no_tool_call",
+            format!("{id} made no tool call {tool_id}"),
+        ));
+    }
+    Ok(ToolCall { call, output })
 }
 
 // ---- files -------------------------------------------------------------------
@@ -648,11 +767,22 @@ fn update(dir: &Path, f: impl FnOnce(&mut Agent) -> Result<()>) -> Result<Agent>
 }
 
 fn add_step(dir: &Path, kind: &str, text: &str) {
-    let step = Step {
-        at: now(),
-        kind: kind.into(),
-        text: text.into(),
-    };
+    write_step(
+        dir,
+        Step {
+            at: now(),
+            kind: kind.into(),
+            text: text.into(),
+            id: None,
+            tool: None,
+            input: None,
+            error: false,
+            cut: false,
+        },
+    );
+}
+
+fn write_step(dir: &Path, step: Step) {
     if let Ok(mut f) = fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -1819,7 +1949,8 @@ pub fn show(cwd: &Path, id: &str) -> Result<AgentDetail> {
     }
     Ok(AgentDetail {
         agent,
-        steps: steps(&dir, 200),
+        // Tool calls come with their outputs: two steps each.
+        steps: steps(&dir, 400).into_iter().map(Step::shortened).collect(),
     })
 }
 
@@ -2812,6 +2943,44 @@ fn on_stream_line(dir: &Path, line: &str, st: &mut Stream) {
                 _ => {}
             }
         }
+        Some("user") => {
+            // Tool results: what each command printed, what a file read held.
+            let content = v
+                .pointer("/message/content")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            for c in content {
+                if c.get("type").and_then(Value::as_str) != Some("tool_result") {
+                    continue;
+                }
+                let text = match c.get("content") {
+                    Some(Value::String(t)) => t.clone(),
+                    Some(Value::Array(parts)) => parts
+                        .iter()
+                        .filter_map(|p| p.get("text").and_then(Value::as_str))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    _ => String::new(),
+                };
+                write_step(
+                    dir,
+                    Step {
+                        at: now(),
+                        kind: "output".into(),
+                        text: cut_middle(&text, STEP_KEEP).0,
+                        id: c
+                            .get("tool_use_id")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                        tool: None,
+                        input: None,
+                        error: c.get("is_error").and_then(Value::as_bool).unwrap_or(false),
+                        cut: false,
+                    },
+                );
+            }
+        }
         Some("system") => {
             if let Some(sid) = v.get("session_id").and_then(Value::as_str) {
                 let sid = sid.to_string();
@@ -2857,7 +3026,29 @@ fn on_stream_line(dir: &Path, line: &str, st: &mut Stream) {
                 if text.trim().is_empty() {
                     continue;
                 }
-                add_step(dir, kind, &text);
+                if kind == "tool" {
+                    // The whole call, so a person can see the full command
+                    // and what it touched.
+                    let mut input = c.get("input").cloned();
+                    if let Some(i) = input.as_mut() {
+                        cut_strings(i, STEP_KEEP);
+                    }
+                    write_step(
+                        dir,
+                        Step {
+                            at: now(),
+                            kind: "tool".into(),
+                            text: text.clone(),
+                            id: c.get("id").and_then(Value::as_str).map(str::to_string),
+                            tool: c.get("name").and_then(Value::as_str).map(str::to_string),
+                            input,
+                            error: false,
+                            cut: false,
+                        },
+                    );
+                } else {
+                    add_step(dir, kind, &text);
+                }
                 let step = first_line(&text);
                 let said = (kind == "text" && own).then(|| text.trim().to_string());
                 let _ = update(dir, |a| {
@@ -4971,6 +5162,49 @@ echo '{"type":"result","total_cost_usd":0.25,"num_turns":3,"is_error":false,"res
         let c = work_inline(&dir);
         assert_eq!(c.state, AgentState::Stopped, "{c:?}");
         assert_eq!(c.pending_reply, None);
+    }
+
+    #[test]
+    fn tool_calls_keep_their_whole_command_and_output() {
+        let (_t, work) = repo();
+        // A long heredoc command and a long output, which the steps list
+        // shortens and `tool_call` gives in full.
+        let long = "x".repeat(10_000);
+        let call = json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"tu1","name":"Bash",
+            "input":{"command": format!("cat > a.py <<'EOF'\n{long}\nEOF"), "description":"Write the probe"}}]}});
+        let out = json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu1","is_error":true,
+            "content":[{"type":"text","text": format!("{long}\nexit=1")}]}]}});
+        start(
+            &work,
+            &StartRequest {
+                exe: PathBuf::from("true"),
+                ..req("Tools", "true")
+            },
+        )
+        .unwrap();
+        let dir = agent_dir(&work, "ag1").unwrap();
+        let mut st = Stream::default();
+        on_stream_line(&dir, &call.to_string(), &mut st);
+        on_stream_line(&dir, &out.to_string(), &mut st);
+        let d = show(&work, "ag1").unwrap();
+        let t = d.steps.iter().find(|s| s.kind == "tool").unwrap();
+        assert_eq!(t.tool.as_deref(), Some("Bash"));
+        assert_eq!(t.id.as_deref(), Some("tu1"));
+        assert!(t.cut, "a 10 KB command is shortened in the list");
+        let o = d.steps.iter().find(|s| s.kind == "output").unwrap();
+        assert!(o.error && o.cut && o.text.ends_with("exit=1"), "{o:?}");
+        assert!(o.text.len() < 4000);
+        let full = tool_call(&work, "ag1", "tu1").unwrap();
+        let cmd = full.call.unwrap().input.unwrap()["command"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(cmd.contains(&long) && cmd.ends_with("EOF"));
+        assert_eq!(full.output.unwrap().text, format!("{long}\nexit=1"));
+        assert_eq!(
+            tool_call(&work, "ag1", "nope").unwrap_err().code(),
+            "no_tool_call"
+        );
     }
 
     #[test]

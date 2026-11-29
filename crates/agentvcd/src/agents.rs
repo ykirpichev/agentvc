@@ -5,7 +5,9 @@
 //! - `GET /api/agents[?all=1]`: `agentvc agent ls --json`.
 //! - `POST /api/agents` `{workspace, from, at?, prompt, mode: "new"|"revise",
 //!   model?, check?, command?}`: `{agent}`.
-//! - `GET /api/agents/{id}`: `{agent, steps}`.
+//! - `GET /api/agents/{id}`: `{agent, steps}` (long tool input and output
+//!   shortened, `cut`); `GET /api/agents/{id}/tools/{tool_id}`: `{call, output}`
+//!   of one tool call in full.
 //! - `POST /api/agents/{id}/reply {text, now?}` (to a working agent: after
 //!   its turn, or with `now` interrupting it), `/approve`, `/deny {reason?}`,
 //!   `/stop`, `/land`, `/discard`.
@@ -46,6 +48,7 @@ pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/agents", get(list).post(start))
         .route("/agents/{id}", get(show))
+        .route("/agents/{id}/tools/{tool}", get(tool_call))
         .route("/agents/{id}/reply", post(reply))
         .route("/agents/{id}/approve", post(approve))
         .route("/agents/{id}/deny", post(deny))
@@ -242,6 +245,17 @@ async fn start(
 async fn show(State(st): State<AppState>, Path(id): Path<String>) -> ApiResult<AgentDetail> {
     let dir = st.workdir().to_path_buf();
     Ok(Json(blocking(move || agent::show(&dir, &id)).await?))
+}
+
+/// One tool call in full: the whole command or file, and all it printed.
+async fn tool_call(
+    State(st): State<AppState>,
+    Path((id, tool)): Path<(String, String)>,
+) -> ApiResult<agent::ToolCall> {
+    let dir = st.workdir().to_path_buf();
+    Ok(Json(
+        blocking(move || agent::tool_call(&dir, &id, &tool)).await?,
+    ))
 }
 
 #[derive(Deserialize)]

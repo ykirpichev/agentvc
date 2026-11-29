@@ -830,3 +830,129 @@
   resize: none;
   line-height: 1.45;
 }
+
+/* What it did: one line per step, opening to the whole call (AgentSteps.tsx). */
+.ag-steps li {
+  align-items: start;
+}
+.st-main {
+  min-width: 0;
+}
+.st-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.st-row:disabled {
+  cursor: default;
+  padding-left: 15px;
+}
+.st-row:not(:disabled):hover .ag-step {
+  color: var(--text);
+  text-decoration: underline dotted;
+}
+.st-row .ag-step {
+  flex: 1;
+  min-width: 0;
+}
+.st-caret {
+  flex: none;
+  color: var(--muted);
+  transition: transform 0.12s;
+}
+.st-open .st-caret {
+  transform: rotate(90deg);
+}
+.st-flag {
+  flex: none;
+  font-size: 11px;
+}
+.st-bad {
+  color: var(--failed);
+  font-weight: 600;
+}
+.st-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 6px 0 10px 15px;
+  font-family: var(--font-sans);
+  font-size: 13px;
+}
+.st-detail .md-codebox {
+  margin: 0;
+}
+.st-detail .md-code {
+  max-height: 420px;
+  /* A whole command reads better wrapped than scrolled sideways. */
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.st-desc {
+  margin: 0;
+}
+.st-files {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 14px;
+}
+.st-file {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.st-file .mono {
+  font-size: 12px;
+}
+.st-label {
+  font-size: 11.5px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.st-link {
+  border: 0;
+  background: none;
+  padding: 0;
+  margin-left: 8px;
+  font: inherit;
+  font-size: 12px;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--accent-text);
+  cursor: pointer;
+  text-decoration: none;
+}
+.st-file .st-link {
+  margin-left: 0;
+}
+.st-link:hover {
+  text-decoration: underline;
+}
+.st-out {
+  margin: 4px 0 0;
+  padding: 8px 10px;
+  max-height: 360px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.st-out-bad {
+  border-color: color-mix(in srgb, var(--failed) 45%, var(--border));
+}

@@ -1,4 +1,5 @@
 import type {
+  AgentToolCall,
   ActionResponse,
   ApiErrorBody,
   AttemptStats,
@@ -183,6 +184,7 @@ export const api = {
   agentReply: (id: string, text: string, now = false) => post<{ agent: Agent }>(`/agents/${encodeURIComponent(id)}/reply`, now ? { text, now } : { text }),
   agentApprove: (id: string) => post<{ agent: Agent }>(`/agents/${encodeURIComponent(id)}/approve`),
   agentDeny: (id: string, reason?: string) => post<{ agent: Agent }>(`/agents/${encodeURIComponent(id)}/deny`, reason ? { reason } : {}),
+  agentTool: (id: string, tool: string) => get<AgentToolCall>(`/agents/${encodeURIComponent(id)}/tools/${encodeURIComponent(tool)}`),
   agentStop: (id: string) => post<{ agent: Agent }>(`/agents/${encodeURIComponent(id)}/stop`),
   agentLand: (id: string) => post<{ agent: Agent; edit: WsEditOutcome }>(`/agents/${encodeURIComponent(id)}/land`),
   agentDiscard: (id: string) => post<{ agent: Agent }>(`/agents/${encodeURIComponent(id)}/discard`),

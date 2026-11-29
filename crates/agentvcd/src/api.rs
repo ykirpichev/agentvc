@@ -100,7 +100,7 @@ impl From<Error> for ApiError {
             | Error::BadHunk { .. }
             | Error::BadQuery(_) => StatusCode::BAD_REQUEST,
             Error::Stack { code, .. } => match *code {
-                "no_workspace" | "no_request" | "not_in_stack" | "no_branch" => {
+                "no_workspace" | "no_request" | "not_in_stack" | "no_branch" | "no_tool_call" => {
                     StatusCode::NOT_FOUND
                 }
                 "conflict"

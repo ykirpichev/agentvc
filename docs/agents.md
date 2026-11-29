@@ -93,6 +93,12 @@ state across three workspaces, plus review comments in every state
   it goes on with your message, keeping what it did and its session; **After this turn**
   (Alt+Enter) queues the message for the end of the turn. Stop sits next to the box.
   CLI: `agentvc agent reply [--now] agN "..."`; API: `POST /api/agents/{id}/reply {text, now}`.
+- **What it did** lists every step; a line opens to the whole tool call: the full command
+  (paths in the agent's worktree shortened), what it printed and whether it failed, the
+  file it read, wrote or edited (as a diff), and the files a command mentions, each with
+  *Open* (in your editor) and *Browse* (the agent's worktree in the Code tab). Long
+  commands and outputs come shortened; *Show all* loads them in full
+  (`GET /api/agents/{id}/tools/{tool_id}`).
 - Starting returns at once: the agent's worker checks out its worktree (in parallel,
   `checkout.workers=0`, unless you set `checkout.workers`).
 
@@ -284,7 +290,7 @@ says how to allow it.
 ## Error codes
 
 `prompt_required`, `no_branch`, `bad_ref`, `bad_mode`, `not_in_stack`,
-`agent_busy`, `needs_approval`, `no_question`, `reply_required`,
+`agent_busy`, `needs_approval`, `no_question`, `no_tool_call`, `reply_required`,
 `allow_required`, `not_running`, `not_ready`, `nothing_to_land`,
 `branch_moved`, `agent_closed`, `not_an_agent`, `remote_agents_off`,
 `bad_setting`, `command_required`, `remote_shell_off`, `message_required`,

@@ -119,7 +119,7 @@ const startsBlock = (src: string[], i: number) => {
   return FENCE.test(l) || HEADING.test(l) || RULE.test(l) || QUOTE.test(l) || ITEM.test(l) || isTableStart(src, i)
 }
 
-function CodeBlock({ code, lang }: { code: string; lang: string }) {
+export function CodeBlock({ code, lang }: { code: string; lang: string }) {
   const [html, setHtml] = useState<{ code: string; html: string } | null>(null)
   const [copied, setCopied] = useState(false)
   useEffect(() => {
