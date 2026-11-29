@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.3
 
 - Start agent is a composer like Cursor's, Claude Code's and Codex's: Enter
   starts, Shift+Enter adds a line; chips under the prompt pick the model
