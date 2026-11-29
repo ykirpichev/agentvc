@@ -250,7 +250,15 @@ async fn op(app: &axum::Router, id: &str, body: Value) -> Value {
 #[tokio::test]
 async fn commit_submit_merge_one_then_the_rest() {
     let tmp = tempfile::tempdir().unwrap();
+    // Resolve symlinks (macOS /var) but keep a path git accepts on Windows
+    // (no \\?\ prefix).
     let root = tmp.path().canonicalize().unwrap();
+    let root = PathBuf::from(
+        root.to_string_lossy()
+            .strip_prefix(r"\\?\")
+            .map(str::to_string)
+            .unwrap_or_else(|| root.to_string_lossy().into_owned()),
+    );
     let origin = root.join("acme").join("widget.git");
     fs::create_dir_all(&origin).unwrap();
     git(&origin, &["init", "-q", "--bare", "-b", "main"]);
