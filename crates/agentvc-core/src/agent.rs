@@ -351,6 +351,11 @@ pub struct AgentResult {
 pub struct FileKind {
     pub path: String,
     pub kind: String,
+    /// Lines added and removed in this file (0 for a binary file).
+    #[serde(default)]
+    pub insertions: usize,
+    #[serde(default)]
+    pub deletions: usize,
 }
 
 /// How the result went onto the stack.
@@ -532,8 +537,8 @@ impl Agent {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Step {
     pub at: i64,
-    /// `text`, `tool`, `output` (a tool's result), `you`, `question`,
-    /// `result`, `check` or `line`.
+    /// `text`, `tool`, `output` (a tool's result), `thinking`, `you`,
+    /// `question`, `result`, `check` or `line`.
     pub kind: String,
     pub text: String,
     /// `tool` and its `output`: the tool call's id, which pairs them.
@@ -3031,6 +3036,15 @@ fn on_stream_line(dir: &Path, line: &str, st: &mut Stream) {
             // A subagent's messages are its own business, not the reply.
             let own = v.get("parent_tool_use_id").is_none_or(Value::is_null);
             for c in content {
+                if c.get("type").and_then(Value::as_str) == Some("thinking") {
+                    // Its thinking, as far as the model shows it (often only
+                    // that it thought): the conversation shows "Thought Ns".
+                    if own {
+                        let t = c.get("thinking").and_then(Value::as_str).unwrap_or("");
+                        add_step(dir, "thinking", &cut_middle(t.trim(), 8 * 1024).0);
+                    }
+                    continue;
+                }
                 let (kind, text) = match c.get("type").and_then(Value::as_str) {
                     Some("text") => (
                         "text",
@@ -3265,7 +3279,9 @@ fn changes_of(a: &Agent, live: bool) -> AgentResult {
         ..Default::default()
     };
     let to: &[&str] = if live { &[] } else { &["HEAD"] };
-    let numstat: Vec<&str> = ["diff", "--numstat", &a.start.commit]
+    // Lines per path, for each file in `changes`.
+    let mut per_file: std::collections::HashMap<String, (usize, usize)> = Default::default();
+    let numstat: Vec<&str> = ["diff", "--numstat", "--no-renames", &a.start.commit]
         .into_iter()
         .chain(to.iter().copied())
         .collect();
@@ -3279,6 +3295,7 @@ fn changes_of(a: &Agent, live: bool) -> AgentResult {
                 r.insertions += ins;
                 r.deletions += del;
                 r.paths.push(p.to_string());
+                per_file.insert(p.to_string(), (ins, del));
             }
         }
     }
@@ -3294,9 +3311,12 @@ fn changes_of(a: &Agent, live: bool) -> AgentResult {
                     "D" => "removed",
                     _ => "modified",
                 };
+                let (insertions, deletions) = per_file.get(p).copied().unwrap_or((0, 0));
                 r.changes.push(FileKind {
                     path: p.to_string(),
                     kind: kind.into(),
+                    insertions,
+                    deletions,
                 });
             }
         }
@@ -3313,6 +3333,8 @@ fn changes_of(a: &Agent, live: bool) -> AgentResult {
                 r.changes.push(FileKind {
                     path: p.to_string(),
                     kind: "added".into(),
+                    insertions: lines,
+                    deletions: 0,
                 });
             }
         }

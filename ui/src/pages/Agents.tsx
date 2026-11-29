@@ -2,27 +2,27 @@
 // branch, and one page per agent. Every card answers in place, so a person
 // can keep 10 to 20 agents moving without opening each one.
 
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
-import { api, ref } from '../api/client'
+import { api } from '../api/client'
 import { useLive, useStreamingText } from '../api/live'
-import type { Agent, AgentConflicts, AgentList, AgentPermissions, AgentRunner, AgentSettings, ToolModel } from '../api/types'
+import type { Agent, AgentConflicts, AgentStep, AgentList, AgentPermissions, AgentRunner, AgentSettings, ToolModel } from '../api/types'
 import { useResource } from '../api/useResource'
 import { BrowseCode } from '../components/BrowseCode'
 import { ErrorNote, Skeleton } from '../components/bits'
-import { DiffView } from '../components/DiffView'
 import { Markdown } from '../components/Markdown'
 import { AgentSteps } from '../components/AgentSteps'
-import { ReviewBar, ThreadList } from '../components/Comments'
-import { scrollToThread, useThreads } from '../core/comments'
+import { useThreads } from '../core/comments'
 import { useToast } from '../components/Toaster'
 import { agentLink, agentState, agentsOn, canFollowUp, CLAUDE_MODELS, CONFLICT_WORDS, DEFAULT_PERMISSIONS, effortLabel, modelLabel, needsYou, PERMISSION_CHIP, PERMISSION_HELP, PERMISSION_WORDS, PERMISSIONS_LINK, resultWords, RUNNER_EFFORTS, RUNNER_MODELS, RUNNER_WORDS, settingsLine, TOOL_MODEL_HOME, working } from '../core/agents'
 import { ChipMenu, type MenuEntry } from '../components/ChipMenu'
 import { Icon } from '../components/Icon'
 import { branchLink } from '../core/links'
-import { joinPath } from '../core/editor'
 import { duration, money, plural, timeAgo } from '../lib/format'
 import { useReview } from './reviewContext'
+import { timeline, type TimelineItem } from '../core/timeline'
+import { planOf } from '../core/plan'
+import { ChangesPanel, ChecksPanel, PlanCard, SideTabs, type SideTab } from '../components/AgentPanels'
 import './agents.css'
 
 /** Whether this UI may start, answer and land agents: not the hosted UI of a machine that does not allow it. */
@@ -153,7 +153,7 @@ function ReplyBox({ a, placeholder, onSent }: { a: Agent; placeholder: string; o
  * as it streams in. Kept with the agent, so it is still here (and on the
  * branch its work landed on) after its work goes onto the stack.
  */
-export function Conversation({ a, from }: { a: Agent; from?: number }) {
+export function Conversation({ a, from, steps }: { a: Agent; from?: number; steps?: AgentStep[] }) {
   const streamed = useStreamingText(a.id)
   const working = WORKING_STATES.includes(a.state)
   const live = working ? (streamed ?? a.live_text ?? '') : ''
@@ -164,18 +164,27 @@ export function Conversation({ a, from }: { a: Agent; from?: number }) {
   // Your messages still waiting for its next turn sit at the end.
   let waitingFrom = msgs.length
   if (a.state === 'running' && a.pending_reply) while (waitingFrom > 0 && msgs[waitingFrom - 1]!.from === 'you') waitingFrom--
+  // With its steps, what it did between messages folds in between, like
+  // "Worked for 21s" in Codex.
+  const items: TimelineItem[] = steps && !from ? timeline(msgs, steps, working) : msgs.map((m, index) => ({ kind: 'message', m, index }))
+  const lastWork = items.length - 1 - [...items].reverse().findIndex((x) => x.kind === 'work')
   return (
     <ul className="ag-msgs" aria-live="polite">
-      {msgs.map((m, i) => (
-        <li key={i} className={`ag-msg ag-msg-${m.from}`}>
-          <span className="ag-msg-who">
-            {m.from === 'you' ? 'You' : 'Agent'}
-            <span className="ag-msg-at">{new Date(m.at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-            {i >= waitingFrom && <span className="ag-msg-at">{a.steer ? '· interrupting…' : '· after this turn'}</span>}
-          </span>
-          {m.from === 'you' ? <span className="ag-msg-text">{m.text}</span> : <Markdown className="ag-msg-text" text={m.text} />}
-        </li>
-      ))}
+      {items.map((it, k) =>
+        it.kind === 'work' ? (
+          <WorkItem key={`w${k}`} a={a} item={it} live={working && k === lastWork && k === items.length - 1} />
+        ) : (
+          <li key={it.index} className={`ag-msg ag-msg-${it.m.from}`}>
+            <span className="ag-msg-who">
+              {it.m.from === 'you' ? 'You' : 'Agent'}
+              <span className="ag-msg-at">{new Date(it.m.at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+              {it.index >= waitingFrom && <span className="ag-msg-at">{a.steer ? '· interrupting…' : '· after this turn'}</span>}
+              {it.m.from === 'agent' && <CopyButton text={it.m.text} />}
+            </span>
+            {it.m.from === 'you' ? <span className="ag-msg-text">{it.m.text}</span> : <Markdown className="ag-msg-text" text={it.m.text} />}
+          </li>
+        ),
+      )}
       {showLive && (
         <li className="ag-msg ag-msg-agent ag-msg-live">
           <span className="ag-msg-who">Agent</span>
@@ -189,10 +198,56 @@ export function Conversation({ a, from }: { a: Agent; from?: number }) {
             <i />
             <i />
           </span>
-          {a.state === 'queued' ? 'Starting…' : (a.last_step ?? 'Thinking…')}
+          {a.state === 'queued' ? 'Starting…' : a.last_step && !(last?.from === 'agent' && last.text.startsWith(a.last_step.replace(/…$/, ''))) ? a.last_step : 'Thinking…'}
         </li>
       )}
     </ul>
+  )
+}
+
+/** Copy a reply's markdown. */
+function CopyButton({ text }: { text: string }) {
+  const [done, setDone] = useState(false)
+  return (
+    <button
+      type="button"
+      className="ag-copy"
+      title="Copy this reply (markdown)"
+      onClick={() =>
+        void navigator.clipboard?.writeText(text).then(() => {
+          setDone(true)
+          window.setTimeout(() => setDone(false), 1200)
+        })
+      }
+    >
+      {done ? 'Copied' : 'Copy'}
+    </button>
+  )
+}
+
+/** "Worked for 21s": what it did between two messages, folded. */
+function WorkItem({ a, item, live }: { a: Agent; item: Extract<TimelineItem, { kind: 'work' }>; live: boolean }) {
+  const [open, setOpen] = useState<boolean | null>(null)
+  const isOpen = open ?? item.open
+  const secs = Math.max(0, item.end - item.start)
+  const tools = item.steps.filter((s) => s.kind === 'tool')
+  const failed = item.steps.filter((s) => s.kind === 'output' && s.error).length
+  const thoughts = item.steps.filter((s) => s.kind === 'thinking').length
+  const what = [tools.length ? plural(tools.length, 'step') : null, thoughts && !tools.length ? 'thought' : null, failed ? `${failed} failed` : null].filter(Boolean).join(' · ')
+  return (
+    <li className={`ag-work ${isOpen ? 'ag-work-open' : ''}`}>
+      <button type="button" className="ag-work-head" aria-expanded={isOpen} onClick={() => setOpen(!isOpen)}>
+        {live ? 'Working' : 'Worked'}
+        {secs > 0 ? ` for ${duration(secs)}` : ''}
+        {what && <span className="muted"> · {what}</span>}
+        <Icon name="chevron" size={11} className="ag-work-caret" />
+      </button>
+      {isOpen && (
+        <div className="ag-work-body">
+          <AgentSteps a={a} steps={item.steps} bare />
+        </div>
+      )}
+    </li>
   )
 }
 
@@ -1111,16 +1166,63 @@ function useTicker(on: boolean, since: unknown): number {
   return on && t.since === since ? t.n : 0
 }
 
-/** `/review/a/:id`: one agent. */
+/** Keep `el` scrolled to its end while the reader is there, as chats do; returns its onScroll. */
+function useStickToEnd(el: RefObject<HTMLDivElement | null>, dep: unknown) {
+  const atEnd = useRef(true)
+  useLayoutEffect(() => {
+    const e = el.current
+    if (e && atEnd.current && e.scrollHeight > e.clientHeight) e.scrollTo({ top: e.scrollHeight })
+  }, [el, dep])
+  return () => {
+    const e = el.current
+    if (e) atEnd.current = e.scrollHeight - e.scrollTop - e.clientHeight < 40
+  }
+}
+
+/** Starts another agent with the same prompt from the same branch, to compare or to retry. */
+function RunAgain({ a }: { a: Agent }) {
+  const { busy, act } = useAgentAction()
+  const navigate = useNavigate()
+  if (a.mode === 'resolve' || WORKING_STATES.includes(a.state)) return null
+  const again = async () => {
+    let id = ''
+    const ok = await act(async () => {
+      const r = await api.startAgent({
+        workspace: a.workspace,
+        from: a.start.branch,
+        prompt: a.prompt,
+        mode: a.mode === 'revise' ? 'revise' : 'new',
+        runner: (a.runner as AgentRunner) || undefined,
+        model: a.model || undefined,
+        permissions: a.runner === 'claude' ? a.permissions : undefined,
+        check: a.check || undefined,
+        auto_land: a.auto_land,
+      })
+      id = r.agent.id
+    }, 'Started another agent with the same prompt.')
+    if (ok && id) navigate(agentLink(id))
+  }
+  return (
+    <button type="button" className="btn btn-ghost" disabled={busy} title={`Start another agent with the same prompt from ${a.start.branch}; this one stays as it is`} onClick={() => void again()}>
+      Run again
+    </button>
+  )
+}
+
+/** `/review/a/:id`: one agent. On a wide screen, the conversation and its changes side by side. */
 export function AgentPage() {
   const { id = '' } = useParams()
   const steer = useCanSteer()
   const data = useResource(`agent:${id}`, () => api.agent(id))
-  const [open, setOpen] = useState<string | null>(null)
+  const [open, setOpen] = useState<Set<string> | null>(null)
+  const [tab, setTab] = useState<SideTab | null>(null)
   const target = `agent:${id}`
   const { threads } = useThreads(id ? target : null)
   const active = !!data.data && WORKING_STATES.includes(data.data.agent.state)
   const ticked = useTicker(active && !!data.data?.agent.turn_started_at, data.data)
+  const a0 = data.data?.agent
+  const chatEl = useRef<HTMLDivElement | null>(null)
+  const onChatScroll = useStickToEnd(chatEl, `${a0?.messages.length}:${data.data?.steps.length}:${a0?.state}:${a0?.live_text?.length ?? 0}`)
   if (data.error) return <div className="page rv"><ErrorNote error={data.error} /></div>
   if (!data.data) return <div className="page rv"><Skeleton rows={5} /></div>
   const { agent: a, steps } = data.data
@@ -1128,173 +1230,151 @@ export function AgentPage() {
   const files = a.result?.changes ?? a.result?.paths.map((path) => ({ path, kind: 'modified' as const })) ?? []
   const canReply = q?.kind === 'ask' || a.state === 'running' || a.state === 'queued' || a.state === 'ready' || a.state === 'tests_failing' || a.state === 'failed' || a.state === 'stopped' || canFollowUp(a)
   const clashed = new Set(a.conflict?.paths ?? [])
-  const shown = open ?? (a.mode === 'resolve' ? (files.find((f) => clashed.has(f.path))?.path ?? null) : null)
+  // A few files open at once, like a review; the clashed ones for a resolve.
+  const openFiles = open ?? new Set(a.mode === 'resolve' ? files.filter((f) => clashed.has(f.path)).map((f) => f.path) : !active && files.length <= 3 ? files.map((f) => f.path) : [])
+  const plan = planOf(steps)
+  const sideTab: SideTab = tab ?? (a.tests && !a.tests.passed && !active ? 'checks' : files.length || a.mode === 'resolve' ? 'changes' : 'steps')
+  const stats: { k: string; v: string; title?: string; tone?: string }[] = [
+    { k: 'Time', v: a.seconds + ticked > 0 ? duration(a.seconds + ticked) : '—' },
+    { k: 'Cost', v: a.cost_usd > 0 ? money(a.cost_usd) : active ? 'after this turn' : '—', title: active ? 'Claude Code reports the cost when this turn ends' : undefined },
+    { k: 'Turns', v: a.turns > 0 ? String(a.turns) : '—', title: 'Model turns, as the runner counts them' },
+    a.model ? { k: 'Model', v: modelLabel(a.runner as AgentRunner, a.model) } : null,
+    { k: 'Checks', v: a.tests ? (a.tests.passed ? 'pass' : 'fail') : 'none', tone: a.tests ? (a.tests.passed ? 'ok' : 'bad') : undefined },
+  ].filter((x) => x !== null)
   return (
-    <div className="page rv ag-page">
-      <div>
-        <Where a={a} />
-        <h1 className="rv-title">{a.title}</h1>
-        <p className="muted">
-          {resultWords(a)} · {a.machine}
-          {a.mode === 'new' && a.state !== 'discarded' ? (
-            <>
-              {' · branch '}
-              <span className="mono">{a.branch}</span>
-            </>
-          ) : null}
-          {a.landed
-            ? a.landed.outcome === 'queued'
-              ? ` · waiting to land on ${a.landed.branch} (that workspace is busy)`
-              : ` · landed ${a.landed.automatic ? 'automatically ' : ''}on ${a.landed.branch}`
-            : ''}
-          {(a.state !== 'discarded' || a.result?.commit) && (
-            <>
-              {' · '}
-              <BrowseCode
-                codeRef={`agent:${a.id}`}
-                folder={steer && !a.landed && a.state !== 'discarded' && a.state !== 'landed' ? a.worktree : undefined}
-                title="Browse every file of the agent's worktree, as it is now"
-              />
-            </>
-          )}
-        </p>
-      </div>
-
-      <div className="ag-kv">
-        <div><span>Time</span>{a.seconds + ticked > 0 ? duration(a.seconds + ticked) : '—'}</div>
-        <div title={active ? 'Claude Code reports the cost when this turn ends' : undefined}>
-          <span>Cost</span>
-          {a.cost_usd > 0 ? money(a.cost_usd) : active ? <span className="muted">after this turn</span> : '—'}
+    <div className="rv ag-page">
+      <header className="ag-top">
+        <div className="ag-top-main">
+          <Where a={a} />
+          <h1 className="rv-title" title={a.prompt}>
+            {a.title}
+          </h1>
+          <p className="muted ag-sub">
+            {resultWords(a)} · {a.machine}
+            {a.mode === 'new' && a.state !== 'discarded' ? (
+              <>
+                {' · branch '}
+                <span className="mono">{a.branch}</span>
+              </>
+            ) : null}
+            {a.stack && a.stack.length > 0 && (
+              <span title="One branch per review, each stacked on the one before. Landing puts them all on the stack.">
+                {' · reviews '}
+                <span className="mono">{a.stack.join(' → ')}</span>
+              </span>
+            )}
+            {a.landed
+              ? a.landed.outcome === 'queued'
+                ? ` · waiting to land on ${a.landed.branch} (that workspace is busy)`
+                : ` · landed ${a.landed.automatic ? 'automatically ' : ''}on ${a.landed.branch}`
+              : ''}
+            {a.runner === 'claude' && (
+              <>
+                {' · '}
+                <Link to={PERMISSIONS_LINK} title={a.claude_mode ? `Claude Code mode: ${a.claude_mode}` : 'What it may do'}>
+                  {PERMISSION_WORDS[a.permissions ?? 'edits'].split(':')[0]}
+                  {a.sandbox ? ', sandboxed' : ''}
+                </Link>
+              </>
+            )}
+            {(a.state !== 'discarded' || a.result?.commit) && (
+              <>
+                {' · '}
+                <BrowseCode
+                  codeRef={`agent:${a.id}`}
+                  folder={steer && !a.landed && a.state !== 'discarded' && a.state !== 'landed' ? a.worktree : undefined}
+                  title="Browse every file of the agent's worktree, as it is now"
+                />
+              </>
+            )}
+          </p>
         </div>
-        <div>
-          <span>Changes</span>
-          {a.result ? `${plural(a.result.files, 'file')}, +${a.result.insertions} −${a.result.deletions}${active ? ' so far' : ''}` : '—'}
-        </div>
-        {a.stack && a.stack.length > 0 && (
-          <div title="One branch per review, each stacked on the one before. Landing puts them all on the stack.">
-            <span>Reviews</span>
-            <span className="mono">{a.stack.join(' → ')}</span>
-          </div>
-        )}
-        <div><span>Checks</span>{a.tests ? (a.tests.passed ? 'pass' : 'fail') : 'none'}</div>
-        {a.runner === 'claude' && (
-          <div>
-            <span>Permissions</span>
-            <Link to={PERMISSIONS_LINK} title={a.claude_mode ? `Claude Code mode: ${a.claude_mode}` : undefined}>
-              {PERMISSION_WORDS[a.permissions ?? 'edits'].split(':')[0]}
-              {a.sandbox ? ', sandboxed' : ''}
-            </Link>
-          </div>
-        )}
-      </div>
-
-      {q && (
-        <div className="ag-card ag-card-ask">
-          {q.kind === 'ask' ? <Markdown className="ag-q" text={q.text} /> : <pre className="ag-cmd">{q.text}</pre>}
-          {steer && q.kind === 'approve' && <Actions a={a} />}
-        </div>
-      )}
-      {!steer && <WatchOnly machine={a.machine} />}
-      {steer && !q && <Actions a={a} />}
-      {canFollowUp(a) && (
-        <p className="muted ag-hint">
-          Its work is on <Link to={branchLink(a.workspace, a.landed!.branch)}>{a.landed!.branch}</Link>. Review it there; a reply or review comments send it
-          back to work, and its next result lands as a new version of {a.landed!.branch}
-          {a.auto_land ? ' by itself' : ''}.
-        </p>
-      )}
-      {a.land_error && a.state !== 'landed' && <p className="ag-err">Did not land by itself: {a.land_error}</p>}
-      {a.mode === 'resolve' && a.conflict && (
-        <section className="conf-box conf-agent" aria-label="The clash">
-          <header>
-            <b>
-              {a.start.branch} clashed with {a.conflict.parent.replace(/^origin\//, '')} at “{a.conflict.subject}”
-            </b>
-            <span className="muted">
-              {(a.markers_left ?? []).length
-                ? `Markers are still in ${(a.markers_left ?? []).join(', ')}.`
-                : `Files that clashed: ${a.conflict.paths.join(', ')}. Below is ${a.start.branch}'s change as it will be on ${a.conflict.parent.replace(/^origin\//, '')}.`}
-              {a.conflict.rest > 0 ? ` Its ${plural(a.conflict.rest, 'later commit')} replay on top when you accept.` : ''}
-            </span>
-          </header>
-        </section>
-      )}
-      {a.error && <p className="ag-err">{a.error}</p>}
-
-      <section>
-        <h2 className="rv-h2">Conversation</h2>
-        <Conversation a={a} />
-        {steer && canReply && (
-          <ReplyBox
-            a={a}
-            placeholder={
-              q?.kind === 'ask'
-                ? 'Answer the agent…'
-                : a.mode === 'resolve'
-                  ? 'Redo: say what to resolve differently…'
-                  : canFollowUp(a)
-                    ? `Reply: what should it change on ${a.landed!.branch}?`
-                    : 'Reply: what should it do next?'
-            }
-          />
-        )}
-      </section>
-
-      {a.tests && !a.tests.passed && (
-        <section>
-          <h2 className="rv-h2">
-            Checks <span className="muted mono">· {a.tests.command}</span>
-          </h2>
-          <pre className="ag-cmd">{a.tests.tail.join('\n')}</pre>
-        </section>
-      )}
-
-      <ReviewBar target={target} threads={threads} agent={a} readOnly={!steer} />
-      <ThreadList
-        target={target}
-        threads={threads}
-        onJump={(t) => {
-          if (t.anchor) setOpen(t.anchor.path)
-          scrollToThread(t.id)
-        }}
-        readOnly={!steer}
-      />
-
-      {files.length > 0 && a.result?.commit && !active && (
-        <section>
-          <h2 className="rv-h2">
-            Changes <span className="muted">· {plural(files.length, 'file')}</span>
-          </h2>
-          <div className="rv-files">
-            {files.map((f) => (
-              <div key={f.path} className="rv-file">
-                <button type="button" className="rv-file-head" onClick={() => setOpen(shown === f.path ? '' : f.path)}>
-                  <span className={`change change-${f.kind}`}>{f.kind}</span>
-                  <span className="mono">{f.path}</span>
-                  {clashed.has(f.path) && <span className="tone tone-conf">clashed</span>}
-                  <span className="muted">{shown === f.path ? '▾' : '▸'}</span>
-                </button>
-                {shown === f.path && (
-                  <DiffView
-                    base={ref.git(a.start.commit)}
-                    head={ref.git(a.result!.commit!)}
-                    path={f.path}
-                    kind={f.kind}
-                    codeRef={`agent:${a.id}`}
-                    localFile={a.state === 'landed' || a.state === 'discarded' ? undefined : joinPath(a.worktree, f.path)}
-                    comments={{ target, threads, readOnly: !steer || a.state === 'discarded' || (a.state === 'landed' && !canFollowUp(a)) }}
-                  />
-                )}
+        <div className="ag-top-side">
+          <div className="ag-stats">
+            {stats.map((x) => (
+              <div key={x.k} title={x.title}>
+                <span>{x.k}</span>
+                <b className={x.tone ? `ag-tone-${x.tone}` : undefined}>{x.v}</b>
               </div>
             ))}
           </div>
-        </section>
-      )}
+          {steer && !(q?.kind === 'approve') && (
+            <div className="ag-top-acts">
+              <Actions a={a} />
+              <RunAgain a={a} />
+            </div>
+          )}
+        </div>
+      </header>
 
-      <section>
-        <h2 className="rv-h2">What it did</h2>
-        <AgentSteps a={a} steps={steps} />
-      </section>
+      <div className="ag-split">
+        <div className="ag-chat" ref={chatEl} onScroll={onChatScroll}>
+          <div className="ag-chat-body">
+            {a.mode === 'resolve' && a.conflict && (
+              <section className="conf-box conf-agent" aria-label="The clash">
+                <header>
+                  <b>
+                    {a.start.branch} clashed with {a.conflict.parent.replace(/^origin\//, '')} at “{a.conflict.subject}”
+                  </b>
+                  <span className="muted">
+                    {(a.markers_left ?? []).length
+                      ? `Markers are still in ${(a.markers_left ?? []).join(', ')}.`
+                      : `Files that clashed: ${a.conflict.paths.join(', ')}. Its change as it will be on ${a.conflict.parent.replace(/^origin\//, '')} is under Changes.`}
+                    {a.conflict.rest > 0 ? ` Its ${plural(a.conflict.rest, 'later commit')} replay on top when you accept.` : ''}
+                  </span>
+                </header>
+              </section>
+            )}
+            <Conversation a={a} steps={steps} />
+            {a.error && <p className="ag-err">{a.error}</p>}
+            {a.land_error && a.state !== 'landed' && <p className="ag-err">Did not land by itself: {a.land_error}</p>}
+            {canFollowUp(a) && (
+              <p className="muted ag-hint">
+                Its work is on <Link to={branchLink(a.workspace, a.landed!.branch)}>{a.landed!.branch}</Link>. Review it there; a reply or review comments send it
+                back to work, and its next result lands as a new version of {a.landed!.branch}
+                {a.auto_land ? ' by itself' : ''}.
+              </p>
+            )}
+            {!steer && <WatchOnly machine={a.machine} />}
+          </div>
+          {(q || (steer && canReply)) && (
+            <div className="ag-dock">
+              {q && (
+                <div className="ag-card ag-card-ask">
+                  {q.kind === 'ask' ? <Markdown className="ag-q" text={q.text} /> : <pre className="ag-cmd">{q.text}</pre>}
+                  {steer && q.kind === 'approve' && <Actions a={a} />}
+                </div>
+              )}
+              {steer && canReply && (
+                <ReplyBox
+                  a={a}
+                  placeholder={
+                    q?.kind === 'ask'
+                      ? 'Answer the agent…'
+                      : a.mode === 'resolve'
+                        ? 'Redo: say what to resolve differently…'
+                        : canFollowUp(a)
+                          ? `Reply: what should it change on ${a.landed!.branch}?`
+                          : 'Reply: what should it do next?'
+                  }
+                />
+              )}
+            </div>
+          )}
+        </div>
+
+        <aside className="ag-side" aria-label="Its work">
+          {plan && <PlanCard plan={plan} working={active} />}
+          <SideTabs tab={sideTab} setTab={setTab} files={files.length} steps={steps} a={a} />
+          <div className="ag-side-body">
+            {sideTab === 'changes' && (
+              <ChangesPanel a={a} files={files} active={active} threads={threads} readOnly={!steer} clashed={clashed} open={openFiles} setOpen={setOpen} />
+            )}
+            {sideTab === 'steps' && <AgentSteps a={a} steps={steps} />}
+            {sideTab === 'checks' && <ChecksPanel a={a} />}
+          </div>
+        </aside>
+      </div>
     </div>
   )
 }

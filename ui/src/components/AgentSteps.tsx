@@ -134,13 +134,25 @@ function Detail({ a, step, output }: { a: Agent; step: AgentStep; output?: Agent
 /** Steps worth a line of their own; outputs open under their call. */
 const listed = (s: AgentStep) => s.kind !== 'you' && s.kind !== 'output'
 
-export function AgentSteps({ a, steps }: { a: Agent; steps: AgentStep[] }) {
+/** A thought's first line, and how long it took (from the step before). */
+function thoughtLine(steps: AgentStep[], i: number): string {
+  const s = steps[i]!
+  const prev = steps[i - 1]
+  const secs = prev ? Math.max(0, s.at - prev.at) : 0
+  return `Thought${secs > 0 ? ` ${secs}s` : ''}`
+}
+
+/**
+ * `bare`: inside the conversation, under "Worked for…": no time column,
+ * every step, thoughts as "Thought 7s".
+ */
+export function AgentSteps({ a, steps, bare = false }: { a: Agent; steps: AgentStep[]; bare?: boolean }) {
   const [all, setAll] = useState(false)
   const [open, setOpen] = useState<Set<number>>(new Set())
   const outputs = new Map<string, AgentStep>()
   for (const s of steps) if (s.kind === 'output' && s.id) outputs.set(s.id, s)
   const rows = steps.map((s, i) => ({ s, i })).filter(({ s }) => listed(s))
-  const shown = all ? rows : rows.slice(-SHOWN)
+  const shown = all || bare ? rows : rows.slice(-SHOWN)
   if (rows.length === 0) return <p className="muted">Nothing yet.</p>
   const toggle = (i: number) =>
     setOpen((o) => {
@@ -156,15 +168,16 @@ export function AgentSteps({ a, steps }: { a: Agent; steps: AgentStep[] }) {
           Show all {rows.length} steps
         </button>
       )}
-      <ol className="ag-steps">
+      <ol className={`ag-steps ${bare ? 'ag-steps-bare' : ''}`}>
         {shown.map(({ s, i }) => {
           const out = s.id ? outputs.get(s.id) : undefined
-          const line = shortenPaths(s.text, a.worktree).split('\n').find((l) => l.trim()) ?? ''
-          const opens = s.kind === 'tool' || s.text.includes('\n') || s.text.length > 100
+          const first = shortenPaths(s.text, a.worktree).split('\n').find((l) => l.trim()) ?? ''
+          const line = s.kind === 'thinking' ? thoughtLine(steps, i) : first
+          const opens = s.kind === 'tool' || (s.kind === 'thinking' ? s.text.trim() !== '' : s.text.includes('\n') || s.text.length > 100)
           const isOpen = open.has(i)
           return (
             <li key={i} className={isOpen ? 'st-open' : undefined}>
-              <span className="muted">{new Date(s.at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+              {!bare && <span className="muted">{new Date(s.at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>}
               <div className="st-main">
                 <button type="button" className="st-row" disabled={!opens} aria-expanded={opens ? isOpen : undefined} onClick={() => toggle(i)}>
                   {opens && <Icon name="chevron" size={11} className="st-caret" />}
