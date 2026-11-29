@@ -316,7 +316,7 @@
 }
 .ag-steps li {
   display: grid;
-  grid-template-columns: 76px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   padding: 3px 0;
   border-top: 1px solid var(--border);
@@ -953,7 +953,7 @@
   border-color: color-mix(in srgb, var(--failed) 45%, var(--border));
 }
 
-/* ---- The agent page: header, then the conversation and its work side by side. */
+/* ---- The agent page: header, tabs, then one column as wide as the panel. */
 .ag-page {
   height: 100%;
   min-height: 0;
@@ -1026,30 +1026,30 @@
   justify-content: flex-end;
   gap: 8px;
 }
-.ag-split {
+.ag-scroll {
   flex: 1;
   min-height: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(420px, 46%);
-}
-.ag-chat {
-  min-width: 0;
   overflow: auto;
   display: flex;
   flex-direction: column;
 }
-.ag-chat-body {
+.ag-body {
   flex: 1;
   display: flex;
   flex-direction: column;
   gap: 12px;
   padding: 16px 24px 20px;
 }
-.ag-chat .ag-msg {
+/* Its replies read as text, like Claude Code or Cursor; yours as bubbles. */
+.ag-body .ag-msg {
   max-width: 100%;
 }
-.ag-chat .ag-msg-you {
-  max-width: min(720px, 88%);
+.ag-body .ag-msg-agent {
+  padding: 4px 0;
+  background: none;
+}
+.ag-body .ag-msg-you {
+  max-width: min(720px, 85%);
 }
 .ag-dock {
   position: sticky;
@@ -1061,33 +1061,36 @@
   border-top: 1px solid var(--border);
   background: var(--bg);
 }
-.ag-side {
-  min-width: 0;
-  overflow: auto;
-  border-left: 1px solid var(--border);
+/* After a finished turn: what it changed, one click to the diff. */
+.ag-changed {
+  align-self: flex-start;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  max-width: 100%;
+  padding: 7px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
   background: var(--surface);
-  display: flex;
-  flex-direction: column;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
 }
-.ag-side-body {
-  padding: 12px 16px 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
+.ag-changed:hover { border-color: var(--border-strong); }
+.ag-changed-go { color: var(--accent); }
 .ag-side-h {
   font-weight: 600;
   font-size: 13px;
 }
 .ag-tabs {
-  position: sticky;
-  top: 0;
-  z-index: 2;
+  flex: none;
   display: flex;
   gap: 2px;
-  padding: 0 12px;
+  padding: 0 14px;
   border-bottom: 1px solid var(--border);
-  background: var(--surface);
+  background: var(--bg);
 }
 .ag-tab {
   display: inline-flex;
@@ -1124,8 +1127,7 @@
 
 /* Plan: its own to-do list. */
 .ag-plan {
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--border);
+  padding: 0 2px;
 }
 .ag-plan-head {
   display: flex;
@@ -1140,8 +1142,25 @@
   font-size: 12.5px;
   cursor: pointer;
 }
-.ag-plan-bar {
+.ag-plan-caret {
+  flex: none;
+  color: var(--muted);
+  transition: transform 0.12s;
+}
+.ag-plan-caret-open { transform: rotate(90deg); }
+.ag-plan-n { flex: none; }
+.ag-plan-now {
   flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-2);
+  text-align: left;
+}
+.ag-plan-bar {
+  flex: none;
+  width: 72px;
   height: 4px;
   border-radius: 2px;
   background: var(--surface-2);
@@ -1154,7 +1173,9 @@
 }
 .ag-plan-list {
   list-style: none;
-  margin: 8px 0 0;
+  max-height: 30vh;
+  overflow: auto;
+  margin: 8px 0 2px;
   padding: 0;
   display: flex;
   flex-direction: column;
@@ -1267,9 +1288,6 @@
   padding: 2px 0 2px 12px;
   border-left: 2px solid var(--border);
 }
-.ag-steps-bare li {
-  grid-template-columns: minmax(0, 1fr);
-}
 .ag-step-thinking {
   color: var(--muted);
   font-family: var(--font-sans);
@@ -1295,19 +1313,52 @@
 .ag-copy:focus-visible { opacity: 1; }
 .ag-copy:hover { color: var(--text); }
 
-/* Narrow: one column; the page scrolls, the composer stays at the bottom. */
-@media (max-width: 1100px) {
+/* Narrow: the page scrolls as a whole, the reply box stays at the bottom. */
+@media (max-width: 640px) {
   .ag-page { height: auto; }
-  .ag-split { display: block; }
-  .ag-chat { overflow: visible; }
-  .ag-side {
-    overflow: visible;
-    border-left: 0;
-    border-top: 1px solid var(--border);
-  }
+  .ag-scroll { overflow: visible; }
   .ag-top-side { align-items: flex-start; }
   .ag-stats { justify-content: flex-start; }
+  .ag-top, .ag-body, .ag-dock { padding-left: 16px; padding-right: 16px; }
+  .ag-tabs { padding: 0 8px; }
 }
-@media (max-width: 640px) {
-  .ag-top, .ag-chat-body, .ag-dock { padding-left: 16px; padding-right: 16px; }
+.ag-work-head .ag-dots { margin-right: 4px; }
+
+/* Tool steps: the tool's name in full color, its command after it. */
+.st-tool {
+  font-weight: 600;
+  color: var(--text);
+}
+.ag-steps .ag-step-tool { color: var(--text-2); }
+
+/* The reply box on the agent page: one box like the start composer, the
+   message on top and its buttons under it on the right. */
+.ag-dock .ag-reply {
+  justify-content: flex-end;
+  align-items: center;
+  padding: 6px 8px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.ag-dock .ag-reply:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+.ag-dock .ag-reply textarea {
+  flex: 1 1 100%;
+  padding: 4px 4px 2px;
+  border: 0;
+  background: transparent;
+  outline: none;
+  box-shadow: none;
+}
+.ag-dock .ag-reply textarea:focus {
+  outline: none;
+}
+
+/* Steps inside the conversation: quiet lines, no rules between them. */
+.ag-work-body .ag-steps li {
+  border-top: 0;
+  padding: 2px 0;
 }
