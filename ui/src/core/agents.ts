@@ -128,6 +128,55 @@ export const CLAUDE_MODELS: { id: string; label: string }[] = [
   { id: 'fable', label: 'Fable · hardest, longest tasks' },
 ]
 
+/** A model the start composer offers for a runner, like the model menus of Claude Code, Codex and Cursor. */
+export interface ModelChoice {
+  id: string
+  label: string
+  detail?: string
+}
+
+/**
+ * The models each runner's menu lists. Claude Code takes aliases (they keep
+ * meaning the latest of each kind); Codex and the Cursor agent CLI take
+ * names, so their lists are the common ones and "Other model…" takes any.
+ */
+export const RUNNER_MODELS: Partial<Record<AgentRunner, ModelChoice[]>> = {
+  claude: [
+    { id: 'opus', label: 'Opus', detail: 'Complex work' },
+    { id: 'sonnet', label: 'Sonnet', detail: 'Everyday coding' },
+    { id: 'haiku', label: 'Haiku', detail: 'Fast, simple tasks' },
+    { id: 'fable', label: 'Fable', detail: 'Hardest, longest tasks' },
+    { id: 'opus[1m]', label: 'Opus 1M', detail: '1M token context' },
+    { id: 'sonnet[1m]', label: 'Sonnet 1M', detail: '1M token context' },
+    { id: 'opusplan', label: 'Opus Plan', detail: 'Opus plans, Sonnet builds' },
+  ],
+  codex: [
+    { id: 'gpt-5.1-codex-max', label: 'GPT-5.1-Codex-Max', detail: 'Long, hard tasks' },
+    { id: 'gpt-5.1-codex', label: 'GPT-5.1-Codex', detail: 'Everyday coding' },
+    { id: 'gpt-5.1-codex-mini', label: 'GPT-5.1-Codex-Mini', detail: 'Fast, cheaper' },
+    { id: 'gpt-5.1', label: 'GPT-5.1', detail: 'General reasoning' },
+  ],
+  cursor: [
+    { id: 'auto', label: 'Auto', detail: 'Cursor picks' },
+    { id: 'composer-1', label: 'Composer 1', detail: "Cursor's own model" },
+    { id: 'sonnet-4.5', label: 'Sonnet 4.5' },
+    { id: 'gpt-5', label: 'GPT-5' },
+  ],
+}
+
+/** A model id as its menu names it: `opus` -> Opus; unknown names stay as they are. */
+export function modelLabel(runner: AgentRunner, id: string): string {
+  return RUNNER_MODELS[runner]?.find((m) => m.id === id)?.label ?? id
+}
+
+/** Short names for the permission chip. */
+export const PERMISSION_CHIP: Record<AgentPermissions, string> = {
+  auto: 'Auto',
+  edits: 'Ask before commands',
+  ask: 'Ask before changes',
+  bypass: 'Never ask',
+}
+
 /** Where a runner's own model choice is made, for "Default (…)". */
 export const TOOL_MODEL_HOME: Partial<Record<AgentRunner, string>> = {
   claude: 'Claude Code',

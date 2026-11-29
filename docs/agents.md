@@ -62,9 +62,16 @@ losing track of them.
   first. Answer its question, approve or deny a command, land it, send failing
   checks back, or discard it, right on the card. Agents still working are
   listed below with their last step and the slots in use.
-- **Branch page** (click a branch or main): **Start agent** with what to do
-  and where the result goes (new branch on top, or a new version of this
-  branch), plus the agents started from there.
+- **Branch page** (click a branch or main): **Start agent**, a prompt box
+  like the chat composers of Cursor, Claude Code and Codex. Enter starts the
+  agent, Shift+Enter adds a line (Cmd/Ctrl+Enter also starts). Chips under
+  the prompt pick, for this agent only: the model (one menu grouped by
+  runner; picking a Codex or Cursor model switches the runner; "Default" is
+  the model you picked in that tool), the permission level (Claude Code), and
+  the result (new branch on top or a new version of this branch, landing by
+  itself when checks pass, a check command). The workspace's defaults are
+  under **Agent settings**, folded at the bottom of the main page. The page
+  also lists the agents started from there.
 - **Agent page** (`/review/a/agN`): its conversation, time, cost, checks, its
   changes as diffs and its recent steps, with the same actions.
 

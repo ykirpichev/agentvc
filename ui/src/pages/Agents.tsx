@@ -2,8 +2,8 @@
 // branch, and one page per agent. Every card answers in place, so a person
 // can keep 10 to 20 agents moving without opening each one.
 
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
-import { Link, useNavigate, useParams } from 'react-router'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { Link, useLocation, useNavigate, useParams } from 'react-router'
 import { api, ref } from '../api/client'
 import { useLive } from '../api/live'
 import type { Agent, AgentConflicts, AgentList, AgentPermissions, AgentRunner, AgentSettings, ToolModel } from '../api/types'
@@ -14,7 +14,9 @@ import { Markdown } from '../components/Markdown'
 import { ReviewBar, ThreadList } from '../components/Comments'
 import { scrollToThread, useThreads } from '../core/comments'
 import { useToast } from '../components/Toaster'
-import { agentLink, agentState, agentsOn, canFollowUp, CLAUDE_MODELS, CONFLICT_WORDS, DEFAULT_PERMISSIONS, needsYou, PERMISSION_WORDS, PERMISSIONS_LINK, resultWords, RUNNER_WORDS, settingsLine, TOOL_MODEL_HOME, working } from '../core/agents'
+import { agentLink, agentState, agentsOn, canFollowUp, CLAUDE_MODELS, CONFLICT_WORDS, DEFAULT_PERMISSIONS, modelLabel, needsYou, PERMISSION_CHIP, PERMISSION_HELP, PERMISSION_WORDS, PERMISSIONS_LINK, resultWords, RUNNER_MODELS, RUNNER_WORDS, settingsLine, TOOL_MODEL_HOME, working } from '../core/agents'
+import { ChipMenu, type MenuEntry } from '../components/ChipMenu'
+import { Icon } from '../components/Icon'
 import { branchLink, codeLink } from '../core/links'
 import { joinPath } from '../core/editor'
 import { duration, money, plural, timeAgo } from '../lib/format'
@@ -306,7 +308,16 @@ export function NeedsYou({ list }: { list: AgentList | undefined }) {
   )
 }
 
-/** The prompt box on a branch page: start an agent on top of it. */
+/** The runner and model as the model chip names them: "Opus", "Default (opus)". */
+function modelChip(runner: AgentRunner, model: string, inherited: string | undefined, repo: string | undefined, tool: ToolModel | undefined): { label: string; title: string } {
+  if (model) return { label: modelLabel(runner, model), title: `${RUNNER_WORDS[runner]} with ${model}` }
+  const def = inherited || repo
+  if (def) return { label: modelLabel(runner, def), title: `${RUNNER_WORDS[runner]} with ${def}, the workspace's model` }
+  if (tool) return { label: `${modelLabel(runner, tool.model)}`, title: `${RUNNER_WORDS[runner]} with ${tool.model}, as picked in ${TOOL_MODEL_HOME[runner] ?? runner} (${tool.source})` }
+  return { label: 'Default', title: `${RUNNER_WORDS[runner]} with its own default model` }
+}
+
+/** The prompt box on a branch page: start an agent on top of it, composer style. */
 export function StartAgent({
   workspace,
   branch,
@@ -325,19 +336,26 @@ export function StartAgent({
   const steer = useCanSteer()
   const [prompt, setPrompt] = useState('')
   const [mode, setMode] = useState<'new' | 'revise'>('new')
-  const [opts, setOpts] = useState(false)
-  const [runner, setRunner] = useState<AgentRunner | ''>('')
+  const [runnerPick, setRunner] = useState<AgentRunner | ''>('')
   const [model, setModel] = useState('')
+  const [otherModel, setOtherModel] = useState(false)
+  const [permissions, setPermissions] = useState<AgentPermissions | ''>('')
   const [check, setCheck] = useState('')
+  const [checkOpen, setCheckOpen] = useState(false)
   // Unset follows the workspace (auto-land is on unless it turns it off).
   const [autoLandPick, setAutoLand] = useState<boolean | undefined>(undefined)
   const autoLand = autoLandPick ?? settings?.auto_land ?? true
+  const data = useResource(`agent-settings:${workspace}`, () => api.agentSettings(workspace))
   const toast = useToast()
   const { refresh } = useLive()
   const [busy, setBusy] = useState(false)
-  const start = async (e: FormEvent) => {
+  const wsRunner: AgentRunner = settings?.runner ?? data.data?.defaults.runner ?? 'claude'
+  const runner: AgentRunner = runnerPick || wsRunner
+  const tools = data.data?.tool_models
+  const wsPermissions = settings?.permissions ?? data.data?.defaults.permissions ?? DEFAULT_PERMISSIONS
+  const start = async (e: FormEvent | KeyboardEvent) => {
     e.preventDefault()
-    if (!prompt.trim()) return
+    if (!prompt.trim() || busy) return
     setBusy(true)
     try {
       const r = await api.startAgent({
@@ -345,8 +363,9 @@ export function StartAgent({
         from: branch,
         prompt: prompt.trim(),
         mode,
-        runner: runner || undefined,
+        runner: runnerPick || undefined,
         model: model.trim() || undefined,
+        permissions: runner === 'claude' && permissions ? permissions : undefined,
         check: check.trim() || undefined,
         auto_land: autoLandPick,
       })
@@ -366,83 +385,174 @@ export function StartAgent({
         <WatchOnly />
       </section>
     )
+
+  // One model menu for every runner, grouped like Cursor's: picking a model
+  // of another runner switches the runner too.
+  const runners: AgentRunner[] = ['claude', 'codex', 'cursor', ...(wsRunner === 'command' ? (['command'] as const) : [])]
+  const pickModel = (r: AgentRunner, m: string, other = false) => {
+    setRunner(r === wsRunner ? '' : r)
+    setModel(m)
+    setOtherModel(other)
+  }
+  const modelEntries: MenuEntry[] = runners.flatMap((r, i): MenuEntry[] => {
+    const here = runner === r
+    const inherited = r === wsRunner ? settings?.model : undefined
+    const def = modelChip(r, '', inherited, r === wsRunner ? data.data?.defaults.model : undefined, tools?.[r])
+    const known = RUNNER_MODELS[r] ?? []
+    const custom = here && model !== '' && !known.some((k) => k.id === model)
+    return [
+      ...(i ? [{ kind: 'sep' } as const] : []),
+      { kind: 'header', text: RUNNER_WORDS[r] },
+      {
+        key: `${r}:`,
+        label: 'Default',
+        detail: def.label === 'Default' ? (r === 'cursor' ? "Cursor CLI's choice" : r === 'command' ? 'your command' : undefined) : def.label,
+        title: def.title,
+        checked: here && model === '' && !otherModel,
+        onSelect: () => pickModel(r, ''),
+      },
+      ...known.map((k) => ({
+        key: `${r}:${k.id}`,
+        label: k.label,
+        detail: k.detail,
+        title: `${k.id}`,
+        checked: here && model === k.id,
+        onSelect: () => pickModel(r, k.id),
+      })),
+      ...(r === 'command'
+        ? []
+        : [
+            {
+              key: `${r}:other`,
+              label: custom ? model : 'Other model…',
+              detail: custom ? 'by name' : undefined,
+              checked: here && (custom || otherModel),
+              onSelect: () => pickModel(r, custom ? model : '', true),
+            },
+          ]),
+    ]
+  })
+  const chip = modelChip(runner, model, runner === wsRunner ? settings?.model : undefined, runner === wsRunner ? data.data?.defaults.model : undefined, tools?.[runner])
+  const modelLabelText = runner === 'claude' ? chip.label : `${chip.label === 'Default' ? RUNNER_WORDS[runner] : `${chip.label} · ${RUNNER_WORDS[runner]}`}`
+
+  const permEntries: MenuEntry[] = [
+    {
+      key: 'perm:',
+      label: `Workspace's: ${PERMISSION_CHIP[wsPermissions]}`,
+      checked: permissions === '',
+      onSelect: () => setPermissions(''),
+    },
+    { kind: 'sep' },
+    ...(Object.keys(PERMISSION_WORDS) as AgentPermissions[]).map((p) => ({
+      key: `perm:${p}`,
+      label: PERMISSION_CHIP[p],
+      detail: p === 'auto' ? 'asks only when risky' : p === 'bypass' ? 'no checks' : undefined,
+      title: PERMISSION_HELP[p],
+      checked: permissions === p,
+      onSelect: () => setPermissions(p),
+    })),
+  ]
+  const permNow = permissions || wsPermissions
+
+  const resultEntries: MenuEntry[] = [
+    ...(canRevise
+      ? ([
+          { kind: 'header', text: 'Result' },
+          { key: 'new', label: 'New branch on top', checked: mode === 'new', onSelect: () => setMode('new') },
+          { key: 'revise', label: `Revise ${label}`, detail: 'new version', checked: mode === 'revise', onSelect: () => setMode('revise') },
+          { kind: 'sep' },
+        ] as MenuEntry[])
+      : []),
+    {
+      key: 'land',
+      toggle: true,
+      label: 'Land when checks pass',
+      title: 'When it finishes with its checks passing, its work goes onto the stack by itself: no Land click',
+      checked: autoLand,
+      onSelect: () => setAutoLand(!autoLand),
+    },
+    {
+      key: 'check',
+      toggle: true,
+      label: 'Check command…',
+      detail: check || settings?.check || 'none',
+      checked: checkOpen || !!check,
+      onSelect: () => setCheckOpen(true),
+    },
+  ]
+  const resultLabel = (mode === 'new' ? 'New branch' : `Revise ${label}`) + (autoLand ? '' : ' · wait for Land')
+
+  const where =
+    mode === 'new'
+      ? autoLand
+        ? `Works in its own copy, then lands as a new branch on top of ${label} when its checks pass.`
+        : `Works in its own copy. After you review it, it lands as a new branch on top of ${label}.`
+      : autoLand
+        ? `Works in its own copy, then becomes the new version of ${label} when its checks pass.`
+        : `Works in its own copy. After you review it, it becomes the new version of ${label}.`
+
   return (
-    <form className="ag-start" onSubmit={(e) => void start(e)}>
+    <form className="ag-start ag-composer-wrap" onSubmit={(e) => void start(e)} aria-label={`Start agent from ${label}`}>
       <h2 className="rv-h2">Start agent from {label}</h2>
-      <textarea
-        id={`prompt-${workspace}-${branch}`}
-        value={prompt}
-        onChange={(e) => setPrompt(e.target.value)}
-        placeholder="What should the agent do? For example: reject dates before 1900 with a clear error, and add tests"
-        rows={3}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void start(e)
-        }}
-      />
-      <div className="ag-start-row">
-        {canRevise && (
-          <div className="ag-seg" role="radiogroup" aria-label="Where the result goes">
-            <button type="button" role="radio" aria-checked={mode === 'new'} className={mode === 'new' ? 'on' : ''} onClick={() => setMode('new')}>
-              New branch on top
-            </button>
-            <button type="button" role="radio" aria-checked={mode === 'revise'} className={mode === 'revise' ? 'on' : ''} onClick={() => setMode('revise')}>
-              Revise this branch
-            </button>
+      <div className="ag-composer">
+        <textarea
+          id={`prompt-${workspace}-${branch}`}
+          aria-label="What should the agent do?"
+          value={prompt}
+          onChange={(e) => setPrompt(e.target.value)}
+          placeholder={`Ask an agent to work on ${label}…`}
+          rows={2}
+          onKeyDown={(e) => {
+            // Like Cursor, Claude Code and Codex: Enter starts, Shift+Enter is
+            // a new line; Cmd/Ctrl+Enter starts too. Not while an IME composes.
+            if (e.key !== 'Enter' || e.nativeEvent.isComposing || e.altKey) return
+            if (e.shiftKey && !(e.metaKey || e.ctrlKey)) return
+            void start(e as unknown as KeyboardEvent)
+          }}
+        />
+        {(otherModel || (model !== '' && !(RUNNER_MODELS[runner] ?? []).some((k) => k.id === model))) && runner !== 'command' && (
+          <div className="ag-composer-extra">
+            <label>
+              Model name
+              <input
+                value={model}
+                autoFocus={otherModel && model === ''}
+                onChange={(e) => setModel(e.target.value)}
+                placeholder={runner === 'claude' ? 'as claude --model takes it' : runner === 'codex' ? 'as codex --model takes it' : 'as cursor-agent --model takes it'}
+              />
+            </label>
           </div>
         )}
-        <label className="ag-check" title="When it finishes with its checks passing, its work goes onto the stack by itself: no Land click">
-          <input type="checkbox" checked={autoLand} onChange={(e) => setAutoLand(e.target.checked)} /> Land automatically
-        </label>
-        <button type="button" className="linkish" onClick={() => setOpts((o) => !o)}>
-          Just for this agent
-        </button>
-        <span className="ag-spacer" />
-        <button type="submit" className="btn btn-primary" disabled={busy || !prompt.trim()}>
-          Start agent
-        </button>
-      </div>
-      {opts && (
-        <div className="ag-opts">
-          <label>
-            Runner
-            <span className="native-select">
-              <select value={runner} onChange={(e) => setRunner(e.target.value as AgentRunner | '')}>
-                <option value="">Workspace's ({RUNNER_WORDS[settings?.runner ?? 'claude']})</option>
-                {(['claude', 'codex', 'cursor'] as const).map((r) => (
-                  <option key={r} value={r}>
-                    {RUNNER_WORDS[r]}
-                  </option>
-                ))}
-              </select>
-            </span>
-          </label>
-          <label>
-            Model{' '}
-            <StartModel workspace={workspace} runner={runner || settings?.runner || 'claude'} inherited={settings?.model} value={model} onChange={setModel} />
-          </label>
-          <label>
-            Check command <input id="agent-check" value={check} onChange={(e) => setCheck(e.target.value)} placeholder={settings?.check ?? 'none'} />
-          </label>
-        </div>
-      )}
-      <p className="muted ag-hint">
-        {mode === 'new'
-          ? autoLand
-            ? `It works in its own copy; your checkout is not touched. When it finishes with its checks passing, it lands as a new branch on top of ${label}, ready for you to review.`
-            : `It works in its own copy; your checkout is not touched. After you review it, it lands as a new branch on top of ${label}.`
-          : autoLand
-            ? `It works in its own copy. When it finishes with its checks passing, it becomes the new version of ${label} and the branches above are updated, ready for you to review.`
-            : `It works in its own copy. After you review it, it becomes the new version of ${label} and the branches above are updated.`}
-      </p>
-      <p className="muted ag-hint">
-        Runs with {settingsLine(settings)}
-        {settingsLink && (
-          <>
-            {' · '}
-            <Link to={settingsLink}>workspace agent settings</Link>
-          </>
+        {(checkOpen || check) && (
+          <div className="ag-composer-extra">
+            <label>
+              Check command
+              <input id="agent-check" value={check} autoFocus={checkOpen && !check} onChange={(e) => setCheck(e.target.value)} placeholder={settings?.check ? `${settings.check} (workspace's)` : 'none, e.g. cargo test'} />
+            </label>
+          </div>
         )}
-      </p>
+        <div className="ag-composer-bar">
+          <ChipMenu icon="sparkle" ariaLabel="Model" label={modelLabelText} title={chip.title} entries={modelEntries} />
+          {runner === 'claude' && (
+            <ChipMenu icon="shield" ariaLabel="Permissions" label={PERMISSION_CHIP[permNow]} title={PERMISSION_HELP[permNow]} entries={permEntries} />
+          )}
+          <ChipMenu icon="branch" ariaLabel="Result" label={resultLabel} title={where} entries={resultEntries} />
+          <span className="ag-spacer" />
+          <button type="submit" className="ag-send" disabled={busy || !prompt.trim()} aria-label="Start agent" title="Start agent (Enter)">
+            <Icon name="send" size={15} />
+          </button>
+        </div>
+      </div>
+      <div className="ag-composer-foot muted">
+        <span>{where}</span>
+        <span className="ag-spacer" />
+        <span className="ag-keys">
+          <kbd>↵</kbd> start · <kbd>⇧↵</kbd> new line
+        </span>
+        <Link className="ag-settings-link" to={settingsLink ?? `#agent-settings`} title={`Defaults for agents in this workspace: ${settingsLine(settings)}`}>
+          <Icon name="sliders" size={13} /> Agent settings
+        </Link>
+      </div>
     </form>
   )
 }
@@ -578,26 +688,6 @@ function modelHelp(runner: AgentRunner, tool: ToolModel | undefined): ReactNode 
   return 'Passed to your command as $AGENTVC_AGENT_MODEL.'
 }
 
-/** The start form's model: the workspace's, else the tool's own choice. */
-function StartModel({
-  workspace,
-  runner,
-  inherited,
-  value,
-  onChange,
-}: {
-  workspace: string
-  runner: AgentRunner
-  inherited?: string
-  value: string
-  onChange: (v: string) => void
-}) {
-  const data = useResource(`agent-settings:${workspace}`, () => api.agentSettings(workspace))
-  const tool = data.data?.tool_models?.[runner]
-  const fallback = inherited ? { label: `Workspace's (${inherited})` } : defaultModel(runner, data.data?.defaults.model, tool, "Workspace's")
-  return <ModelPicker key={runner} id="agent-model" runner={runner} value={value} onChange={onChange} fallback={fallback} />
-}
-
 /** A workspace's agent settings: what agents started there inherit. */
 export function AgentSettingsForm({ workspace }: { workspace: string }) {
   const steer = useCanSteer()
@@ -605,6 +695,20 @@ export function AgentSettingsForm({ workspace }: { workspace: string }) {
   const { refresh } = useLive()
   const data = useResource(`agent-settings:${workspace}`, () => api.agentSettings(workspace))
   const [draft, setDraft] = useState<AgentSettings | null>(null)
+  // Folded by default: the composer's chips cover a single agent; this is
+  // for the workspace's defaults. "Agent settings" links open it.
+  const { hash, key } = useLocation()
+  const asked = hash === '#agent-settings'
+  const [open, setOpen] = useState(asked)
+  const [seen, setSeen] = useState(key)
+  if (seen !== key) {
+    setSeen(key)
+    if (asked) setOpen(true)
+  }
+  const box = useRef<HTMLDetailsElement>(null)
+  useEffect(() => {
+    if (asked) box.current?.scrollIntoView({ block: 'start', behavior: 'smooth' })
+  }, [asked, key])
   const [busy, setBusy] = useState(false)
   if (data.error) return <ErrorNote error={data.error} />
   if (!data.data) return <Skeleton rows={2} />
@@ -637,8 +741,19 @@ export function AgentSettingsForm({ workspace }: { workspace: string }) {
   })
   const id = (k: string) => `agent-${k}-${workspace}`
   return (
-    <form className="ag-start ag-settings" id="agent-settings" onSubmit={(e) => void save(e)}>
-      <h2 className="rv-h2">Agent settings</h2>
+    <details
+      className="ag-settings-box"
+      id="agent-settings"
+      ref={box}
+      open={open}
+      onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}
+    >
+      <summary>
+        <Icon name="chevron" size={13} className="ag-settings-caret" />
+        <span className="ag-settings-title">Agent settings</span>
+        <span className="muted ag-settings-line">{settingsLine({ ...settings, runner })}</span>
+      </summary>
+    <form className="ag-settings" onSubmit={(e) => void save(e)}>
       <p className="muted ag-hint">
         Every agent started in this workspace uses these, unless you change them when you start it. Agents reuse your own Claude Code settings and MCP servers.
       </p>
@@ -779,6 +894,7 @@ export function AgentSettingsForm({ workspace }: { workspace: string }) {
         </div>
       )}
     </form>
+    </details>
   )
 }
 
