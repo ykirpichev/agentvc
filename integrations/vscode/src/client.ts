@@ -21,6 +21,7 @@ import type {
   StatusCounts,
   StopResponse,
   Task,
+  TreeResponse,
   TaskSummary,
 } from './types'
 
@@ -115,6 +116,10 @@ export class DaemonBackend implements Backend {
   mark = (id: number, status: MarkStatus) =>
     this.post<ActionResponse>(`/attempts/${id}/mark`, { status })
   stop = (id: number) => this.post<StopResponse>(`/attempts/${id}/stop`)
+  /** One directory of a ref, its changes marked against the ref's own base. */
+  tree = (ref: Ref, dir = '') => this.get<TreeResponse>('/tree', { ref, path: dir, changed: 'auto' })
+  /** Every file path of a ref, for go-to-file. */
+  paths = (ref: Ref) => this.get<TreeResponse>('/tree', { ref, recursive: '1', paths_only: '1', changed: 'auto' })
 
   /** WebSocket URL of the live event stream. */
   get eventsUrl(): string {

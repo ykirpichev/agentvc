@@ -2,6 +2,8 @@
 // review UI (the same React app as the web UI), so VS Code, Cursor and the
 // browser show the same screen. Kept free of `vscode` so it can be unit tested.
 
+import * as path from 'node:path'
+
 export type Surface = 'sidebar' | 'panel'
 
 /** Commands a webview may run; nothing else it sends is acted on. */
@@ -225,4 +227,21 @@ ${buttons}
 </script>
 </body>
 </html>`
+}
+
+const normDir = (p: string) => path.resolve(p).replace(/[\\/]+$/, '')
+
+/** Whether `folder` is (inside) one of this window's folders. */
+export function inThisWindow(folder: string, windowFolders: readonly string[]): boolean {
+  const f = normDir(folder)
+  return windowFolders.some((w) => {
+    const r = normDir(w)
+    return f === r || f.startsWith(r + path.sep)
+  })
+}
+
+/** An absolute folder path, nothing else: the page is a frame of the daemon and is not trusted with more. */
+export function safeFolder(f: unknown): string | null {
+  if (typeof f !== 'string' || !f || f.length > 4096 || f.includes('\0')) return null
+  return /^(\/|[A-Za-z]:[\\/])/.test(f) ? f : null
 }

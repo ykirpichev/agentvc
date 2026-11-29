@@ -584,3 +584,9 @@ button.diff-view-file {
 .diff-view-file + .diff-view-file {
   margin-left: 12px;
 }
+
+/* Inside an editor, Browse code is a button that asks the editor. */
+button.rv-code-link {
+  font-size: inherit;
+  font-family: inherit;
+}

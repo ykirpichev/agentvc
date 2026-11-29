@@ -7,6 +7,8 @@ import { api, ref } from '../api/client'
 import { useLive } from '../api/live'
 import type { ConflictHunk, HunkTake, PrBrief, WorkspaceInfo, WsConflicts, WsOp } from '../api/types'
 import { useResource } from '../api/useResource'
+import { inEditor } from '../core/editor'
+import { BrowseCode } from '../components/BrowseCode'
 import { ErrorNote, Skeleton } from '../components/bits'
 import { Icon } from '../components/Icon'
 import { HunkList } from '../components/ConflictResolver'
@@ -20,7 +22,7 @@ import { HELP, prWords, shortSha, WORDS } from '../core/words'
 import { plural, timeAgo } from '../lib/format'
 import { agentLink, agentsOn, agentState, agentWorkingOn, resolverOf, resolvingWords, settingsLine } from '../core/agents'
 import { AgentSettingsForm, AgentsFrom, StartAgent } from './Agents'
-import { branchLink, codeLink, useGo } from '../core/links'
+import { branchLink, useGo } from '../core/links'
 import { joinPath } from '../core/editor'
 import { useReview } from './reviewContext'
 
@@ -74,6 +76,8 @@ export function BranchReview() {
   if (!list.data) return <div className="page rv"><Skeleton rows={4} /></div>
   if (w && name === w.trunk) {
     const trunkName = w.trunk.replace(/^origin\//, '')
+    const local = w.kind !== 'remote' && !!w.this_machine
+    const onTrunk = w.current === w.trunk || w.current === trunkName
     return (
       <div className="page rv">
         <div className="rv-head">
@@ -83,13 +87,18 @@ export function BranchReview() {
               the trunk of {w.name}
               {w.base ? ` · at ${shortSha(w.base)}` : ''}
               {' · '}
-              <Link className="rv-code-link" to={codeLink(`branch:${w.id}/${w.trunk}`)}>Browse code</Link>
-              {w.kind !== 'remote' && w.this_machine && (
+              {inEditor && local && onTrunk ? (
+                // Checked out right there: its folder is the code.
+                <BrowseCode codeRef={`workspace:${w.id}`} folder={w.path} />
+              ) : (
                 <>
-                  {' · '}
-                  <Link className="rv-code-link" to={codeLink(`workspace:${w.id}`)} title={`Every file in ${w.folder} as it is now, edits included`}>
-                    Working tree
-                  </Link>
+                  <BrowseCode codeRef={`branch:${w.id}/${w.trunk}`} />
+                  {local && (
+                    <>
+                      {' · '}
+                      <BrowseCode codeRef={`workspace:${w.id}`} folder={w.path} label="Working tree" title={`Every file in ${w.folder} as it is now, edits included`} />
+                    </>
+                  )}
                 </>
               )}
             </p>
@@ -143,9 +152,11 @@ export function BranchReview() {
             {w.kind !== 'remote' && (
               <>
                 {' · '}
-                <Link className="rv-code-link" to={codeLink(`branch:${w.id}/${b.name}`)} title="Browse every file of this branch, its changes marked">
-                  Browse code
-                </Link>
+                <BrowseCode
+                  codeRef={`branch:${w.id}/${b.name}`}
+                  folder={b.current && w.this_machine ? w.path : undefined}
+                  title="Browse every file of this branch, its changes marked"
+                />
               </>
             )}
           </p>

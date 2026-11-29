@@ -10,7 +10,8 @@ import { api } from '../api/client'
 import { useLive } from '../api/live'
 import type { Agent, TaskSummary, WorkspaceInfo, WorkspaceList, WsBranch } from '../api/types'
 import { useResource } from '../api/useResource'
-import { thisWorkspace } from '../core/embed'
+import { thisWorkspace, toHost } from '../core/embed'
+import { inEditor } from '../core/editor'
 import { arrangeWorkspaces, toolWords, type Placed } from '../core/arrange'
 import { canMoveBranch } from '../core/graph'
 import { branchLink, selectionFromPath, taskLink, useGo } from '../core/links'
@@ -286,6 +287,8 @@ function WindowStack({
   const g = useMemo(() => stackGraph({ branches: live }), [live])
   const rows = g.rows
   const readOnly = w.kind === 'remote'
+  // In an editor, another folder of this machine opens in its own window (browse.ts).
+  const openHere = inEditor && !readOnly && !mine && !!w.this_machine
   const stopped = w.pending !== null || w.branches.some((b) => b.conflicts > 0)
   const ahead = mainAhead(w)
   const sync = needsSync(w)
@@ -367,6 +370,17 @@ function WindowStack({
           </span>
         </button>
         {!open && st && <span className={`sp-chip sp-chip-${st.tone}`}>{st.label}</span>}
+        {openHere && (
+          <button
+            type="button"
+            className="sp-btn sp-btn-ghost sp-open"
+            onClick={() => toHost({ type: 'agentvc.browse', ref: `workspace:${w.id}`, folder: w.path })}
+            title={`Open ${folderOf(w)} in a new editor window`}
+            aria-label={`Open ${w.name} in a new window`}
+          >
+            <Icon name="folder" size={14} />
+          </button>
+        )}
         {body && !readOnly && !empty && (
           <span className="sp-tools">
             <button type="button" className="sp-btn sp-btn-ghost" disabled={busy || stopped} onClick={doUndo} title="Undo the last stack change in this workspace" aria-label={`Undo in ${w.name}`}>

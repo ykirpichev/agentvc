@@ -61,6 +61,8 @@ export type ToHost =
   | { type: 'agentvc.openDiff'; base: string; head: string; path: string }
   /** Open `path` as it is at `ref`, read-only, in the editor. */
   | { type: 'agentvc.openRef'; ref: string; path: string }
+  /** Browse a ref's code in the editor: `folder` (its files on this machine) opens as itself, else a read-only tree. */
+  | { type: 'agentvc.browse'; ref: string; folder?: string }
 
 /** Messages a host sends to the page. */
 export type FromHost =

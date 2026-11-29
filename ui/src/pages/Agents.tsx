@@ -8,6 +8,7 @@ import { api, ref } from '../api/client'
 import { useLive } from '../api/live'
 import type { Agent, AgentConflicts, AgentList, AgentPermissions, AgentRunner, AgentSettings, ToolModel } from '../api/types'
 import { useResource } from '../api/useResource'
+import { BrowseCode } from '../components/BrowseCode'
 import { ErrorNote, Skeleton } from '../components/bits'
 import { DiffView } from '../components/DiffView'
 import { Markdown } from '../components/Markdown'
@@ -17,7 +18,7 @@ import { useToast } from '../components/Toaster'
 import { agentLink, agentState, agentsOn, canFollowUp, CLAUDE_MODELS, CONFLICT_WORDS, DEFAULT_PERMISSIONS, modelLabel, needsYou, PERMISSION_CHIP, PERMISSION_HELP, PERMISSION_WORDS, PERMISSIONS_LINK, resultWords, RUNNER_MODELS, RUNNER_WORDS, settingsLine, TOOL_MODEL_HOME, working } from '../core/agents'
 import { ChipMenu, type MenuEntry } from '../components/ChipMenu'
 import { Icon } from '../components/Icon'
-import { branchLink, codeLink } from '../core/links'
+import { branchLink } from '../core/links'
 import { joinPath } from '../core/editor'
 import { duration, money, plural, timeAgo } from '../lib/format'
 import { useReview } from './reviewContext'
@@ -971,9 +972,11 @@ export function AgentPage() {
           {(a.state !== 'discarded' || a.result?.commit) && (
             <>
               {' · '}
-              <Link className="rv-code-link" to={codeLink(`agent:${a.id}`)} title="Browse every file of the agent's worktree, as it is now">
-                Browse code
-              </Link>
+              <BrowseCode
+                codeRef={`agent:${a.id}`}
+                folder={steer && !a.landed && a.state !== 'discarded' && a.state !== 'landed' ? a.worktree : undefined}
+                title="Browse every file of the agent's worktree, as it is now"
+              />
             </>
           )}
         </p>

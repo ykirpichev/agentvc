@@ -1,5 +1,5 @@
 import * as assert from 'node:assert/strict'
-import { THEME_VARS, WEBVIEW_COMMANDS, frameHtml, refLabel, safePath, safeRef, offlineHtml, originOf } from '../../src/reviewHtml'
+import { THEME_VARS, WEBVIEW_COMMANDS, frameHtml, refLabel, safePath, safeRef, offlineHtml, originOf, inThisWindow, safeFolder } from '../../src/reviewHtml'
 
 describe('reviewHtml', () => {
   it('frames the daemon UI with a CSP limited to its origin', () => {
@@ -74,5 +74,17 @@ describe('reviewHtml', () => {
     assert.equal(refLabel('branch:w1/feat-x'), 'feat-x')
     assert.equal(refLabel('agent:ag2'), 'ag2')
     assert.equal(refLabel('a3'), 'a3')
+  })
+
+  it('browses a folder in this window only when it is one of its folders', () => {
+    assert.ok(inThisWindow('/src/repo', ['/src/repo']))
+    assert.ok(inThisWindow('/src/repo/', ['/src/repo']))
+    assert.ok(inThisWindow('/src/repo/sub', ['/other', '/src/repo']))
+    assert.ok(!inThisWindow('/src/repo-b', ['/src/repo']))
+    assert.ok(!inThisWindow('/src', ['/src/repo']))
+    assert.ok(!inThisWindow('/src/repo', []))
+    assert.equal(safeFolder('/home/me/repo'), '/home/me/repo')
+    assert.equal(safeFolder('C:\\code\\repo'), 'C:\\code\\repo')
+    for (const f of ['', 'repo', '../x', 'vscode://x', 7, null, '/a\0b']) assert.equal(safeFolder(f), null)
   })
 })
