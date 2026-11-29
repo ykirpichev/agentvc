@@ -1,8 +1,18 @@
 /* Inside VS Code or Cursor: the editor passes its theme variables (see
    core/embed.ts, applyHostVars), and form controls and buttons take the
-   editor's own look: its font, flat 2px controls, its input, dropdown and
-   button colors, and its focus ring. Status colors (passed, failed, ...)
-   stay ours. Outside an editor `data-native` is never set. */
+   editor's own look: its font, flat 2px controls, its input and dropdown
+   colors, and its focus ring. Text colors, the accent (buttons, links) and
+   status colors stay ours: editor foregrounds are often a flat mid gray and
+   button colors a muted tint, which together made the panel all gray. Outside an editor `data-native` is never set. */
+
+/* Cards (composer, commit box, settings) lift slightly off the editor's
+   background, as on the web, instead of melting into one flat gray. */
+:root[data-native][data-theme="light"] {
+  --surface: color-mix(in srgb, var(--bg) 25%, #fff);
+}
+:root[data-native][data-theme="dark"] {
+  --surface: color-mix(in srgb, var(--bg) 94%, #fff);
+}
 
 :root[data-native] body {
   font-family: var(--vscode-font-family, var(--font-sans));
@@ -84,10 +94,10 @@
 
 :root[data-native] input[type="checkbox"],
 :root[data-native] input[type="radio"] {
-  accent-color: var(--vscode-button-background, var(--accent));
+  accent-color: var(--accent);
 }
 
-/* Buttons: primary is the editor's button, ghost its secondary button. */
+/* Buttons: the editor's flat shape in our accent; ghost is a hairline button. */
 :root[data-native] .btn {
   border-radius: 2px;
   box-shadow: none;
@@ -101,29 +111,30 @@
   padding: 2px 8px;
 }
 :root[data-native] .btn:not(.btn-ghost):not(.btn-win):not(.btn-danger) {
-  background: var(--vscode-button-background, var(--accent));
-  color: var(--vscode-button-foreground, #fff);
-  border: 1px solid var(--vscode-button-border, transparent);
+  background: var(--accent);
+  color: #fff;
+  border: 1px solid transparent;
 }
 :root[data-native]
   .btn:not(.btn-ghost):not(.btn-win):not(.btn-danger):hover:not(:disabled) {
-  background: var(--vscode-button-hoverBackground, var(--accent));
+  background: var(--accent);
+  filter: brightness(1.08);
 }
 :root[data-native] .btn-ghost {
-  background: var(--vscode-button-secondaryBackground, transparent);
-  color: var(--vscode-button-secondaryForeground, var(--text));
-  border: 1px solid var(--vscode-button-border, transparent);
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--border-strong);
 }
 :root[data-native] .btn-ghost:hover:not(:disabled) {
-  background: var(--vscode-button-secondaryHoverBackground, var(--hover));
+  background: var(--hover);
 }
 :root[data-native] .btn:disabled {
-  opacity: 0.4;
+  opacity: 0.5;
 }
 
 :root[data-native] .linkish,
 :root[data-native] p a:not(.btn) {
-  color: var(--vscode-textLink-foreground, var(--accent-text));
+  color: var(--accent-text);
 }
 
 /* Cards are flat: a hairline on the editor's background, no shadow. */

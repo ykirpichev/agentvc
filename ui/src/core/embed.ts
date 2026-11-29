@@ -86,14 +86,17 @@ export function hostVar(name: string, value: unknown): string | null {
   return cssColor(v)
 }
 
-/** Our tokens that follow an editor variable, when the editor has it. */
+/**
+ * Our tokens that follow an editor variable, when the editor has it: the font,
+ * hairlines and hover, so the panel sits in the editor's chrome. Text colors
+ * and the accent stay ours on purpose. Editors' own foregrounds are often a
+ * mid gray (Cursor's light theme paints all text #616161), which flattens
+ * headings, body and hints into one tone and leaves buttons a washed-out
+ * gray-purple; our ladder (near-black / secondary / muted) and our accent
+ * keep the hierarchy and contrast in every light and dark theme.
+ */
 const TOKENS: [string, string[]][] = [
   ['--font-sans', ['font-family']],
-  ['--text', ['foreground']],
-  ['--text-2', ['foreground']],
-  ['--muted', ['descriptionForeground']],
-  ['--accent', ['button-background']],
-  ['--accent-text', ['textLink-foreground']],
   ['--border', ['widget-border', 'panel-border']],
   ['--border-strong', ['input-border', 'dropdown-border', 'panel-border']],
   ['--hover', ['list-hoverBackground']],
@@ -120,9 +123,10 @@ export function applyHostVars(vars: Record<string, string> | undefined, root: HT
     applied.push(p)
   }
   for (const [k, v] of Object.entries(clean)) set(`--vscode-${k}`, v)
-  // Cards and menus sit on the editor's own background, flat like its settings.
+  // The page sits on the editor's own background; cards lift a little off it
+  // (native.css derives --surface from --bg) so sections stay distinct.
   const ground = embedMode === 'sidebar' ? ['sideBar-background', 'editor-background'] : ['editor-background']
-  for (const [token, from] of [...TOKENS, ['--surface', ground] as [string, string[]], ['--bg', ground] as [string, string[]]]) {
+  for (const [token, from] of [...TOKENS, ['--bg', ground] as [string, string[]]]) {
     const hit = from.map((k) => clean[k]).find(Boolean)
     if (hit) set(token, hit)
   }

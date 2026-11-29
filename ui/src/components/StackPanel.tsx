@@ -16,7 +16,7 @@ import { arrangeWorkspaces, toolWords, type Placed } from '../core/arrange'
 import { canMoveBranch } from '../core/graph'
 import { branchLink, selectionFromPath, taskLink, useGo } from '../core/links'
 import { agentLink, agentState, agentsOn } from '../core/agents'
-import { mainAhead, needsSync, stackGraph, trunkName, windowState } from '../core/stack'
+import { mainAhead, needsSync, stackGraph, syncPlan, trunkName, windowState } from '../core/stack'
 import { Icon } from './Icon'
 import { LANE, StackLines } from './StackLines'
 import { prWords, shortSha } from '../core/words'
@@ -59,6 +59,31 @@ function savedFolds(): Set<string> {
   } catch {
     return new Set()
   }
+}
+
+/**
+ * A button with a card that explains what it will do, shown on hover and on
+ * keyboard focus (a native title is slow, plain and easy to miss).
+ */
+function HoverCard({ id, title, steps, notes, children }: { id: string; title: string; steps: string[]; notes: string[]; children: ReactNode }) {
+  return (
+    <span className="sp-hc">
+      {children}
+      <span className="sp-hc-card" role="tooltip" id={id}>
+        <strong className="sp-hc-title">{title}</strong>
+        <ol className="sp-hc-steps">
+          {steps.map((t) => (
+            <li key={t}>{t}</li>
+          ))}
+        </ol>
+        {notes.map((t) => (
+          <span key={t} className="sp-hc-note">
+            {t}
+          </span>
+        ))}
+      </span>
+    </span>
+  )
 }
 
 /** A branch whose pull request merged: Sync drops it, so the stack leaves it out. */
@@ -386,12 +411,28 @@ function WindowStack({
         )}
         {body && !readOnly && !empty && (
           <span className="sp-tools">
-            <button type="button" className="sp-btn sp-btn-ghost" disabled={busy || stopped} onClick={doUndo} title="Undo the last stack change in this workspace" aria-label={`Undo in ${w.name}`}>
-              ↶
-            </button>
-            <button type="button" className={`sp-btn ${sync && !stopped ? 'sp-btn-pri' : ''}`} disabled={busy || stopped} onClick={doSync} title={`Fetch ${trunk}, drop merged branches, rebase this stack`}>
-              Sync
-            </button>
+            <HoverCard
+              id={`undo-${w.id}`}
+              title="Undo"
+              steps={[
+                'Undo the latest stack change in this workspace: a sync, move, commit, rename or delete, made here or with the CLI.',
+                'Click again to walk further back. Undoing an undo redoes it.',
+              ]}
+              notes={stopped ? ['Finish or abort the stopped clash first.'] : []}
+            >
+              <button type="button" className="sp-btn sp-btn-ghost" disabled={busy || stopped} onClick={doUndo} aria-label={`Undo in ${w.name}`} aria-describedby={`undo-${w.id}`}>
+                ↶
+              </button>
+            </HoverCard>
+            <HoverCard
+              id={`sync-${w.id}`}
+              {...syncPlan(w)}
+              notes={stopped ? [`Sync is off while ${stoppedAt ?? 'a branch'} is stopped on a clash. Resolve or abort it first.`] : syncPlan(w).notes}
+            >
+              <button type="button" className={`sp-btn ${sync && !stopped ? 'sp-btn-pri' : ''}`} disabled={busy || stopped} onClick={doSync} aria-describedby={`sync-${w.id}`}>
+                Sync
+              </button>
+            </HoverCard>
           </span>
         )}
       </header>
