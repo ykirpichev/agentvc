@@ -1,7 +1,7 @@
 // One stacked branch of a workspace (`/review/b/:workspace/:branch`): what it
 // changes, what you can do with it, and its conflicts when a restack stopped.
 
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useParams } from 'react-router'
 import { api, ref } from '../api/client'
 import { useLive } from '../api/live'
@@ -400,6 +400,23 @@ function MoreMenu({
 }) {
   const [mode, setMode] = useState<'menu' | 'rename' | 'delete' | null>(null)
   const [to, setTo] = useState(name)
+  const box = useRef<HTMLSpanElement>(null)
+  // A menu closes on a click outside it or Escape, like any other.
+  useEffect(() => {
+    if (mode !== 'menu') return
+    const away = (e: MouseEvent) => {
+      if (box.current && !box.current.contains(e.target as Node)) setMode(null)
+    }
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMode(null)
+    }
+    document.addEventListener('mousedown', away)
+    document.addEventListener('keydown', esc)
+    return () => {
+      document.removeEventListener('mousedown', away)
+      document.removeEventListener('keydown', esc)
+    }
+  }, [mode])
   if (mode === 'rename')
     return (
       <form
@@ -440,7 +457,7 @@ function MoreMenu({
       </span>
     )
   return (
-    <span className="br-more">
+    <span className="br-more" ref={box}>
       <button type="button" className="btn btn-ghost" aria-expanded={mode === 'menu'} onClick={() => setMode((m) => (m === 'menu' ? null : 'menu'))}>
         More ▾
       </button>
