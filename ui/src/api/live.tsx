@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { DaemonEvent } from './types'
 import { apiUrl } from '../core/base'
 
@@ -7,7 +7,7 @@ export type Connection = 'connecting' | 'live' | 'offline'
 export interface ReceivedEvent {
   seq: number
   at: number
-  event: Exclude<DaemonEvent, { type: 'hello' } | { type: 'resync' }>
+  event: Exclude<DaemonEvent, { type: 'hello' } | { type: 'resync' } | { type: 'agent_text' }>
 }
 
 interface LiveState {
@@ -28,6 +28,29 @@ const LiveContext = createContext<LiveState>({
 })
 
 const MAX_RECENT = 200
+
+// The replies agents are writing, as they stream in (`agent_text`). Kept
+// out of `revision` on purpose: a word arriving must not refetch the page.
+const streaming = new Map<string, string>()
+const listeners = new Set<() => void>()
+function setStreaming(agent: string, text: string) {
+  if (streaming.get(agent) === text) return
+  // '' stays: "nothing streaming now" overrides a fetched, older live_text.
+  streaming.set(agent, text)
+  listeners.forEach((l) => l())
+}
+const subscribe = (l: () => void) => {
+  listeners.add(l)
+  return () => {
+    listeners.delete(l)
+  }
+}
+
+/** The reply agent `id` is writing now, as streamed over the event socket; `undefined` before any arrived. */
+// eslint-disable-next-line react-refresh/only-export-components
+export function useStreamingText(id: string): string | undefined {
+  return useSyncExternalStore(subscribe, () => streaming.get(id))
+}
 
 /** Keeps one WebSocket to `/api/events` open, reconnecting with backoff. */
 export function LiveProvider({ children }: { children: ReactNode }) {
@@ -52,6 +75,11 @@ export function LiveProvider({ children }: { children: ReactNode }) {
         } catch {
           return
         }
+        if (ev.type === 'agent_text') {
+          setStreaming(ev.agent, ev.text)
+          return
+        }
+        if (ev.type === 'agent_changed' && !['queued', 'running', 'asking', 'needs_approval'].includes(ev.state)) setStreaming(ev.agent, '')
         if (ev.type === 'hello') {
           attempt = 0
           setConnection('live')

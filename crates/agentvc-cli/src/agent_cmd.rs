@@ -66,8 +66,12 @@ pub enum AgentCmd {
     /// One agent with its conversation and recent steps.
     Show { agent: String },
     /// Reply to an agent: answers its question, or starts another turn
-    /// after it stopped.
+    /// after it stopped. To a working agent it is for its next turn, or
+    /// with --now it interrupts the turn and the agent goes on with it.
     Reply {
+        /// Working agent: interrupt its turn and go on with this now.
+        #[arg(long)]
+        now: bool,
         agent: String,
         #[arg(required = true, num_args = 1.., trailing_var_arg = true)]
         text: Vec<String>,
@@ -251,8 +255,12 @@ pub fn run(cwd: &Path, cmd: AgentCmd) -> anyhow::Result<(Value, String)> {
             }
             (json!(d), text)
         }
-        AgentCmd::Reply { agent: id, text } => {
-            let a = agent::reply(cwd, &id, &text.join(" "), &exe()?)?;
+        AgentCmd::Reply {
+            agent: id,
+            text,
+            now,
+        } => {
+            let a = agent::reply_with(cwd, &id, &text.join(" "), &exe()?, now)?;
             let t = format!("{}: {}", a.id, state_word(a.state));
             (json!({ "agent": a }), t)
         }

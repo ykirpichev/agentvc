@@ -32,6 +32,7 @@ const PATHS = {
   sparkle: 'M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9zM18.5 16.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z',
   sliders: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4',
   down: 'M7 10l5 5 5-5',
+  stop: 'M7 7h10v10H7z',
 } as const
 
 export type IconName = keyof typeof PATHS
