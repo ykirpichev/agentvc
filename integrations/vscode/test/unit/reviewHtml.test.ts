@@ -1,7 +1,14 @@
 import * as assert from 'node:assert/strict'
-import { THEME_VARS, WEBVIEW_COMMANDS, frameHtml, refLabel, safePath, safeRef, offlineHtml, originOf, inThisWindow, safeFolder } from '../../src/reviewHtml'
+import { THEME_VARS, WEBVIEW_COMMANDS, frameHtml, refLabel, safePath, safeRef, offlineHtml, originOf, inThisWindow, safeFolder, webUrl } from '../../src/reviewHtml'
 
 describe('reviewHtml', () => {
+  it('opens only plain web pages in the browser', () => {
+    assert.equal(webUrl('https://github.com/o/r/pull/4'), 'https://github.com/o/r/pull/4')
+    assert.equal(webUrl('http://example.com/x'), 'http://example.com/x')
+    for (const bad of ['javascript:alert(1)', 'file:///etc/passwd', 'vscode://x', 'https://u:p@github.com/', 'not a url', 42, undefined])
+      assert.equal(webUrl(bad), null, String(bad))
+  })
+
   it('frames the daemon UI with a CSP limited to its origin', () => {
     const html = frameHtml({
       base: 'http://127.0.0.1:7420/',

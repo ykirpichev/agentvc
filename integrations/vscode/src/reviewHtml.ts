@@ -67,6 +67,17 @@ export function safeRef(r: unknown): string | null {
   return typeof r === 'string' && /^(a\d+|s\d+|git:[0-9a-f]{4,64}|main|(branch|agent|workspace):[\w.\/-]{1,200})$/.test(r) ? r : null
 }
 
+/** An http(s) page the review UI may open in the system browser, or null. */
+export function webUrl(u: unknown): string | null {
+  if (typeof u !== 'string' || u.length > 2000) return null
+  try {
+    const p = new URL(u)
+    return (p.protocol === 'https:' || p.protocol === 'http:') && !p.username && !p.password ? p.toString() : null
+  } catch {
+    return null
+  }
+}
+
 /** A repo-relative file path with no way out of the repo, or null. */
 export function safePath(p: unknown): string | null {
   if (typeof p !== 'string' || !p || p.length > 1000 || p.includes('\0') || p.includes('\\')) return null

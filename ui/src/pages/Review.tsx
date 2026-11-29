@@ -25,6 +25,7 @@ import { CompareView } from './Compare'
 import { WorkspacesOverview } from '../components/WorkspacesOverview'
 import { NeedsYou } from './Agents'
 import { needsYou } from '../core/agents'
+import { openExternal } from '../core/embed'
 
 const versionsOf = (graph: Graph, task: number) =>
   visibleVersions(graph, { showClosed: true }).filter((g) => g.attempt.task_id === task)
@@ -89,7 +90,7 @@ export function TaskReview() {
       case 'open-pr':
         return void act(() => api.openPr(next.version), 'PR opened', false)
       case 'done':
-        window.open(next.url, '_blank', 'noopener')
+        openExternal(next.url)
         return
       case 'wait':
         return

@@ -63,6 +63,8 @@ export type ToHost =
   | { type: 'agentvc.openRef'; ref: string; path: string }
   /** Browse a ref's code in the editor: `folder` (its files on this machine) opens as itself, else a read-only tree. */
   | { type: 'agentvc.browse'; ref: string; folder?: string }
+  /** Open a web page (a PR on GitHub) in the system browser: a frame in an editor can't. */
+  | { type: 'agentvc.openExternal'; url: string }
 
 /** Messages a host sends to the page. */
 export type FromHost =
@@ -130,6 +132,41 @@ export function applyHostVars(vars: Record<string, string> | undefined, root: HT
 
 export function toHost(msg: ToHost) {
   if (window.parent !== window) window.parent.postMessage(msg, '*')
+}
+
+/** Whether `href` is a web page outside this UI, which the host should open in a browser. */
+export function isExternal(href: string, here: string = window.location.origin): boolean {
+  try {
+    const u = new URL(href, here)
+    return (u.protocol === 'https:' || u.protocol === 'http:') && u.origin !== here
+  } catch {
+    return false
+  }
+}
+
+/** Open a web page in a new tab, or, inside an editor, in the system browser through the host. */
+export function openExternal(url: string) {
+  if (embedMode !== null && isExternal(url)) toHost({ type: 'agentvc.openExternal', url })
+  else window.open(url, '_blank', 'noopener')
+}
+
+/**
+ * Inside an editor, links to other sites (a PR on GitHub) go nowhere: the
+ * frame can't open a tab. Route every such click through the host instead.
+ * Returns the unsubscribe; does nothing outside an editor.
+ */
+export function routeExternalLinks(doc: Document = document): () => void {
+  if (embedMode === null) return () => {}
+  const click = (e: MouseEvent) => {
+    if (e.button !== 0) return
+    const a = (e.target as Element | null)?.closest?.('a[href]') as HTMLAnchorElement | null
+    if (!a || !isExternal(a.href)) return
+    e.preventDefault()
+    toHost({ type: 'agentvc.openExternal', url: a.href })
+  }
+  // Capture: a row's handler that stops the click must not swallow it.
+  doc.addEventListener('click', click, true)
+  return () => doc.removeEventListener('click', click, true)
 }
 
 /** Listen for host messages; returns the unsubscribe. */

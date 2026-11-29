@@ -9,6 +9,9 @@
 //!   `DELETE /api/comments/{id}` deletes your own draft.
 //! - `POST /api/reviews/submit {target, to: "agent"|"github"|"both"|"none"}`:
 //!   the drafts become one review; `{review, threads, delivery, agent}`.
+//! - `POST /api/reviews/publish {target}`: your comments there that are not
+//!   on the branch's GitHub PR yet go there as one review; same reply as
+//!   submit, `nothing_to_post` when there are none.
 //! - `POST /api/reviews/discard {target}`: delete all your drafts there.
 //! - `POST /api/comments/sync {target}`: bring in the branch's GitHub PR
 //!   review threads and push local replies and states (#170); `no_pr` when
@@ -47,6 +50,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/comments/{id}/reopen", post(reopen))
         .route("/comments/sync", post(sync))
         .route("/reviews/submit", post(submit))
+        .route("/reviews/publish", post(publish))
         .route("/reviews/discard", post(discard_all))
 }
 
@@ -269,6 +273,22 @@ async fn submit(
     let out = blocking(move || comments::submit(&dir, &target, to, &me, Some(&exe))).await?;
     changed(&st, &[key]);
     st.poke_agents();
+    Ok(Json(out))
+}
+
+async fn publish(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<SyncBody>, JsonRejection>,
+) -> ApiResult<Submitted> {
+    local_or_allowed(&headers)?;
+    let b = json_body(body)?;
+    let target = parse(&b.target)?;
+    let me = st.actor().to_string();
+    let dir = st.workdir().to_path_buf();
+    let key = target.key();
+    let out = blocking(move || comments::publish(&dir, &target, &me)).await?;
+    changed(&st, &[key]);
     Ok(Json(out))
 }
 

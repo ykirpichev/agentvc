@@ -4,13 +4,13 @@
 // open it, double-click to check it out, drag it onto another branch or main
 // to move it.
 
-import { useMemo, useState, type DragEvent } from 'react'
+import { useMemo, useState, type DragEvent, type ReactNode, type SyntheticEvent } from 'react'
 import { useLocation } from 'react-router'
 import { api } from '../api/client'
 import { useLive } from '../api/live'
 import type { Agent, TaskSummary, WorkspaceInfo, WorkspaceList, WsBranch } from '../api/types'
 import { useResource } from '../api/useResource'
-import { thisWorkspace, toHost } from '../core/embed'
+import { openExternal, thisWorkspace, toHost } from '../core/embed'
 import { inEditor } from '../core/editor'
 import { arrangeWorkspaces, toolWords, type Placed } from '../core/arrange'
 import { canMoveBranch } from '../core/graph'
@@ -445,6 +445,7 @@ function WindowStack({
               setOver(null)
             }}
             onOpen={() => go(branchLink(w.id, b.name))}
+            onComments={() => go(`${branchLink(w.id, b.name)}#comments`)}
             onCheckout={() => !b.current && !readOnly && void run(w, { op: 'checkout', branch: b.name }, `Checked out ${b.name}.`)}
           />,
           ...agentsOf(b.name).map(agentRow),
@@ -516,6 +517,7 @@ function BranchRow({
   onDragStart,
   onDragEnd,
   onOpen,
+  onComments,
   onCheckout,
 }: {
   b: WsBranch
@@ -530,6 +532,8 @@ function BranchRow({
   onDragStart: (e: DragEvent) => void
   onDragEnd: () => void
   onOpen: () => void
+  /** Open the branch at its review comments. */
+  onComments: () => void
   onCheckout: () => void
 }) {
   const pr = b.pr ? prWords(b.pr.state, b.pr.status) : null
@@ -568,18 +572,57 @@ function BranchRow({
         )}
         {b.conflicts > 0 && <span className="sp-chip sp-chip-bad">clash</span>}
         {(b.comments ?? 0) > 0 && (
-          <span className="sp-chip sp-chip-warn" title={`${b.comments} open review comment${b.comments === 1 ? '' : 's'}`}>
+          <button
+            type="button"
+            className="sp-chip sp-chip-warn sp-chip-btn"
+            title={`${b.comments} open review comment${b.comments === 1 ? '' : 's'}: show them`}
+            onClick={(e) => {
+              e.stopPropagation()
+              onComments()
+            }}
+          >
             <Icon name="comment" size={11} className="sp-chip-icon" /> {b.comments}
-          </span>
+          </button>
         )}
         {b.parent_kind === 'other_window' && <span className="sp-chip sp-chip-mute">on {b.parent_workspace ?? 'another window'}</span>}
         {b.pr && (
-          <span className={`sp-chip sp-chip-${pr?.tone === 'ok' || pr?.tone === 'win' ? 'ok' : pr?.tone === 'bad' ? 'bad' : 'pr'}`} title={`PR #${b.pr.number}${pr ? `: ${pr.label}` : ''}`}>
+          <PrChip
+            url={b.pr.url}
+            className={`sp-chip sp-chip-${pr?.tone === 'ok' || pr?.tone === 'win' ? 'ok' : pr?.tone === 'bad' ? 'bad' : 'pr'}`}
+            title={`PR #${b.pr.number}${pr ? `: ${pr.label}` : ''}`}
+          >
             #{b.pr.number}
             {pr ? ` ${pr.short}` : ''}
-          </span>
+          </PrChip>
         )}
       </span>
     </div>
+  )
+}
+
+/**
+ * A branch's PR number: opens the PR on GitHub (in the system browser inside
+ * an editor) without also opening the branch row it sits on.
+ */
+export function PrChip({ url, className, title, children }: { url?: string; className: string; title: string; children: ReactNode }) {
+  if (!url) return <span className={className} title={title}>{children}</span>
+  const open = (e: SyntheticEvent) => {
+    e.preventDefault()
+    e.stopPropagation()
+    openExternal(url)
+  }
+  return (
+    <span
+      role="link"
+      tabIndex={0}
+      className={`${className} sp-chip-btn`}
+      title={`${title} (open on GitHub)`}
+      onClick={open}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') open(e)
+      }}
+    >
+      {children}
+    </span>
   )
 }

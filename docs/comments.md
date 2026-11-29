@@ -73,7 +73,11 @@ threads on GitHub too:
 - **Also on PR #N** in the review bar (or `comment send --github`) posts the drafts
   as one PR review: a line comment where the lines are in the PR's diff, the rest
   (and comments on the whole change) in the review's text with the quoted lines.
-  It goes to GitHub first; when that fails nothing is sent.
+  It goes to GitHub first; when that fails nothing is sent. It is on by default
+  whenever the branch has a PR (the choice is remembered).
+- Comments sent here only (before the PR existed, or with the box unticked) get
+  **Post on PR #N** in the review bar (or `agentvc comment publish BRANCH`): your
+  ones that are not on GitHub yet go there as one review.
 - A branch page with an open PR syncs when it opens and every two minutes (or
   `agentvc comment sync [BRANCH]`): review threads written on GitHub come in
   (author `github:LOGIN`, pinned to their lines), and so do replies and
@@ -96,6 +100,7 @@ agentvc comment reply c4 "Done in the last commit"
 agentvc comment resolve c4                         # agents: --as-agent marks it addressed
 agentvc comment send my-branch --agent             # your drafts, as one review
 agentvc comment send my-branch --github            # ...posted on the branch's PR too
+agentvc comment publish my-branch                  # yours not on its PR yet, as one review
 agentvc comment sync my-branch                     # pull from / push to its PR
 ```
 

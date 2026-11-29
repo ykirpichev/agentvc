@@ -13,6 +13,7 @@ import { prWords } from '../core/words'
 import { checkoutsOf, folderOf, kindWords, machinesOf, whereTitle } from '../core/where'
 import { plural } from '../lib/format'
 import { arrangeWorkspaces, toolWords } from '../core/arrange'
+import { PrChip } from './StackPanel'
 import { thisWorkspace } from '../core/embed'
 import './stack.css'
 
@@ -128,10 +129,10 @@ function Card({ w, under }: { w: WorkspaceInfo; under?: string }) {
                   </span>
                   {b.conflicts > 0 && <span className="sp-chip sp-chip-bad">clash</span>}
                   {b.pr && (
-                    <span className="sp-chip sp-chip-pr">
+                    <PrChip url={b.pr.url} className="sp-chip sp-chip-pr" title={`PR #${b.pr.number}`}>
                       #{b.pr.number}
                       {pr ? ` ${pr.short}` : ''}
-                    </span>
+                    </PrChip>
                   )}
                 </Link>
               </li>

@@ -13,7 +13,7 @@ import { SidebarResizer } from './SidebarResizer'
 import { useSidebarWidth } from './useSidebarWidth'
 import { StackPanel } from './StackPanel'
 import { ToastProvider } from './Toaster'
-import { embedMode, onHost, toHost } from '../core/embed'
+import { embedMode, onHost, routeExternalLinks, toHost } from '../core/embed'
 import type { ReviewContext } from '../pages/reviewContext'
 
 // No tabs: the sidebar is the stack; these stay as shortcuts and in Ctrl+K.
@@ -73,9 +73,14 @@ export function Shell() {
   // An editor host can send us somewhere (its review tab follows the sidebar).
   useEffect(() => {
     toHost({ type: 'agentvc.ready', mode: embedMode })
-    return onHost((msg) => {
+    const unroute = routeExternalLinks()
+    const unlisten = onHost((msg) => {
       if (msg.type === 'agentvc.navigate' && msg.path.startsWith('/')) navigate(msg.path)
     })
+    return () => {
+      unroute()
+      unlisten()
+    }
   }, [navigate])
 
   const graphBox = <StackPanel tasks={tasks.data} agents={agents} />

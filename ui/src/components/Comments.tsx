@@ -200,6 +200,25 @@ export function ThreadView({ t, readOnly, showWhere = false }: { t: CommentThrea
   )
 }
 
+const ALSO_ON_PR = 'agentvc.reviewAlsoOnPr'
+
+/** Whether a review also goes to the branch's PR: yes unless you unticked it last time. */
+function alsoOnPr(): boolean {
+  try {
+    return localStorage.getItem(ALSO_ON_PR) !== 'no'
+  } catch {
+    return true
+  }
+}
+
+function rememberAlsoOnPr(on: boolean) {
+  try {
+    localStorage.setItem(ALSO_ON_PR, on ? 'yes' : 'no')
+  } catch {
+    // No storage: the choice lasts for this page only.
+  }
+}
+
 /** Your drafts on a target: send them as one review, to its agent if one works on it. */
 export function ReviewBar({
   target,
@@ -218,10 +237,28 @@ export function ReviewBar({
   const toast = useToast()
   const { refresh } = useLive()
   const [busy, setBusy] = useState(false)
-  const [toGithub, setToGithub] = useState(false)
+  const [toGithub, setToGithubState] = useState(alsoOnPr)
+  const setToGithub = (on: boolean) => {
+    setToGithubState(on)
+    rememberAlsoOnPr(on)
+  }
   const drafts = threads.filter((t) => t.state === 'pending')
   const open = threads.filter((t) => t.state === 'open' || t.state === 'addressed')
+  // Sent here only: before the PR existed, or with "Also on PR" unticked.
+  const notOnPr = pr === undefined ? [] : open.filter((t) => t.source === 'local' && !t.github)
   if (readOnly || (drafts.length === 0 && open.length === 0)) return null
+  const publish = async () => {
+    setBusy(true)
+    try {
+      const r = await api.publishReview(target)
+      toast.ok(`Posted ${plural(r.threads.length, 'comment')} as a review of PR #${pr}.`, { undo: false })
+    } catch (e) {
+      toast.error(e)
+    } finally {
+      setBusy(false)
+      refresh()
+    }
+  }
   const send = async (toAgent: boolean) => {
     setBusy(true)
     try {
@@ -293,6 +330,20 @@ export function ReviewBar({
             if (!n.open) return `${plural(n.addressed, 'comment')} ${waiting}`
             return `${plural(n.open, 'open comment')}${n.addressed ? ` · ${n.addressed} ${waiting}` : ''}`
           })()}
+          {notOnPr.length > 0 && (
+            <>
+              {' · '}
+              <button
+                type="button"
+                className="linkish"
+                disabled={busy}
+                onClick={() => void publish()}
+                title={`${plural(notOnPr.length, 'comment')} here ${notOnPr.length === 1 ? 'is' : 'are'} not on GitHub yet: post yours as one review of PR #${pr}`}
+              >
+                Post on PR #{pr}
+              </button>
+            </>
+          )}
         </span>
       )}
     </div>
