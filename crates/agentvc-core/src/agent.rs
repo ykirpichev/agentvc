@@ -3244,7 +3244,7 @@ fn commit_work(a: &Agent) -> Result<Option<String>> {
     if g.git(&["diff", "--cached", "--quiet"], None).is_ok() {
         return Ok(None);
     }
-    let msg = format!("{}\n\n{}\n\nAgent: {}", a.title, a.prompt, a.id);
+    let msg = work_message(a);
     let have_identity = g
         .git(&["config", "user.email"], None)
         .is_ok_and(|e| !e.is_empty());
@@ -3263,6 +3263,38 @@ fn commit_work(a: &Agent) -> Result<Option<String>> {
         )?;
     }
     Ok(g.rev("HEAD"))
+}
+
+/// The message for a turn's commit: what was asked this turn (the first
+/// prompt, or the latest reply), then the report the agent ended it with,
+/// so a branch's commits say what each turn did instead of repeating the
+/// first prompt.
+fn work_message(a: &Agent) -> String {
+    let turns = crate::prdesc::turns_of(a);
+    let turn = turns.last().cloned().unwrap_or_default();
+    let subject = if turns.len() > 1 {
+        title_of(&turn.asked)
+    } else {
+        a.title.clone()
+    };
+    let mut body = match &turn.report {
+        Some(r) => r.clone(),
+        None => turn.asked.clone(),
+    };
+    if body.len() > 4000 {
+        let mut end = 4000;
+        while !body.is_char_boundary(end) {
+            end -= 1;
+        }
+        body.truncate(end);
+        body.push_str("\n…");
+    }
+    let subject = if subject.is_empty() {
+        a.title.clone()
+    } else {
+        subject
+    };
+    format!("{subject}\n\n{}\n\nAgent: {}", body.trim(), a.id)
 }
 
 fn result_of(a: &Agent) -> AgentResult {

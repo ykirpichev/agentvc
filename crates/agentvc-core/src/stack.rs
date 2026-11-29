@@ -986,6 +986,49 @@ impl Window {
         out
     }
 
+    /// The summary section for `branch`'s PR (see [`crate::prdesc`]) and
+    /// its commits.
+    fn describe(&self, branch: &str) -> Option<(String, Vec<crate::prdesc::CommitText>)> {
+        let b = &self.state.branches[self.find(branch)?];
+        let tip = self.branch_tip(branch)?;
+        let commits = self.commits_between(&b.parent_rev, &tip).ok()?;
+        let mut texts = Vec::new();
+        let mut ids: Vec<String> = Vec::new();
+        for c in &commits {
+            let (t, agents) = crate::prdesc::CommitText::parse(&c.message);
+            texts.push(t);
+            for id in agents {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+        }
+        let files = self
+            .repo
+            .git_raw(&["diff", "--numstat", "--no-renames", &b.parent_rev, &tip])
+            .map(|o| crate::prdesc::parse_numstat(&o))
+            .unwrap_or_default();
+        let mut agents = Vec::new();
+        for id in ids {
+            let Ok(a) = crate::agent::record(&self.repo.workdir, &id) else {
+                continue;
+            };
+            // An agent that split its work into several reviews reported
+            // on all of them: each PR says what its own commits say.
+            if a.stack.len() > 1 {
+                continue;
+            }
+            let turns = crate::prdesc::turns_of(&a);
+            agents.push((a, turns));
+        }
+        let input = crate::prdesc::Input {
+            commits: texts.clone(),
+            files,
+            agents,
+        };
+        Some((crate::prdesc::render(&input), texts))
+    }
+
     /// The tops of what is left of `stack` that is already on GitHub (has
     /// a PR or was pushed): submitting each re-pushes it and what it sits
     /// on. Branches never submitted stay local.
@@ -3730,7 +3773,7 @@ impl Window {
         let repo = crate::github::repo_for(&self.repo.workdir, &remote, opts.repo.as_deref())?;
         let owner = repo.split('/').next().unwrap_or_default().to_string();
         result.repo = repo.clone();
-        let mut bodies: Vec<(u64, String)> = Vec::new();
+        let mut bodies: Vec<(u64, String, bool)> = Vec::new();
         for n in &names {
             let i = self.find(n).expect("tracked");
             let b = self.state.branches[i].clone();
@@ -3775,16 +3818,8 @@ impl Window {
                         .map(|c| c.subject())
                         .filter(|s| !s.is_empty())
                         .unwrap_or_else(|| n.clone());
-                    let mut body = String::new();
-                    for c in &commits {
-                        let rest = c.message.split_once('\n').map(|x| x.1.trim()).unwrap_or("");
-                        if commits.len() > 1 {
-                            body += &format!("- {}\n", c.subject());
-                        } else if !rest.is_empty() {
-                            body += rest;
-                            body.push('\n');
-                        }
-                    }
+                    // The summary is written below, with the stack list.
+                    let body = String::new();
                     let v = api.call(
                         "POST",
                         &format!("/repos/{repo}/pulls"),
@@ -3807,7 +3842,11 @@ impl Window {
             let number = v["number"].as_u64().unwrap_or(0);
             self.state.branches[i].pr = Some(number);
             self.state.branches[i].pr_state = Some(pr_state_of(&v));
-            bodies.push((number, v["body"].as_str().unwrap_or_default().to_string()));
+            bodies.push((
+                number,
+                v["body"].as_str().unwrap_or_default().to_string(),
+                created,
+            ));
             result.prs.push(SubmittedPr {
                 branch: n.clone(),
                 number,
@@ -3817,12 +3856,34 @@ impl Window {
             });
         }
         self.save()?;
-        // Every PR lists the whole stack.
+        // Every PR lists the whole stack, the PRs of it that merged first
+        // (kept from the list it had), and says what it changes.
         let depth: HashMap<String, usize> = self.ordered().into_iter().collect();
-        for (number, body) in bodies {
+        let mut merged_cache: HashMap<u64, bool> = HashMap::new();
+        for (number, body, created) in bodies {
+            let branch = result
+                .prs
+                .iter()
+                .find(|p| p.number == number)
+                .map(|p| p.branch.clone())
+                .unwrap_or_default();
             let mut section = format!(
                 "{STACK_BEGIN}\n**Stack** (bottom first, kept up to date by `agentvc stack submit`)\n\n"
             );
+            for old in crate::prdesc::listed_in(&body) {
+                if result.prs.iter().any(|p| p.number == old.number) {
+                    continue;
+                }
+                let merged = old.merged
+                    || *merged_cache.entry(old.number).or_insert_with(|| {
+                        api.call("GET", &format!("/repos/{repo}/pulls/{}", old.number), None)
+                            .map(|v| v["merged"] == true || !v["merged_at"].is_null())
+                            .unwrap_or(false)
+                    });
+                if merged {
+                    section += &format!("- ✓ #{} `{}` merged\n", old.number, old.branch);
+                }
+            }
             for p in &result.prs {
                 section += &format!(
                     "{}- #{} `{}`{}\n",
@@ -3837,7 +3898,12 @@ impl Window {
                 );
             }
             section += &format!("\nOn `{}`.\n{STACK_END}", self.state.trunk);
-            let new_body = with_stack_section(&body, &section);
+            let mut new_body = with_stack_section(&body, &section);
+            if let Some(d) = self.describe(&branch) {
+                if let Some(b) = crate::prdesc::with_summary(&new_body, &d.0, &d.1, created) {
+                    new_body = b;
+                }
+            }
             if new_body != body {
                 api.call(
                     "PATCH",
@@ -5320,6 +5386,14 @@ mod tests {
             assert_eq!(pr["base"]["ref"], base, "{n} PR base");
         }
         assert_ne!(w.branch_tip("b2").unwrap(), old_b2);
+        // The PRs above still link back to the merged one, and say what
+        // they change.
+        for i in [1, 2] {
+            let body = prs.lock().unwrap()[i]["body"].as_str().unwrap().to_string();
+            assert!(body.contains("- ✓ #1 `b1` merged\n"), "{body}");
+            assert!(body.contains(crate::prdesc::SUMMARY_BEGIN), "{body}");
+            assert!(body.contains(&format!("`b{}.txt` +1 −0", i + 1)), "{body}");
+        }
         assert_eq!(
             git(&f.origin, &["rev-parse", "b2~1"]),
             main,
