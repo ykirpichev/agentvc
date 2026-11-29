@@ -46,6 +46,15 @@ export const THEME_VARS = [
   'editorWidget-background',
   'list-hoverBackground',
   'list-inactiveSelectionBackground',
+  'list-activeSelectionBackground',
+  'list-activeSelectionForeground',
+  'menu-background',
+  'menu-foreground',
+  'menu-border',
+  'menu-selectionBackground',
+  'menu-selectionForeground',
+  'menu-separatorBackground',
+  'toolbar-hoverBackground',
 ] as const
 
 /**

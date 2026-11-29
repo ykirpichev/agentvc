@@ -1,0 +1,121 @@
+/* Chip pickers (model, permissions, result) under a prompt box. In an editor
+   they take its menu and toolbar colors, like the composer pickers of
+   Cursor, Claude Code and Codex. */
+
+.cm-menu {
+  position: relative;
+  display: inline-flex;
+  min-width: 0;
+}
+
+.cm-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 260px;
+  height: 24px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.cm-chip:hover:not(:disabled),
+.cm-chip.open {
+  background: var(--vscode-toolbar-hoverBackground, var(--hover));
+  color: var(--text);
+}
+.cm-chip:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.cm-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cm-caret {
+  flex: none;
+  opacity: 0.7;
+}
+
+.cm-pop {
+  position: absolute;
+  z-index: 40;
+  top: calc(100% + 4px);
+  left: 0;
+  min-width: 250px;
+  max-width: 380px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--vscode-menu-border, var(--border-strong));
+  border-radius: 6px;
+  background: var(--vscode-menu-background, var(--surface));
+  color: var(--vscode-menu-foreground, var(--text));
+  box-shadow: var(--shadow-lg);
+}
+.cm-head {
+  padding: 6px 8px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: none;
+}
+.cm-sep {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--vscode-menu-separatorBackground, var(--border));
+}
+.cm-item {
+  display: grid;
+  grid-template-columns: 16px max-content minmax(0, 1fr);
+  align-items: center;
+  column-gap: 6px;
+  width: 100%;
+  padding: 4px 8px 4px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.cm-item:hover,
+.cm-item:focus-visible {
+  outline: none;
+  background: var(--vscode-menu-selectionBackground, var(--vscode-list-activeSelectionBackground, var(--accent-soft)));
+  color: var(--vscode-menu-selectionForeground, var(--vscode-list-activeSelectionForeground, inherit));
+}
+.cm-tick {
+  display: inline-flex;
+  justify-content: center;
+}
+.cm-item-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cm-item-detail {
+  min-width: 0;
+  text-align: right;
+  padding-left: 12px;
+  font-size: 11.5px;
+  opacity: 0.65;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+:root[data-native] .cm-pop {
+  border-radius: 5px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.36);
+}
+:root[data-native] .cm-item {
+  border-radius: 3px;
+}

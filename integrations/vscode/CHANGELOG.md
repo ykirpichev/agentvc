@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Start agent is a composer like Cursor's, Claude Code's and Codex's: Enter
+  starts, Shift+Enter adds a line; chips under the prompt pick the model
+  (grouped by runner), permissions and where the result goes. Workspace agent
+  settings are folded under one line. Menus follow the editor's menu colors.
+
 ## 0.2.2
 
 - Sends agentvcd's token (`$AGENTVC_HOME/agentvcd.token`) with actions;
