@@ -14,6 +14,8 @@
   File and Refresh. The browser keeps the built-in Code tab.
 - The Branches side bar has a folder button on every other workspace of this
   machine that opens it in a new window.
+- Effort in the model menu: Claude Code's `--effort` (low to max) and Codex's
+  reasoning effort (minimal to xhigh), defaulting to your own setting there.
 
 ## 0.2.2
 

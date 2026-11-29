@@ -195,6 +195,7 @@ struct StartBody {
     #[serde(default)]
     mode: Option<Mode>,
     model: Option<String>,
+    effort: Option<String>,
     check: Option<String>,
     command: Option<String>,
     runner: Option<String>,
@@ -230,6 +231,7 @@ async fn start(
         prompt: b.prompt,
         mode: b.mode.unwrap_or(Mode::New),
         model: b.model,
+        effort: b.effort,
         check: b.check,
         command: b.command,
         runner: b.runner,

@@ -64,6 +64,17 @@ fn claude(l: &Lookup) -> Option<ToolModel> {
             source: "ANTHROPIC_MODEL".into(),
         });
     }
+    claude_files(l).into_iter().find_map(|(path, source)| {
+        let text = fs::read_to_string(&path).ok()?;
+        let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+        let m = nonempty(v.get("model")?.as_str().map(str::to_string))?;
+        // `default` clears the choice: the account's default runs.
+        (m != "default").then_some(ToolModel { model: m, source })
+    })
+}
+
+/// Claude Code's settings files, most specific first, with how to show each.
+fn claude_files(l: &Lookup) -> Vec<(PathBuf, String)> {
     let user_dir = nonempty((l.env)("CLAUDE_CONFIG_DIR"))
         .map(PathBuf::from)
         .or_else(|| l.home.as_ref().map(|h| h.join(".claude")));
@@ -90,32 +101,40 @@ fn claude(l: &Lookup) -> Option<ToolModel> {
         // Forward slashes on every OS: this is shown to people, not opened.
         files.push((d.join("settings.json"), shown.replace('\\', "/")));
     }
-    files.into_iter().find_map(|(path, source)| {
-        let text = fs::read_to_string(&path).ok()?;
-        let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-        let m = nonempty(v.get("model")?.as_str().map(str::to_string))?;
-        // `default` clears the choice: the account's default runs.
-        (m != "default").then_some(ToolModel { model: m, source })
-    })
+    files
 }
 
 /// Codex: the top-level `model = "..."` of `$CODEX_HOME/config.toml`
 /// (default `~/.codex`).
 fn codex(l: &Lookup) -> Option<ToolModel> {
-    let (dir, shown) = match nonempty((l.env)("CODEX_HOME")) {
-        Some(d) => (PathBuf::from(&d), format!("{d}/config.toml")),
+    let (path, source) = codex_config(l)?;
+    let text = fs::read_to_string(path).ok()?;
+    let m = toml_top_level(&text, "model")?;
+    Some(ToolModel { model: m, source })
+}
+
+/// `$CODEX_HOME/config.toml` (default `~/.codex`) and how to show it.
+fn codex_config(l: &Lookup) -> Option<(PathBuf, String)> {
+    Some(match nonempty((l.env)("CODEX_HOME")) {
+        Some(d) => (
+            PathBuf::from(&d).join("config.toml"),
+            format!("{d}/config.toml"),
+        ),
         None => (
-            l.home.as_ref()?.join(".codex"),
+            l.home.as_ref()?.join(".codex/config.toml"),
             "~/.codex/config.toml".into(),
         ),
-    };
-    let text = fs::read_to_string(dir.join("config.toml")).ok()?;
+    })
+}
+
+/// A top-level string `key = "value"` of a TOML file (before any table).
+fn toml_top_level(text: &str, key: &str) -> Option<String> {
     for line in text.lines() {
         let line = line.trim();
         if line.starts_with('[') {
             break; // top-level keys come before the first table
         }
-        let Some(rest) = line.strip_prefix("model") else {
+        let Some(rest) = line.strip_prefix(key) else {
             continue;
         };
         let Some(value) = rest.trim_start().strip_prefix('=') else {
@@ -123,14 +142,64 @@ fn codex(l: &Lookup) -> Option<ToolModel> {
         };
         let value = value.split('#').next().unwrap_or("").trim();
         let value = value.trim_matches(|c| c == '"' || c == '\'');
-        if let Some(m) = nonempty(Some(value.to_string())) {
-            return Some(ToolModel {
-                model: m,
-                source: shown,
-            });
+        if let Some(v) = nonempty(Some(value.to_string())) {
+            return Some(v);
         }
     }
     None
+}
+
+/// A tool's own effort setting and where it was found.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct ToolEffort {
+    pub effort: String,
+    pub source: String,
+}
+
+/// The effort each runner's own tool uses when agentvc passes none.
+pub fn tool_efforts(workspace: &Path) -> BTreeMap<String, ToolEffort> {
+    let env = |k: &str| std::env::var(k).ok();
+    resolve_efforts(&Lookup {
+        workspace,
+        home: std::env::var_os("HOME").map(PathBuf::from),
+        env: &env,
+    })
+}
+
+pub fn resolve_efforts(l: &Lookup) -> BTreeMap<String, ToolEffort> {
+    let mut out = BTreeMap::new();
+    if let Some(e) = claude_effort(l) {
+        out.insert("claude".to_string(), e);
+    }
+    if let Some(e) = codex_effort(l) {
+        out.insert("codex".to_string(), e);
+    }
+    out
+}
+
+/// Claude Code: `CLAUDE_CODE_EFFORT_LEVEL`, then `effortLevel` in the same
+/// settings files as the model.
+fn claude_effort(l: &Lookup) -> Option<ToolEffort> {
+    if let Some(e) = nonempty((l.env)("CLAUDE_CODE_EFFORT_LEVEL")) {
+        return Some(ToolEffort {
+            effort: e,
+            source: "CLAUDE_CODE_EFFORT_LEVEL".into(),
+        });
+    }
+    claude_files(l).into_iter().find_map(|(path, source)| {
+        let text = fs::read_to_string(&path).ok()?;
+        let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+        let e = nonempty(v.get("effortLevel")?.as_str().map(str::to_string))?;
+        Some(ToolEffort { effort: e, source })
+    })
+}
+
+/// Codex: the top-level `model_reasoning_effort` of its `config.toml`.
+fn codex_effort(l: &Lookup) -> Option<ToolEffort> {
+    let (path, source) = codex_config(l)?;
+    let text = fs::read_to_string(path).ok()?;
+    let e = toml_top_level(&text, "model_reasoning_effort")?;
+    Some(ToolEffort { effort: e, source })
 }
 
 #[cfg(test)]
@@ -229,5 +298,48 @@ mod tests {
             "[profiles.x]\nmodel = \"o3\"\n",
         );
         assert!(!run(&ws, &home, &[]).contains_key("codex"));
+    }
+
+    #[test]
+    fn efforts_from_claude_settings_env_and_codex_config() {
+        let t = tempfile::tempdir().unwrap();
+        let (ws, home) = (t.path().join("ws"), t.path().join("home"));
+        let efforts = |env: &[(&str, &str)]| {
+            let env: HashMap<String, String> = env
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            let get = move |k: &str| env.get(k).cloned();
+            resolve_efforts(&Lookup {
+                workspace: &ws,
+                home: Some(home.clone()),
+                env: &get,
+            })
+        };
+        assert!(efforts(&[]).is_empty());
+
+        write(
+            &home.join(".claude/settings.json"),
+            r#"{"model":"opus","effortLevel":"high"}"#,
+        );
+        write(
+            &home.join(".codex/config.toml"),
+            "model = \"gpt-5.1-codex\"\nmodel_reasoning_effort = \"medium\" # x\n[profiles.a]\nmodel_reasoning_effort = \"low\"\n",
+        );
+        let e = efforts(&[]);
+        assert_eq!(
+            (e["claude"].effort.as_str(), e["claude"].source.as_str()),
+            ("high", "~/.claude/settings.json")
+        );
+        assert_eq!(
+            (e["codex"].effort.as_str(), e["codex"].source.as_str()),
+            ("medium", "~/.codex/config.toml")
+        );
+        // The model line still reads the model, not the effort key.
+        assert_eq!(run(&ws, &home, &[])["codex"].model, "gpt-5.1-codex");
+
+        let e = efforts(&[("CLAUDE_CODE_EFFORT_LEVEL", "max")]);
+        assert_eq!(e["claude"].effort, "max");
+        assert_eq!(e["claude"].source, "CLAUDE_CODE_EFFORT_LEVEL");
     }
 }
