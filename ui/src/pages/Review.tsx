@@ -9,8 +9,9 @@ import { api } from '../api/client'
 import { useLive } from '../api/live'
 import type { Graph, GraphAttempt } from '../api/types'
 import { useResource } from '../api/useResource'
+import { BrowseCode } from '../components/BrowseCode'
 import { Empty, ErrorNote, Skeleton } from '../components/bits'
-import { codeLink, commitLink, taskLink, versionLink } from '../core/links'
+import { commitLink, taskLink, versionLink } from '../core/links'
 import { useReview } from './reviewContext'
 import { ConflictResolver } from '../components/ConflictResolver'
 import { DiffView } from '../components/DiffView'
@@ -228,9 +229,7 @@ export function VersionReview() {
           {task && <Link to={taskLink(task.id)} className="back">← {task.goal}</Link>}
           <h1 className="rv-title">
             {versionName(a)} <span className="muted mono rv-id" title="agentvc attempt id">a{a.id}</span>{' '}
-            <Link className="rv-code-link" to={codeLink(`a${a.id}`)} title="Browse every file of this version">
-              Browse code
-            </Link>
+            <BrowseCode codeRef={`a${a.id}`} title="Browse every file of this version" />
           </h1>
           <p className="muted">
             {below ? (

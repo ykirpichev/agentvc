@@ -50,6 +50,15 @@
           "icon": "media/agentvc.svg",
           "contextualTitle": "agentvc"
         }
+      ],
+      "explorer": [
+        {
+          "id": "agentvc.code",
+          "name": "agentvc Code",
+          "when": "agentvc.codeOpen",
+          "icon": "media/agentvc.svg",
+          "contextualTitle": "agentvc"
+        }
       ]
     },
     "commands": [
@@ -250,6 +259,35 @@
         "title": "Open Review",
         "category": "agentvc",
         "icon": "$(preview)"
+      },
+      {
+        "command": "agentvc.browse",
+        "title": "Browse Code",
+        "category": "agentvc"
+      },
+      {
+        "command": "agentvc.code.goToFile",
+        "title": "Go to File…",
+        "category": "agentvc",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "agentvc.code.refresh",
+        "title": "Refresh Code",
+        "category": "agentvc",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "agentvc.code.inReview",
+        "title": "Search in agentvc Review",
+        "category": "agentvc",
+        "icon": "$(search)"
+      },
+      {
+        "command": "agentvc.code.close",
+        "title": "Close Code View",
+        "category": "agentvc",
+        "icon": "$(close)"
       }
     ],
     "menus": {
@@ -268,6 +306,26 @@
           "command": "agentvc.startDaemon",
           "when": "view == agentvc.branches && agentvc.state != connected",
           "group": "navigation@3"
+        },
+        {
+          "command": "agentvc.code.goToFile",
+          "when": "view == agentvc.code",
+          "group": "navigation@1"
+        },
+        {
+          "command": "agentvc.code.inReview",
+          "when": "view == agentvc.code",
+          "group": "navigation@2"
+        },
+        {
+          "command": "agentvc.code.refresh",
+          "when": "view == agentvc.code",
+          "group": "navigation@3"
+        },
+        {
+          "command": "agentvc.code.close",
+          "when": "view == agentvc.code",
+          "group": "navigation@4"
         }
       ],
       "commandPalette": [
@@ -326,6 +384,26 @@
         {
           "command": "agentvc.revealCurrent",
           "when": "config.agentvc.attemptCommands"
+        },
+        {
+          "command": "agentvc.browse",
+          "when": "false"
+        },
+        {
+          "command": "agentvc.code.goToFile",
+          "when": "agentvc.codeOpen"
+        },
+        {
+          "command": "agentvc.code.refresh",
+          "when": "agentvc.codeOpen"
+        },
+        {
+          "command": "agentvc.code.inReview",
+          "when": "agentvc.codeOpen"
+        },
+        {
+          "command": "agentvc.code.close",
+          "when": "agentvc.codeOpen"
         }
       ]
     },

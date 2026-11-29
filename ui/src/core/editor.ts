@@ -2,7 +2,7 @@
 // in a browser, a vscode:// or cursor:// link does (the daemon's folders are
 // on this machine for a local daemon).
 
-import { embedMode, toHost } from './embed'
+import { embedMode, hostFolder, toHost } from './embed'
 
 export type Editor = 'vscode' | 'cursor'
 
@@ -63,4 +63,20 @@ export function openDiffInEditor(base: string, head: string, path: string) {
 export function openFileInEditor(ref: string, path: string, localFile?: string) {
   if (localFile) toHost({ type: 'agentvc.openFile', file: localFile })
   else toHost({ type: 'agentvc.openRef', ref, path })
+}
+
+const normFolder = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '')
+
+/** Whether `folder` is this editor window's own folder (or inside it). */
+export function isHostFolder(folder: string, host: string | null = hostFolder): boolean {
+  if (!host) return false
+  const f = normFolder(folder)
+  const h = normFolder(host)
+  return f === h || f.startsWith(`${h}/`)
+}
+
+/** What the link says inside an editor. */
+export function editorBrowseLabel(folder: string | undefined, host: string | null = hostFolder): string {
+  if (!folder) return 'Browse in editor'
+  return isHostFolder(folder, host) ? 'Show in Explorer' : 'Open in new window'
 }

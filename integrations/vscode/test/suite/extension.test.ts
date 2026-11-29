@@ -164,4 +164,29 @@ describe('agentvc extension', function () {
     const g = (await (await fetch(`${d.baseUrl}/api/graph`)).json()) as { attempts: unknown[] }
     assert.ok(g.attempts.length >= 5)
   })
+
+  it('browses code in the editor itself: this folder in the Explorer, other refs as a read-only tree', async () => {
+    // This window's own folder: the Explorer, nothing new opened.
+    assert.equal(await api.code.browse('main', fixture), 'explorer')
+    // Not on disk here: the agentvc Code view, changes marked like git's.
+    assert.equal(await api.code.browse('a2'), 'tree')
+    assert.equal(api.code.shown, 'a2')
+    const top = await api.code.getChildren()
+    const names = top.map((n) => n.path)
+    assert.ok(names.includes('new.txt') && names.includes('a.txt') && !names.includes('gone.txt'), names.join(','))
+    const item = api.code.getTreeItem(top.find((n) => n.path === 'new.txt')!)
+    assert.equal(item.resourceUri?.scheme, 'agentvc')
+    assert.equal(item.command?.command, 'vscode.open')
+    assert.equal(api.code.provideFileDecoration(item.resourceUri!)?.badge, 'A')
+    assert.equal(api.code.provideFileDecoration(vscode.Uri.from({ scheme: 'agentvc', path: '/keep.txt', query: 'a2' })), undefined)
+    // Opening a file reads it through the daemon, read-only.
+    const doc = await vscode.workspace.openTextDocument(item.resourceUri!)
+    assert.equal(doc.getText(), 'brand new\n')
+    // A folder that is not there falls back to the tree; junk is refused.
+    assert.equal(await api.code.browse('a3', '/no/such/folder'), 'tree')
+    assert.equal(api.code.shown, 'a3')
+    assert.equal(await api.code.browse('HEAD; rm -rf /'), 'rejected')
+    await vscode.commands.executeCommand('agentvc.code.close')
+    assert.equal(api.code.shown, undefined)
+  })
 })

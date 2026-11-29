@@ -1,4 +1,5 @@
 import * as vscode from 'vscode'
+import { CodeBrowser } from './browse'
 import { Commands } from './commands'
 import { Connection } from './connection'
 import { ReviewHost } from './review'
@@ -15,6 +16,7 @@ export interface AgentvcApi {
   statusBar: StatusBar
   stack: StackView
   review: ReviewHost
+  code: CodeBrowser
   /** Resolves after the next tree reload. */
   whenRefreshed(): Promise<void>
 }
@@ -30,8 +32,11 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<AgentvcApi
   const commands = new Commands(conn, tree)
   commands.register(ctx)
   // The branch graph and review: the same UI as the browser, in a frame.
-  const review = new ReviewHost(conn)
+  // Browse code in the editor's own Explorer, not a second code browser.
+  const code: CodeBrowser = new CodeBrowser(conn, (p): Promise<void> => review.openPanel(p))
+  const review: ReviewHost = new ReviewHost(conn, (ref, folder): Promise<unknown> => code.browse(ref, folder))
   review.register(ctx)
+  code.register(ctx)
   // This window's own stack (#107): CLI only, no space or daemon needed.
   const stack = new StackView(log)
   stack.register(ctx)
@@ -70,6 +75,7 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<AgentvcApi
     statusBar,
     stack,
     review,
+    code,
     whenRefreshed: () => new Promise((resolve) => {
       const d = refreshed.event(() => {
         d.dispose()

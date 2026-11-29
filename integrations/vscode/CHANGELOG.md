@@ -6,6 +6,14 @@
   starts, Shift+Enter adds a line; chips under the prompt pick the model
   (grouped by runner), permissions and where the result goes. Workspace agent
   settings are folded under one line. Menus follow the editor's menu colors.
+- *Browse code* uses the editor itself instead of agentvc's code browser:
+  code checked out in this window shows in the Explorer, another folder on
+  this machine (a workspace, an agent's worktree) opens in a new window, and
+  anything else (a branch that is not checked out, a version) shows in the
+  Explorer's read-only *agentvc Code* view with changed files marked, Go to
+  File and Refresh. The browser keeps the built-in Code tab.
+- The Branches side bar has a folder button on every other workspace of this
+  machine that opens it in a new window.
 
 ## 0.2.2
 

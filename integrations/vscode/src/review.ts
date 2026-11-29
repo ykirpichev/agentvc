@@ -10,7 +10,7 @@ import type { Ref } from './types'
 
 export const BRANCHES_VIEW = 'agentvc.branches'
 
-type FromWebview = { type?: unknown; path?: unknown; command?: unknown; file?: unknown; line?: unknown; base?: unknown; head?: unknown; ref?: unknown }
+type FromWebview = { type?: unknown; path?: unknown; command?: unknown; file?: unknown; line?: unknown; base?: unknown; head?: unknown; ref?: unknown; folder?: unknown }
 
 export class ReviewHost implements vscode.WebviewViewProvider, vscode.Disposable {
   private view: vscode.WebviewView | undefined
@@ -19,7 +19,11 @@ export class ReviewHost implements vscode.WebviewViewProvider, vscode.Disposable
   private readonly subs: vscode.Disposable[] = []
   private shown: string | undefined
 
-  constructor(private readonly conn: Connection) {
+  constructor(
+    private readonly conn: Connection,
+    /** Browse a ref's code in the editor (browse.ts). */
+    private readonly browse: (ref: unknown, folder: unknown) => Promise<unknown> = async () => undefined,
+  ) {
     // Reconnects repeat the same state; only a real change reloads the frames.
     this.subs.push(
       conn.onDidChangeState((s) => {
@@ -69,6 +73,7 @@ export class ReviewHost implements vscode.WebviewViewProvider, vscode.Disposable
     else if (m.type === 'agentvc.openFile' && typeof m.file === 'string') void openFile(m.file, typeof m.line === 'number' ? m.line : undefined)
     else if (m.type === 'agentvc.openDiff') void openDiff(m.base, m.head, m.path)
     else if (m.type === 'agentvc.openRef') void openRef(m.ref, m.path)
+    else if (m.type === 'agentvc.browse') void this.browse(m.ref, m.folder)
     else if (m.type === 'agentvc.command' && typeof m.command === 'string' && (WEBVIEW_COMMANDS as readonly string[]).includes(m.command))
       void vscode.commands.executeCommand(m.command)
   }

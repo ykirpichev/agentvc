@@ -83,6 +83,11 @@
   border-color: transparent;
   padding: 3px 7px;
 }
+.sp-open {
+  display: inline-flex;
+  align-items: center;
+  color: var(--muted);
+}
 .sp-banner {
   display: flex;
   align-items: center;
