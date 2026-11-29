@@ -49,16 +49,27 @@ agentvc side bar shows the same tree.
 
 | Graphite | agentvc | In the UI |
 | --- | --- | --- |
-| `gt create -am msg` | `agentvc stack create -am msg` | |
-| `gt modify -a` | `agentvc stack modify -a` | |
+| `gt create -am msg` | `agentvc stack create -am msg` | Commit → *Commit as new branch* |
+| `gt modify -a` | `agentvc stack modify -a` | Commit → *Commit to <branch>* (a new commit) |
 | `gt absorb` | `agentvc stack absorb -a` (by file) | |
-| `gt submit --stack` | `agentvc stack submit` | Submit stack |
+| `gt submit --stack` | `agentvc stack submit` | *Submit for review* on a branch, or Submit stack |
 | `gt sync` | `agentvc stack sync` | Sync |
 | `gt restack` | `agentvc stack restack` | Restack; clashes settle in place |
 | `gt log` | `agentvc stack log --prs` | the sidebar |
-| `gt merge` | `agentvc stack merge` (re-run when the next PR's checks pass) | Merge on the branch page |
+| `gt merge` | `agentvc stack merge` (re-run when the next PR's checks pass) | *Merge* on the branch page |
 | `gt undo` | `agentvc stack undo` | Undo in the toast |
 | `gt get` | `agentvc stack get <branch or workspace>` | |
+
+Every branch page opens with one box, **Commit · Submit for review ·
+Merge**, that says where the branch is and offers the next step as its
+button: uncommitted edits in the folder → *Commit*; no PR yet → *Submit
+for review* (it and the branches below it, each PR based on the branch
+below); local commits not on the PR → *Push update*; checks running →
+wait; ready → *Merge*. Merging the bottom branch alone is the normal way:
+it lands on GitHub, and the branches above move onto the new main, are
+pushed again and their PRs retargeted, so each still shows only its own
+change. Merge on a higher branch lands everything below it first, bottom
+up.
 
 To move a branch, drag it onto another branch or onto main in the sidebar
 (it waits while an agent works there). To hand a branch and the ones above

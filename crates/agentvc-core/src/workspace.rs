@@ -433,9 +433,22 @@ pub enum Op {
     Merge {
         branch: String,
     },
-    /// Push every branch of the stack and open or update one PR per branch
-    /// (`agentvc stack submit --all`).
-    Submit,
+    /// Push the stack and open or update one PR per branch: every branch
+    /// (`agentvc stack submit --all`), or `branch` and the branches below
+    /// it (`agentvc stack submit --branch`).
+    Submit {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+    },
+    /// Commit every uncommitted change in the workspace's folder: onto the
+    /// checked-out branch as a new commit (then restack the branches above,
+    /// `agentvc stack modify -a --commit`), or with `new_branch` as a new
+    /// branch on top of it (`agentvc stack create NAME -am`).
+    Commit {
+        message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new_branch: Option<String>,
+    },
     /// Track an existing branch as a child of `parent` (an agent's result
     /// landing as a new branch).
     Adopt {
@@ -471,8 +484,9 @@ impl Op {
             | Op::Adopt { branch, .. }
             | Op::Revise { branch, .. }
             | Op::Resolve { branch, .. } => Some(branch),
-            Op::Restack { branch } => branch.as_deref(),
-            Op::Sync | Op::Undo | Op::Submit => None,
+            Op::Restack { branch } | Op::Submit { branch } => branch.as_deref(),
+            Op::Commit { new_branch, .. } => new_branch.as_deref(),
+            Op::Sync | Op::Undo => None,
         }
     }
 
@@ -496,7 +510,15 @@ impl Op {
             } => format!("create {branch}"),
             Op::Undo => "undo".into(),
             Op::Merge { branch } => format!("merge --branch {branch}"),
-            Op::Submit => "submit --all".into(),
+            Op::Submit { branch: None } => "submit --all".into(),
+            Op::Submit { branch: Some(b) } => format!("submit --branch {b}"),
+            Op::Commit {
+                new_branch: Some(b),
+                ..
+            } => format!("create {b} -a"),
+            Op::Commit {
+                new_branch: None, ..
+            } => "modify -a --commit".into(),
             Op::Adopt { branch, parent } => format!("adopt {branch} --parent {parent}"),
             Op::Revise { branch, commit, .. } => {
                 format!("revise {branch} --to {}", &commit[..commit.len().min(10)])
@@ -702,10 +724,46 @@ fn run_op(w: &mut Window, op: &Op, keep: bool) -> Result<Value> {
             branch: Some(branch.clone()),
             ..Default::default()
         })?)),
-        Op::Submit => Ok(json!(w.submit(&crate::stack::SubmitOptions {
-            all: true,
+        Op::Submit { branch } => Ok(json!(w.submit(&crate::stack::SubmitOptions {
+            all: branch.is_none(),
+            branch: branch.clone(),
             ..Default::default()
         })?)),
+        Op::Commit {
+            message,
+            new_branch,
+        } => {
+            let message = message.trim();
+            if message.is_empty() {
+                return Err(ws_err("message_required", "a commit needs a message"));
+            }
+            if uncommitted_files(&w.repo.workdir).1 == 0 {
+                return Err(ws_err(
+                    "nothing_to_commit",
+                    "no uncommitted changes to commit",
+                ));
+            }
+            match new_branch {
+                Some(b) => {
+                    let (t, commit) = w.create(Some(b), Some(message), true)?;
+                    Ok(json!({ "created": t, "commit": commit }))
+                }
+                None => {
+                    if w.current_branch().is_none_or(|c| !w.tracks(&c)) {
+                        return Err(ws_err(
+                            "not_on_branch",
+                            "the trunk is checked out: commit to a new branch instead",
+                        ));
+                    }
+                    let branch = w.current_branch();
+                    let (commit, r) = w.modify(Some(message), true, true, keep)?;
+                    let mut v = restacked(r)?;
+                    v["branch"] = json!(branch);
+                    v["commit"] = json!(commit);
+                    Ok(v)
+                }
+            }
+        }
         Op::Adopt { branch, parent } => Ok(json!(w.adopt(branch, Some(parent), false)?)),
         Op::Revise {
             branch,
@@ -828,7 +886,7 @@ fn run_op(w: &mut Window, op: &Op, keep: bool) -> Result<Value> {
 fn settle_request(w: &mut Window, mut req: Request) -> (Request, Result<Value>) {
     let path = w.path().to_path_buf();
     // Undo and submit are not recorded (a push cannot be taken back).
-    let recorded = !matches!(req.op, Op::Undo | Op::Submit);
+    let recorded = !matches!(req.op, Op::Undo | Op::Submit { .. });
     let begun = recorded.then(|| crate::stackundo::begin(&path)).flatten();
     let on_conflict = if req.resolve {
         OnConflict::Resolve
@@ -1806,6 +1864,23 @@ pub struct PrRef {
     /// the daemon's PR poller).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<crate::stack::PrBrief>,
+    /// Its page, when the remote names a GitHub repository.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// The web page of the repository behind `w`'s remote, PR pages under it.
+fn repo_page(w: &Window) -> Option<String> {
+    if w.state.remote.is_empty() {
+        return None;
+    }
+    let url = w
+        .repo
+        .git(&["remote", "get-url", &w.state.remote], None)
+        .ok()?;
+    let repo = crate::github::parse_remote(&url)?;
+    let host = crate::github::remote_host(&url).unwrap_or_else(|| "github.com".into());
+    Some(format!("https://{host}/{repo}"))
 }
 
 /// One branch of a workspace's stack: everything a graph row needs.
@@ -1839,6 +1914,10 @@ pub struct WsBranch {
     pub status: Option<String>,
     /// Open review comments on it (#167).
     pub comments: usize,
+    /// The commit this workspace last pushed for it (`stack submit`); not
+    /// the tip means local commits are not on its PR yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pushed: Option<String>,
 }
 
 /// One workspace with its stack.
@@ -1890,7 +1969,18 @@ pub struct WorkspaceInfo {
     /// it, else its checkout's main worktree.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nested_in: Option<String>,
+    /// Files changed in its folder and not committed yet (staged, unstaged
+    /// or new), at most [`UNCOMMITTED_LIST`] of them; empty for other
+    /// machines' workspaces.
+    #[serde(default)]
+    pub uncommitted: Vec<String>,
+    /// How many there are in all.
+    #[serde(default)]
+    pub uncommitted_count: usize,
 }
+
+/// How many uncommitted paths a workspace lists.
+pub const UNCOMMITTED_LIST: usize = 50;
 
 /// Where coding tools put the worktrees they make for their own agents.
 const TOOL_WORKTREES: &[(&str, &str)] = &[
@@ -1997,6 +2087,40 @@ fn count(repo: &HostRepo, range: &str) -> usize {
         .unwrap_or(0)
 }
 
+/// The uncommitted paths in `dir` (first [`UNCOMMITTED_LIST`]) and their count.
+fn uncommitted_files(dir: &Path) -> (Vec<String>, usize) {
+    let repo = HostRepo {
+        workdir: dir.to_path_buf(),
+    };
+    let Ok(out) = repo.git(
+        &["status", "--porcelain=v1", "-z", "--untracked-files=normal"],
+        None,
+    ) else {
+        return (Vec::new(), 0);
+    };
+    let mut paths = Vec::new();
+    let mut n = 0;
+    let mut it = out.split('\0');
+    while let Some(e) = it.next() {
+        if e.len() < 3 {
+            continue;
+        }
+        // A rename's entry is followed by its old path.
+        if matches!(e.as_bytes()[0], b'R' | b'C') || e.starts_with(" R") {
+            it.next();
+        }
+        n += 1;
+        // `XY path`; the output is trimmed, so the first entry may have
+        // lost a leading space of its status.
+        let b = e.as_bytes();
+        let at = if b[2] == b' ' { 3 } else { 2 };
+        if paths.len() < UNCOMMITTED_LIST {
+            paths.push(e[at..].to_string());
+        }
+    }
+    (paths, n)
+}
+
 fn unmerged_files(dir: &Path) -> usize {
     let repo = HostRepo {
         workdir: dir.to_path_buf(),
@@ -2092,6 +2216,7 @@ fn list_group(
                 .then(|| log.current.clone())
                 .flatten()
         });
+        let page = repo_page(&w);
         let branches = log
             .branches
             .iter()
@@ -2130,15 +2255,18 @@ fn list_group(
                         number,
                         state: tracked.and_then(|t| t.pr_state.clone()),
                         status: tracked.and_then(|t| t.pr_status.clone()),
+                        url: page.as_ref().map(|p| format!("{p}/pull/{number}")),
                     }),
                     attempt: link.as_ref().map(|l| l.0),
                     task: link.as_ref().and_then(|l| l.1),
                     status: link.map(|l| l.2),
                     comments: 0,
+                    pushed: tracked.and_then(|t| t.pushed.clone()),
                 }
             })
             .collect();
         let busy = busy(&l.git_dir);
+        let (uncommitted, uncommitted_count) = uncommitted_files(&l.path);
         out.push(WorkspaceInfo {
             id: l.record.id.clone(),
             name: l.record.name.clone(),
@@ -2172,6 +2300,8 @@ fn list_group(
             agent_settings: w.state.agents.clone(),
             tool: None,
             nested_in: None,
+            uncommitted,
+            uncommitted_count,
         });
     }
     Ok(())
@@ -2572,6 +2702,8 @@ fn remote_workspaces(w: &Window, locals: &[Local]) -> Result<Vec<WorkspaceInfo>>
             agent_settings: state.map(|s| s.agents).unwrap_or_default(),
             tool: None,
             nested_in: None,
+            uncommitted: Vec::new(),
+            uncommitted_count: 0,
         });
     }
     Ok(out)
@@ -2579,6 +2711,7 @@ fn remote_workspaces(w: &Window, locals: &[Local]) -> Result<Vec<WorkspaceInfo>>
 
 /// A published stack's branches, with tips from the remote's branches.
 fn remote_branches(w: &Window, id: &str, s: &State, base: Option<&str>) -> Vec<WsBranch> {
+    let page = repo_page(w);
     let names: Vec<&str> = s.branches.iter().map(|b| b.name.as_str()).collect();
     let mut children: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for b in &s.branches {
@@ -2626,11 +2759,13 @@ fn remote_branches(w: &Window, id: &str, s: &State, base: Option<&str>) -> Vec<W
                     number,
                     state: b.pr_state.clone(),
                     status: b.pr_status.clone(),
+                    url: page.as_ref().map(|p| format!("{p}/pull/{number}")),
                 }),
                 attempt: None,
                 task: None,
                 status: None,
                 comments: 0,
+                pushed: b.pushed.clone(),
             }
         })
         .collect()
@@ -3369,6 +3504,56 @@ mod tests {
     }
 
     #[test]
+    fn uncommitted_changes_are_listed_and_committed_from_another_window() {
+        let f = setup();
+        let id = list(&f.w1, None, false).unwrap().workspaces[1].id.clone();
+        let wsof = |l: &WorkspaceList| l.workspaces.iter().find(|w| w.id == id).cloned().unwrap();
+        fs::write(f.w2.join("a.txt"), "edited\n").unwrap();
+        fs::write(f.w2.join("new.txt"), "new\n").unwrap();
+        let w = wsof(&list(&f.w1, None, false).unwrap());
+        assert_eq!(w.uncommitted_count, 2);
+        assert!(
+            w.uncommitted.contains(&"new.txt".to_string()),
+            "{:?}",
+            w.uncommitted
+        );
+
+        let commit = |message: &str, new_branch: Option<&str>| Op::Commit {
+            message: message.into(),
+            new_branch: new_branch.map(String::from),
+        };
+        // On the trunk: only as a new branch.
+        let e = edit(&f.w1, &id, commit("Edit a", None), None, false).unwrap_err();
+        assert_eq!(e.code(), "not_on_branch");
+        edit(&f.w1, &id, commit("Edit a", Some("edit-a")), None, false).unwrap();
+        assert_eq!(git(&f.w2, &["branch", "--show-current"]), "edit-a");
+        assert_eq!(git(&f.w2, &["log", "-1", "--format=%s"]), "Edit a");
+        let w = wsof(&list(&f.w1, None, false).unwrap());
+        assert_eq!((w.uncommitted_count, w.branches.len()), (0, 1));
+        assert_eq!(
+            edit(&f.w1, &id, commit("Again", None), None, false)
+                .unwrap_err()
+                .code(),
+            "nothing_to_commit"
+        );
+
+        // On a branch: a new commit on it, the branches above restacked.
+        fs::write(f.w2.join("b.txt"), "on top\n").unwrap();
+        edit(&f.w1, &id, commit("Top", Some("top")), None, false).unwrap();
+        git(&f.w2, &["switch", "-q", "edit-a"]);
+        fs::write(f.w2.join("a.txt"), "edited twice\n").unwrap();
+        edit(&f.w1, &id, commit("Edit a again", None), None, false).unwrap();
+        let w = wsof(&list(&f.w1, None, false).unwrap());
+        let b = |n: &str| w.branches.iter().find(|b| b.name == n).cloned().unwrap();
+        assert_eq!(b("edit-a").commits, 2);
+        assert!(
+            !b("top").needs_restack,
+            "top was restacked onto the new commit"
+        );
+        assert_eq!(git(&f.w2, &["show", "top:a.txt"]), "edited twice");
+    }
+
+    #[test]
     fn a_stopped_restack_can_be_aborted() {
         let (f, id) = conflicting_stack();
         let before = git(&f.w2, &["rev-parse", "b1"]);
@@ -3563,7 +3748,7 @@ mod tests {
     #[test]
     fn submit_is_an_op_the_ui_can_send() {
         let op: Op = serde_json::from_str(r#"{"op":"submit"}"#).unwrap();
-        assert_eq!(op, Op::Submit);
+        assert_eq!(op, Op::Submit { branch: None });
         assert_eq!(op.label(), "submit --all");
         assert_eq!(op.branch(), None);
     }

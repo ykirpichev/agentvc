@@ -13,12 +13,13 @@ import { ErrorNote, Skeleton } from '../components/bits'
 import { Icon } from '../components/Icon'
 import { HunkList } from '../components/ConflictResolver'
 import { DiffView } from '../components/DiffView'
+import { ShipBox } from '../components/ShipBox'
 import { ReviewBar, ThreadList } from '../components/Comments'
 import { scrollToThread, useGithubSync, useThreads } from '../core/comments'
 import { undoIn } from '../components/stackEdit'
 import { useToast } from '../components/Toaster'
 import { canMoveBranch } from '../core/graph'
-import { HELP, prWords, shortSha, WORDS } from '../core/words'
+import { prWords, shortSha, WORDS } from '../core/words'
 import { plural, timeAgo } from '../lib/format'
 import { agentLink, agentsOn, agentState, agentWorkingOn, resolverOf, resolvingWords, settingsLine } from '../core/agents'
 import { AgentSettingsForm, AgentsFrom, BranchConversation, StartAgent } from './Agents'
@@ -109,6 +110,7 @@ export function BranchReview() {
         {w.kind !== 'remote' && w.branches.length === 0 && (
           <p className="muted rv-empty-lead">Nothing stacked in {w.name} yet. Start an agent on {trunkName}, or start a branch yourself.</p>
         )}
+        {w.kind !== 'remote' && <ShipBox w={w} b={null} />}
         {w.kind !== 'remote' && <StartAgent workspace={w.id} branch={w.trunk} label={trunkName} canRevise={false} settings={w.agent_settings} />}
         {w.kind !== 'remote' && <NewBranch w={w} />}
         <AgentsFrom agents={agents.filter((a) => a.workspace === w.id && a.start.trunk)} workspace={w.id} branch={w.trunk} />
@@ -126,19 +128,20 @@ export function BranchReview() {
     return (
       <div className="page rv">
         <p className="muted">
-          No branch <span className="mono">{name}</span> in that workspace any more.
+          No branch <span className="mono">{name}</span> in that workspace any more: it was merged, deleted or renamed.
+          {w && (
+            <>
+              {' '}
+              <Link to={branchLink(w.id, w.trunk)}>Go to {w.trunk.replace(/^origin\//, '')}</Link>
+            </>
+          )}
         </p>
       </div>
     )
 
   const readOnly = w.kind === 'remote'
-  // This branch and the stacked branches below it: what Merge lands.
-  let below = 0
-  for (let at: typeof b | undefined = b; at; at = w.branches.find((x) => x.name === at?.parent)) below++
   const d = detail.data
   const trunk = w.trunk.replace(/^origin\//, '')
-  const prOpen = !!b.pr && (b.pr.state === 'open' || b.pr.state === null)
-  const mergeBlocked = b.pr?.status?.checks === 'fail' || b.pr?.status?.review === 'changes_requested'
   // Where it can move: the trunk or another branch of this stack, not its own upstack.
   const targets = [w.trunk, ...w.branches.map((x) => x.name)].filter((t) => canMoveBranch(w, b.name, t))
   return (
@@ -169,23 +172,12 @@ export function BranchReview() {
       {stopped && w.pending && <StackConflicts w={w} />}
       <Resolver agents={agents} w={w} branch={b.name} />
 
+      {!readOnly && !stopped && <ShipBox w={w} b={b} />}
       {!readOnly && !stopped && (
         <div className="br-acts">
           {!b.current && (
-            <button type="button" className="btn btn-primary" disabled={busy} title={`Switch ${w.name} to this branch`} onClick={() => void run({ op: 'checkout', branch: b.name }, `Checked out ${b.name}.`)}>
+            <button type="button" className="btn btn-ghost" disabled={busy} title={`Switch ${w.name} to this branch`} onClick={() => void run({ op: 'checkout', branch: b.name }, `Checked out ${b.name}.`)}>
               {WORDS.checkout}
-            </button>
-          )}
-          {prOpen && (
-            <button
-              type="button"
-              className="btn"
-              disabled={busy || mergeBlocked}
-              title={mergeBlocked ? 'Fix the failing checks or requested changes first' : HELP.merge(below)}
-              onClick={() => void run({ op: 'merge', branch: b.name }, `Merged up to ${b.name}.`)}
-            >
-              {WORDS.merge}
-              {below > 1 ? ` ${below} PRs` : ''}
             </button>
           )}
           <MoreMenu

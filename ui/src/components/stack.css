@@ -104,6 +104,10 @@
   background: var(--failed-bg);
   color: var(--failed);
 }
+.sp-banner-edit {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
 .sp-note {
   margin: 4px 10px;
   font-size: 12px;
