@@ -287,6 +287,10 @@ async fn commit_submit_merge_one_then_the_rest() {
             repo.to_str().unwrap(),
         ],
     );
+    // The remote names `acme/widget` (forward slashes on Windows too, so
+    // the owner/name parse of the URL works there).
+    let url = origin.to_string_lossy().replace('\\', "/");
+    git(&repo, &["remote", "set-url", "origin", &url]);
     git(&repo, &["config", "user.name", "t"]);
     git(&repo, &["config", "user.email", "t@t"]);
     git(&repo, &["switch", "-q", "--detach", "origin/main"]);
