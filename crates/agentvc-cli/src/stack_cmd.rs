@@ -501,6 +501,9 @@ fn branch_line(b: &BranchInfo) -> String {
     if b.needs_restack {
         s += "  needs restack";
     }
+    if b.unpushed {
+        s += "  not pushed (`agentvc stack submit`)";
+    }
     if b.tip.is_none() {
         s += "  (branch deleted)";
     }

@@ -414,6 +414,10 @@ pub struct BranchInfo {
     /// Checks and review as last fetched (`log --prs`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pr_status: Option<PrBrief>,
+    /// The branch has an open PR and commits this window has not pushed
+    /// to it yet (`submit` would update the PR).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unpushed: bool,
     /// Another worktree that has this branch checked out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checked_out_elsewhere: Option<PathBuf>,
@@ -946,6 +950,45 @@ impl Window {
 
     pub fn current_branch(&self) -> Option<String> {
         self.repo.checked_out_branch()
+    }
+
+    /// A detached HEAD on an older trunk commit (where `sync` and `merge`
+    /// leave a window once its stack is gone) follows the trunk to `base`,
+    /// so the next `create` starts on the current trunk instead of making
+    /// a branch that needs a restack at once. Uncommitted changes come
+    /// along; when git refuses (they clash with the trunk's changes) or a
+    /// rebase is stopped here, HEAD stays. Returns whether it moved.
+    fn follow_trunk(&self, base: &str) -> bool {
+        if self.current_branch().is_some() {
+            return false;
+        }
+        for dir in ["rebase-merge", "rebase-apply"] {
+            let stopped = self
+                .repo
+                .git(&["rev-parse", "--git-path", dir], None)
+                .map(|p| {
+                    let p = PathBuf::from(p.trim());
+                    if p.is_absolute() {
+                        p
+                    } else {
+                        self.repo.workdir.join(p)
+                    }
+                    .exists()
+                })
+                .unwrap_or(true);
+            if stopped {
+                return false;
+            }
+        }
+        let Some(head) = self.repo.rev("HEAD") else {
+            return false;
+        };
+        if head == base || !self.repo.is_ancestor(&head, base) {
+            return false;
+        }
+        self.repo
+            .git(&["switch", "--quiet", "--detach", base], None)
+            .is_ok()
     }
 
     /// The remote's branch heads (all of them, or only `names`), by name;
@@ -1718,7 +1761,7 @@ impl Window {
                     };
                     if !keep_conflicts {
                         let msg = format!(
-                            "restacking {} onto {} conflicts in {} (commit \"{}\"); nothing was changed. Run `agentvc stack restack --keep-conflicts` to resolve it in this worktree",
+                            "restacking {} onto {} conflicts in {} (commit \"{}\"); nothing was changed. Run it again with `--resolve` to hand the clash to an agent, or `agentvc stack restack --keep-conflicts` to resolve it in this worktree",
                             c.branch,
                             &c.onto[..12.min(c.onto.len())],
                             c.paths.join(", "),
@@ -2169,6 +2212,9 @@ impl Window {
             }
             Err(e) => return Err(e),
         };
+        if !restack.kept_conflicts && switched_to.is_none() && self.follow_trunk(&base) {
+            switched_to = Some(self.base_ref());
+        }
         Ok(SyncResult {
             fetched,
             pruned,
@@ -2195,6 +2241,9 @@ impl Window {
         let name = self.new_branch_name(name, message)?;
         if self.branch_tip(&name).is_some() {
             return Err(Error::BranchExists(name));
+        }
+        if let Some(base) = self.base() {
+            self.follow_trunk(&base);
         }
         let head = self
             .repo
@@ -4964,6 +5013,11 @@ impl Window {
                 (Some(p), Some(t)) => *p != b.parent_rev && !self.on_top(&b.parent_rev, p, t),
                 _ => false,
             };
+            let unpushed = b.pr.is_some()
+                && matches!(b.pr_state.as_deref(), None | Some("open") | Some("draft"))
+                && b.pushed.is_some()
+                && tip.is_some()
+                && b.pushed != tip;
             branches.push(BranchInfo {
                 name: name.clone(),
                 parent: b.parent.clone(),
@@ -4979,6 +5033,7 @@ impl Window {
                 pr: b.pr,
                 pr_state: b.pr_state.clone(),
                 pr_status: b.pr_status.clone(),
+                unpushed,
                 checked_out_elsewhere: elsewhere.get(&name).cloned(),
             });
         }
@@ -7120,5 +7175,35 @@ mod tests {
         assert_eq!(s.trashed[0].restore, "git branch ff refs/agentvc/trash/ff");
         git(&f.w1, &["branch", "ff", "refs/agentvc/trash/ff"]);
         assert_eq!(rev(&f.w1, "ff"), tip);
+    }
+
+    /// After a stack merged away, the window sits detached on the old trunk.
+    /// The next sync takes it to the new trunk (with uncommitted changes),
+    /// and `create` then starts on it: no branch that needs a restack at
+    /// birth, which `submit` would refuse.
+    #[test]
+    fn sync_and_create_follow_the_trunk_from_a_detached_head() {
+        let f = setup();
+        let mut w = Window::open(&f.w1).unwrap();
+        git(&f.w1, &["switch", "-q", "--detach", "origin/main"]);
+        let old = rev(&f.w1, "HEAD");
+        advance_origin(&f, "up.txt", "up\n");
+        fs::write(f.w1.join("wip.txt"), "wip\n").unwrap();
+        let s = w.sync(true, true, false).unwrap();
+        let trunk = rev(&f.w1, "origin/main");
+        assert_ne!(trunk, old);
+        assert_eq!(rev(&f.w1, "HEAD"), trunk, "HEAD followed the trunk");
+        assert_eq!(s.switched_to.as_deref(), Some("origin/main"));
+        assert!(f.w1.join("wip.txt").exists(), "uncommitted work came along");
+
+        // Behind again (another fetch moved the trunk): create catches up.
+        advance_origin(&f, "up2.txt", "up2\n");
+        git(&f.w1, &["fetch", "-q", "origin"]);
+        w.create(Some("wip"), Some("wip"), true).unwrap();
+        let log = w.log(false).unwrap();
+        let b = log.branches.iter().find(|b| b.name == "wip").unwrap();
+        assert!(!b.needs_restack, "{b:?}");
+        assert_eq!(b.commits, 1);
+        assert_eq!(rev(&f.w1, "wip~1"), rev(&f.w1, "origin/main"));
     }
 }

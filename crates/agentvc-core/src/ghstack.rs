@@ -116,12 +116,16 @@ pub(crate) fn stack_of(api: &Api, repo: &str, pr: u64) -> Result<Option<Remote>>
 }
 
 /// Whether `e` (from `stack_of`) means the repository has no Stacks API,
-/// as opposed to a failure worth retrying (offline, rate limited, 5xx).
+/// as opposed to a failure worth retrying (offline, 5xx). A 403 counts:
+/// a token without access to the Stacks API (a fine-grained token, an
+/// organization that turned it off) must not block every `stack merge`;
+/// the plain merge endpoint then refuses a PR that really is stacked, so
+/// guessing wrong stops the merge rather than doing the wrong thing.
 pub(crate) fn is_unsupported(e: &Error) -> bool {
     matches!(
         e,
         Error::GitHub {
-            status: 404 | 410 | 415,
+            status: 403 | 404 | 410 | 415,
             ..
         }
     )
