@@ -32,9 +32,10 @@ so it is the bar. Faster restacks or nicer screens don't count if that fails.
 
 ## Every day
 
-- [ ] Morning, in each folder: `agentvc stack sync` (or Sync in the side
-      bar). It fetches, drops merged branches and restacks; clashes go to a
-      resolve agent you accept in the UI.
+- [ ] Morning, in each folder: `agentvc stack sync --resolve` (or Sync in the
+      side bar). It fetches, drops merged branches and restacks; clashes go to a
+      resolve agent you accept in the UI (without `--resolve` the CLI stops and
+      changes nothing on a clash).
 - [ ] New work: `agentvc stack create -am "..."` or Commit in the UI, never
       plain `git checkout -b`.
 - [ ] Submit and push only with `agentvc stack submit` (Submit for review,

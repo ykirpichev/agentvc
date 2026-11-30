@@ -1860,6 +1860,17 @@ pub(crate) fn fix_plan(
     {
         return FixPlan::Started(a.id.clone());
     }
+    // The same PR tracked by another checkout of the space (`stack get`
+    // there, or a branch given and fetched back): one agent per failing
+    // head is enough, whichever workspace's poll saw it first.
+    if let Some(a) = agents.iter().find(|a| {
+        a.workspace != workspace
+            && a.fix
+                .as_ref()
+                .is_some_and(|f| f.pr == pr && f.head == head && !f.asked)
+    }) {
+        return FixPlan::Started(a.id.clone());
+    }
     if tip != Some(head) {
         return FixPlan::Skip(format!(
             "{branch} has commits that are not on PR #{pr}; push them first"
@@ -5293,6 +5304,11 @@ mod tests {
             mk("ag3", "h3", AgentState::Landed),
         ];
         assert!(matches!(plan(&three, "h4"), FixPlan::Skip(w) if w.contains("3 agents")));
+        // Another workspace already has an agent on this PR's failing head.
+        let mut other = mk("ag9", "h1", AgentState::Running);
+        other.workspace = "w2".into();
+        assert_eq!(plan(&[other.clone()], "h1"), FixPlan::Started("ag9".into()));
+        assert_eq!(plan(&[other], "h2"), FixPlan::Start);
         assert!(matches!(
             fix_plan(&[], "w", "feat", 7, "h1", Some("h0"), 3),
             FixPlan::Skip(_)
