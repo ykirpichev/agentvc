@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.9
+
+- Links to GitHub from the panel are confirmed by the extension; when one
+  doesn't open, the panel says why and offers *Copy link*, and each attempt is
+  logged in *Output → agentvc* (#259).
+- `stack submit` can have an agent write each PR's title and description from
+  the diff, commits and conversation (#260).
+
 ## 0.2.8
 
 - The panel keeps agentvc's own text and accent colors inside the editor, so
