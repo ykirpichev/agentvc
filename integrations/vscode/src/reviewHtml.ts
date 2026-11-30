@@ -172,7 +172,7 @@ export function frameHtml(o: { base: string; path: string; surface: Surface; fol
       vscode.postMessage(d);
       return;
     }
-    if (d.type === 'agentvc.navigate') toFrame(d);
+    if (d.type === 'agentvc.navigate' || d.type === 'agentvc.host' || d.type === 'agentvc.opened') toFrame(d);
   });
 })();
 </script>

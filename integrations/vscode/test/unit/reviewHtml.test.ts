@@ -2,6 +2,11 @@ import * as assert from 'node:assert/strict'
 import { THEME_VARS, WEBVIEW_COMMANDS, frameHtml, refLabel, safePath, safeRef, offlineHtml, originOf, inThisWindow, safeFolder, webUrl } from '../../src/reviewHtml'
 
 describe('reviewHtml', () => {
+  it('relays the host\'s answers about links to the page', () => {
+    const html = frameHtml({ base: 'http://localhost:1', path: '/review', surface: 'panel', cspSource: 'c', nonce: 'n' })
+    for (const t of ['agentvc.navigate', 'agentvc.host', 'agentvc.opened']) assert.ok(html.includes(`d.type === '${t}'`), t)
+  })
+
   it('opens only plain web pages in the browser', () => {
     assert.equal(webUrl('https://github.com/o/r/pull/4'), 'https://github.com/o/r/pull/4')
     assert.equal(webUrl('http://example.com/x'), 'http://example.com/x')

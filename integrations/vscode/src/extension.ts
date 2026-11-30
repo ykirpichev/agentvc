@@ -38,7 +38,7 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<AgentvcApi
     (p): Promise<void> => review.openPanel(p),
     () => review.revealPanel(),
   )
-  const review: ReviewHost = new ReviewHost(conn, (ref, folder): Promise<unknown> => code.browse(ref, folder))
+  const review: ReviewHost = new ReviewHost(conn, (ref, folder): Promise<unknown> => code.browse(ref, folder), log)
   review.register(ctx)
   code.register(ctx)
   // Back in the agentvc side bar on their own: the way back is no longer needed.

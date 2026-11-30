@@ -8,6 +8,11 @@ import { WEBVIEW_COMMANDS, frameHtml, webUrl, nonce, offlineHtml, refLabel, safe
 import { fileUri } from './content'
 import type { Ref } from './types'
 
+/** What the review UI may ask this host for, beyond navigation (sent on `agentvc.ready`). */
+export const HOST_FEATURES = ['openExternal'] as const
+
+const EXTENSION_VERSION: string = (vscode.extensions.getExtension('avc.agentvc')?.packageJSON as { version?: string } | undefined)?.version ?? ''
+
 export const BRANCHES_VIEW = 'agentvc.branches'
 
 /** The review tab, when one is open: files open beside it, not over it. */
@@ -40,6 +45,8 @@ export class ReviewHost implements vscode.WebviewViewProvider, vscode.Disposable
     private readonly conn: Connection,
     /** Browse a ref's code in the editor (browse.ts). */
     private readonly browse: (ref: unknown, folder: unknown) => Promise<unknown> = async () => undefined,
+    /** Where "open in browser" and other host actions are logged (the agentvc output channel). */
+    private readonly log?: vscode.OutputChannel,
   ) {
     // Reconnects repeat the same state; only a real change reloads the frames.
     this.subs.push(
@@ -62,7 +69,7 @@ export class ReviewHost implements vscode.WebviewViewProvider, vscode.Disposable
   resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view
     view.webview.options = { enableScripts: true }
-    view.webview.onDidReceiveMessage((m: FromWebview) => this.onMessage(m), undefined, this.subs)
+    view.webview.onDidReceiveMessage((m: FromWebview) => this.onMessage(m, view.webview), undefined, this.subs)
     view.onDidDispose(() => (this.view = undefined), undefined, this.subs)
     view.onDidChangeVisibility(() => view.visible && this.branchesShown.fire(), undefined, this.subs)
     void this.render(view.webview, 'sidebar', '/review')
@@ -82,7 +89,7 @@ export class ReviewHost implements vscode.WebviewViewProvider, vscode.Disposable
     })
     this.panel = panel
     reviewPanel = panel
-    panel.webview.onDidReceiveMessage((m: FromWebview) => this.onMessage(m), undefined, this.subs)
+    panel.webview.onDidReceiveMessage((m: FromWebview) => this.onMessage(m, panel.webview), undefined, this.subs)
     panel.onDidDispose(
       () => {
         this.panel = undefined
@@ -94,17 +101,44 @@ export class ReviewHost implements vscode.WebviewViewProvider, vscode.Disposable
     await this.render(panel.webview, 'panel', this.panelPath)
   }
 
-  private onMessage(m: FromWebview) {
-    if (m.type === 'agentvc.open' && typeof m.path === 'string') void this.openPanel(m.path)
+  /** Opens web pages; replaced in tests. */
+  opener: (uri: vscode.Uri) => Thenable<boolean> = (uri) => vscode.env.openExternal(uri)
+
+  /**
+   * Open a web page from the review UI in the system browser. Logs what
+   * happened to the agentvc output channel and tells the page, which offers
+   * to copy the link when it did not open.
+   */
+  async openExternal(raw: unknown, webview?: vscode.Webview): Promise<boolean> {
+    const url = webUrl(raw)
+    let ok = false
+    let why = ''
+    if (!url) why = 'not an http(s) link'
+    else {
+      try {
+        ok = await this.opener(vscode.Uri.parse(url, true))
+        if (!ok) why = 'the editor did not open it'
+      } catch (e) {
+        why = String(e)
+      }
+    }
+    this.log?.appendLine(`open in browser ${String(raw)}: ${ok ? 'opened' : `failed (${why})`}`)
+    void webview?.postMessage({ type: 'agentvc.opened', url: typeof raw === 'string' ? raw : '', ok, reason: why || undefined })
+    return ok
+  }
+
+  /** What the review UI asked for (public for tests). */
+  onMessage(m: FromWebview, webview?: vscode.Webview) {
+    if (m.type === 'agentvc.ready') {
+      // Tell the page what this host can do, so it knows links open here.
+      void webview?.postMessage({ type: 'agentvc.host', features: HOST_FEATURES, version: EXTENSION_VERSION })
+    } else if (m.type === 'agentvc.open' && typeof m.path === 'string') void this.openPanel(m.path)
     else if (m.type === 'agentvc.openFile' && typeof m.file === 'string') void openFile(m.file, typeof m.line === 'number' ? m.line : undefined)
     else if (m.type === 'agentvc.openDiff') void openDiff(m.base, m.head, m.path)
     else if (m.type === 'agentvc.openRef') void openRef(m.ref, m.path)
     else if (m.type === 'agentvc.browse') void this.browse(m.ref, m.folder)
-    else if (m.type === 'agentvc.openExternal') {
-      // A frame in a webview can't open a tab: links to GitHub go to the system browser.
-      const url = webUrl(m.url)
-      if (url) void vscode.env.openExternal(vscode.Uri.parse(url, true))
-    }
+    // A frame in a webview can't open a tab: links to GitHub go to the system browser.
+    else if (m.type === 'agentvc.openExternal') void this.openExternal(m.url, webview)
     else if (m.type === 'agentvc.command' && typeof m.command === 'string' && (WEBVIEW_COMMANDS as readonly string[]).includes(m.command))
       void vscode.commands.executeCommand(m.command)
   }
