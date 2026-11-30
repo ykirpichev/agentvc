@@ -358,13 +358,15 @@ pub static TOOLS: &[Tool] = &[
         group: Group::Stack,
         params: || {
             vec![
-                ("branch", s("Only this branch and the ones below it."), false),
+                ("branch", s("This branch and the ones below it; the branches above it that are on GitHub are restacked and pushed too (held back, with the reason in `held`, when they have uncommitted edits or unpushed commits of their own)."), false),
+                ("no_above", b("With branch: leave the branches above it alone."), false),
                 ("draft", b("Open new PRs as drafts."), false),
             ]
         },
         argv: |a| {
             Ok(Argv::new(&["stack", "submit"])
                 .opt("branch", a.str("branch")?)
+                .flag("no-above", a.bool("no_above")?)
                 .flag("draft", a.bool("draft")?)
                 .done())
         },

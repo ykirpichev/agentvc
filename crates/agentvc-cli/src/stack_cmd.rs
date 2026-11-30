@@ -155,10 +155,16 @@ pub enum StackCmd {
     /// the parent branch as base and the whole stack listed in each body.
     /// Pushes with a lease, so others' pushes are never overwritten.
     Submit {
-        /// Only this branch and the ones below it (default: the whole stack
-        /// the current branch is in).
+        /// This branch and the ones below it (default: the whole stack the
+        /// current branch is in). The branches above it that are already on
+        /// GitHub are restacked onto it and pushed too, unless --no-above;
+        /// one with uncommitted edits or commits of its own not pushed yet
+        /// is held back and named in the output.
         #[arg(long, conflicts_with = "all")]
         branch: Option<String>,
+        /// With --branch: leave the branches above it alone.
+        #[arg(long, requires = "branch")]
+        no_above: bool,
         /// Every branch of this window.
         #[arg(long)]
         all: bool,
@@ -882,6 +888,7 @@ fn dispatch(cwd: &Path, cmd: StackCmd) -> anyhow::Result<(Value, String)> {
             no_pr,
             describe,
             no_publish,
+            no_above,
         } => {
             let r = w.submit(&SubmitOptions {
                 branch,
@@ -891,12 +898,22 @@ fn dispatch(cwd: &Path, cmd: StackCmd) -> anyhow::Result<(Value, String)> {
                 repo,
                 no_pr,
                 describe,
+                no_above,
             })?;
             let mut text = String::new();
+            if let Some(rs) = &r.restack {
+                text += &restack_text(rs);
+            }
             if r.pushed.is_empty() {
                 text += "branches already up to date on the remote\n";
             } else {
                 text += &format!("pushed {}\n", r.pushed.join(", "));
+            }
+            if !r.above.is_empty() {
+                text += &format!("with the branches above: {}\n", r.above.join(", "));
+            }
+            for h in &r.held {
+                text += &format!("not pushed: {}\n", h.reason);
             }
             for p in &r.prs {
                 text += &format!(

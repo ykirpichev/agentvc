@@ -12,9 +12,9 @@ export type ShipStep =
   /** Its parent moved; Sync / Restack first. */
   | { kind: 'restack' }
   /** Not on GitHub yet: Submit opens a PR for it and for each branch below without one. */
-  | { kind: 'submit'; branches: string[] }
-  /** Has a PR, but local commits are not pushed. */
-  | { kind: 'push'; branches: string[] }
+  | { kind: 'submit'; branches: string[]; above: string[] }
+  /** Has a PR, but local commits are not pushed. `above`: branches stacked on it with open PRs, restacked and pushed with it. */
+  | { kind: 'push'; branches: string[]; above: string[] }
   /** A PR in the way is a draft. */
   | { kind: 'draft'; branch: string; number: number }
   /** Checks still run on a PR in the way. */
@@ -45,6 +45,21 @@ export function aboveOf(w: WorkspaceInfo, b: WsBranch): string[] {
   return out
 }
 
+/** The branches above `b` with an open PR: Push / Submit restacks and pushes them with it. */
+export function openAbove(w: WorkspaceInfo, b: WsBranch): string[] {
+  return aboveOf(w, b).filter((n) => {
+    const x = w.branches.find((y) => y.name === n)
+    return !!x && open(x)
+  })
+}
+
+/** "Then s2 and s3 above it are restacked onto it and pushed, so their PRs stay current." */
+export function aboveText(above: string[]): string {
+  if (!above.length) return ''
+  const names = above.length === 1 ? above[0] : `${above.slice(0, -1).join(', ')} and ${above[above.length - 1]}`
+  return ` ${names} above it ${above.length === 1 ? 'is' : 'are'} restacked onto it and pushed too, so ${above.length === 1 ? 'its PR stays' : 'their PRs stay'} current.`
+}
+
 const open = (b: WsBranch) => !!b.pr && b.pr.state !== 'merged' && b.pr.state !== 'closed'
 /** Local commits not on its PR: it was pushed, but not this tip. */
 export const unpushed = (b: WsBranch) => open(b) && !!b.tip && !!b.pushed && b.pushed !== b.tip
@@ -64,9 +79,9 @@ export function shipStep(w: WorkspaceInfo, b: WsBranch): ShipStep {
   const chain = chainOf(w, b)
   if (chain.some((x) => x.needs_restack)) return { kind: 'restack' }
   const noPr = chain.filter((x) => !open(x)).map((x) => x.name)
-  if (noPr.length) return { kind: 'submit', branches: noPr }
+  if (noPr.length) return { kind: 'submit', branches: noPr, above: openAbove(w, b) }
   const behind = chain.filter(unpushed).map((x) => x.name)
-  if (behind.length) return { kind: 'push', branches: behind }
+  if (behind.length) return { kind: 'push', branches: behind, above: openAbove(w, b) }
   for (const x of chain) {
     const pr = x.pr!
     if (pr.state === 'draft') return { kind: 'draft', branch: x.name, number: pr.number }

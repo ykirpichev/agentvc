@@ -685,6 +685,28 @@ pub struct SubmitOptions {
     /// `off`. Given, it rewrites summaries a person edited too. Default:
     /// the workspace's `pr_descriptions` setting, then `agent`.
     pub describe: Option<String>,
+    /// With `branch`: leave the branches stacked above it alone. Without
+    /// this, the ones already on GitHub are restacked onto it and pushed
+    /// too, so their PRs stay current (Graphite's `submit --stack`).
+    pub no_above: bool,
+}
+
+/// What [`Window::submit`] does with the branches above the submitted one.
+#[derive(Default)]
+struct Above {
+    include: Vec<String>,
+    held: Vec<HeldBranch>,
+    restack: Option<RestackResult>,
+}
+
+/// A branch above the submitted one that was left as it was, and why.
+#[derive(Clone, Debug, Serialize)]
+pub struct HeldBranch {
+    pub branch: String,
+    /// `uncommitted`, `unpushed_commits`, `conflict`, `resolving` or
+    /// `parent_held`.
+    pub code: String,
+    pub reason: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -724,6 +746,16 @@ pub struct SubmitResult {
     /// Branches pushed (the others were already up to date).
     pub pushed: Vec<String>,
     pub prs: Vec<SubmittedPr>,
+    /// Branches above the submitted one, restacked and submitted with it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub above: Vec<String>,
+    /// Branches above it that are on GitHub but were not pushed, and why.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<HeldBranch>,
+    /// The restack of the branches above, when one was needed. Its
+    /// `handed_off` branches go to the resolve agent (see `workspace`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restack: Option<RestackResult>,
 }
 
 /// A branch name from a commit message: `Fix the parser!` -> `fix-the-parser`.
@@ -3642,6 +3674,220 @@ impl Window {
 
     // ---- submit ----
 
+    /// The commit of `name` its PR has: what this window last pushed, or
+    /// the remote-tracking ref for stacks from before `pushed`.
+    fn published_tip(&self, name: &str) -> Option<String> {
+        let b = &self.state.branches[self.find(name)?];
+        b.pushed.clone().or_else(|| {
+            b.pr?;
+            self.repo
+                .rev(&format!("refs/remotes/{}/{name}", self.state.remote))
+        })
+    }
+
+    /// The subjects of `name`'s own commits that its PR does not have yet.
+    /// A commit counts as published when one with the same author, author
+    /// date and subject is on the pushed tip: a restack keeps all three, so
+    /// only new work shows up here.
+    fn unpublished_commits(&self, name: &str, published: &str) -> Result<Vec<String>> {
+        let b = &self.state.branches[self.find(name).expect("tracked")];
+        let Some(tip) = self.branch_tip(name) else {
+            return Ok(Vec::new());
+        };
+        if tip == published {
+            return Ok(Vec::new());
+        }
+        let own = self.commits_between(&b.parent_rev, &tip)?;
+        let mut args = vec![
+            "log".to_string(),
+            "--date=raw".into(),
+            "--format=%an%x1f%ad%x1f%s".into(),
+            published.to_string(),
+        ];
+        if let Some(base) = self.base() {
+            args.push(format!("^{base}"));
+        }
+        let a: Vec<&str> = args.iter().map(String::as_str).collect();
+        let out = self.repo.git(&a, None).unwrap_or_default();
+        let known: HashSet<&str> = out.lines().collect();
+        Ok(own
+            .iter()
+            .filter(|c| {
+                let key = format!("{}\x1f{}\x1f{}", c.author_name, c.author_date, c.subject());
+                !known.contains(key.as_str())
+            })
+            .map(|c| c.subject())
+            .collect())
+    }
+
+    /// The branches above `branch` to submit with it: restack them onto it
+    /// (a conflict goes to the resolve agent when [`Window::hand_off`]),
+    /// then take each one that is on GitHub, unless it has work its PR
+    /// does not have yet: uncommitted edits in this folder or commits of
+    /// its own that were never pushed. Those are held, with the reason, and
+    /// so is everything above them.
+    fn above_for_submit(&mut self, branch: &str) -> Result<Above> {
+        let mut out = Above::default();
+        let mut above: Vec<String> = {
+            let up = self.upstack(branch);
+            self.ordered()
+                .into_iter()
+                .map(|(n, _)| n)
+                .filter(|n| n != branch && up.contains(n))
+                .collect()
+        };
+        if above.is_empty() {
+            return Ok(out);
+        }
+        let on_github = |w: &Self, n: &str| {
+            let b = &w.state.branches[w.find(n).expect("tracked")];
+            match (b.pr, b.pr_state.as_deref()) {
+                (Some(_), Some("merged" | "closed")) => false,
+                (Some(_), _) => true,
+                (None, _) => b.pushed.is_some(),
+            }
+        };
+        let mut held: HashMap<String, (String, String)> = HashMap::new();
+        // Edits not committed yet belong to the branch checked out here.
+        if let Some(cur) = self.current_branch().filter(|c| above.contains(c)) {
+            let dirty = self
+                .repo
+                .git(&["status", "--porcelain", "--untracked-files=normal"], None)
+                .map(|o| !o.trim().is_empty())
+                .unwrap_or(false);
+            if dirty {
+                held.insert(
+                    cur.clone(),
+                    (
+                        "uncommitted".into(),
+                        format!("{cur} is checked out with changes that are not committed; commit them, then push"),
+                    ),
+                );
+            }
+        }
+        let held_below = |held: &HashMap<String, (String, String)>, w: &Self, n: &str| {
+            let mut at = w.state.branches[w.find(n).expect("tracked")].parent.clone();
+            while at != branch && w.tracks(&at) {
+                if held.contains_key(&at) {
+                    return Some(at);
+                }
+                at = w.state.branches[w.find(&at).expect("tracked")]
+                    .parent
+                    .clone();
+            }
+            None
+        };
+        // Restack what moved, except what is held and what sits on it.
+        let scope: HashSet<String> = above
+            .iter()
+            .filter(|n| !held.contains_key(*n) && held_below(&held, self, n).is_none())
+            .cloned()
+            .collect();
+        let stale = |w: &Self, n: &str| {
+            let b = &w.state.branches[w.find(n).expect("tracked")];
+            match (w.parent_tip(&b.parent).ok(), w.branch_tip(n)) {
+                (Some(p), Some(t)) => p != b.parent_rev && !w.on_top(&b.parent_rev, &p, &t),
+                _ => true,
+            }
+        };
+        if scope.iter().any(|n| stale(self, n)) {
+            let r = self.restack(Some(&scope), false)?;
+            for h in &r.handed_off {
+                held.insert(
+                    h.branch.clone(),
+                    (
+                        "resolving".into(),
+                        format!(
+                            "restacking {} onto {} conflicts in {}; an agent is resolving it, push again once its resolution is accepted",
+                            h.branch,
+                            h.parent,
+                            h.paths.join(", ")
+                        ),
+                    ),
+                );
+            }
+            if let Some(c) = &r.conflict {
+                held.insert(
+                    c.branch.clone(),
+                    (
+                        "conflict".into(),
+                        format!(
+                            "restacking {} conflicts in {}; nothing above {branch} was restacked. Restack it (`agentvc stack restack`), then push",
+                            c.branch,
+                            c.paths.join(", ")
+                        ),
+                    ),
+                );
+            }
+            out.restack = Some(r);
+        }
+        above.retain(|n| on_github(self, n) || held.contains_key(n));
+        for n in &above {
+            if !held.contains_key(n) {
+                if let Some(h) = held_below(&held, self, n) {
+                    held.insert(
+                        n.clone(),
+                        (
+                            "parent_held".into(),
+                            format!("{n} sits on {h}, which was not pushed"),
+                        ),
+                    );
+                } else if stale(self, n) {
+                    held.insert(
+                        n.clone(),
+                        (
+                            "conflict".into(),
+                            format!(
+                                "{n} could not be restacked onto its parent; restack it, then push"
+                            ),
+                        ),
+                    );
+                } else {
+                    let parent = &self.state.branches[self.find(n).expect("tracked")].parent;
+                    if parent != branch && !out.include.contains(parent) {
+                        held.insert(
+                            n.clone(),
+                            (
+                                "parent_held".into(),
+                                format!("{n} sits on {parent}, which is not on GitHub"),
+                            ),
+                        );
+                    } else if let Some(p) = self.published_tip(n) {
+                        let new = self.unpublished_commits(n, &p)?;
+                        if new.is_empty() {
+                            out.include.push(n.clone());
+                        } else {
+                            held.insert(
+                                n.clone(),
+                                (
+                                    "unpushed_commits".into(),
+                                    format!(
+                                        "{n} has commits its PR does not have yet ({}); push it from its own page when it is ready",
+                                        new.join("; ")
+                                    ),
+                                ),
+                            );
+                        }
+                    } else {
+                        out.include.push(n.clone());
+                    }
+                }
+            }
+            // A held branch that is not on GitHub, or whose PR already has
+            // its tip, needs no word.
+            if let Some((code, reason)) = held.get(n) {
+                if on_github(self, n) && self.published_tip(n) != self.branch_tip(n) {
+                    out.held.push(HeldBranch {
+                        branch: n.clone(),
+                        code: code.clone(),
+                        reason: reason.clone(),
+                    });
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// The branches `submit` works on, parents first.
     fn submit_set(&self, opts: &SubmitOptions) -> Result<Vec<String>> {
         let set: HashSet<String> = if opts.all {
@@ -3747,6 +3993,12 @@ impl Window {
                 Some(&r) if r == tip || self.repo.is_ancestor(r, &tip) => {
                     leases.insert(n, Some(r.to_string()));
                 }
+                // Only work the trunk already has (its PR was squash-merged
+                // and the branch name reused): overwriting it loses nothing,
+                // and the lease still refuses if it moves meanwhile.
+                Some(&r) if self.remote_work_merged(remote, &n, r) => {
+                    leases.insert(n, Some(r.to_string()));
+                }
                 Some(_) => taken.push(n),
             }
         }
@@ -3761,6 +4013,37 @@ impl Window {
             ));
         }
         Ok(leases)
+    }
+
+    /// Whether every change on `remote`'s `name` (at `sha`) is already in
+    /// the trunk: merging it into the trunk changes nothing. That holds for
+    /// a branch whose PR was squash-merged, which a plain ancestry check
+    /// misses.
+    fn remote_work_merged(&self, remote: &str, name: &str, sha: &str) -> bool {
+        let Some(base) = self.base() else {
+            return false;
+        };
+        if self.repo.rev(&format!("{sha}^{{commit}}")).is_none() {
+            // Fetch it without moving any ref (FETCH_HEAD only).
+            let _ = self.repo.git(
+                &["fetch", "--quiet", remote, &format!("refs/heads/{name}")],
+                None,
+            );
+            if self.repo.rev(&format!("{sha}^{{commit}}")).is_none() {
+                return false;
+            }
+        }
+        if self.repo.is_ancestor(sha, &base) {
+            return true;
+        }
+        let Ok(merged) = self.repo.git(
+            &["merge-tree", "--write-tree", "--no-messages", &base, sha],
+            None,
+        ) else {
+            return false;
+        };
+        let merged = merged.lines().next().unwrap_or_default().trim().to_string();
+        self.tree_of(&base).is_ok_and(|t| t == merged)
     }
 
     /// PRs go through the GitHub API: refuse a remote on another host
@@ -3815,7 +4098,22 @@ impl Window {
         if api.is_some() {
             self.require_github_remote(opts)?;
         }
-        let names = self.submit_set(opts)?;
+        let mut names = self.submit_set(opts)?;
+        let mut up = Above::default();
+        if let (Some(b), false, false) = (&opts.branch, opts.all, opts.no_above) {
+            if self.tracks(b) {
+                up = self.above_for_submit(b)?;
+                if !up.include.is_empty() {
+                    let set: HashSet<&String> = names.iter().chain(&up.include).collect();
+                    names = self
+                        .ordered()
+                        .into_iter()
+                        .map(|(n, _)| n)
+                        .filter(|n| set.contains(n))
+                        .collect();
+                }
+            }
+        }
         let stale: Vec<String> = names
             .iter()
             .filter(|n| {
@@ -3941,6 +4239,9 @@ impl Window {
             repo: String::new(),
             pushed,
             prs: Vec::new(),
+            above: up.include,
+            held: up.held,
+            restack: up.restack,
         };
         let Some(api) = api else {
             return Ok(result);
@@ -5116,6 +5417,132 @@ mod tests {
         w.modify(None, true, false, false).unwrap();
         let e = w.submit_with(&opts, Some(&api)).unwrap_err();
         assert_eq!(e.code(), "push_rejected");
+    }
+
+    #[test]
+    fn submit_of_a_branch_restacks_and_pushes_the_ones_above() {
+        let f = setup();
+        let mut w = Window::open(&f.w1).unwrap();
+        for i in 1..=3 {
+            fs::write(f.w1.join(format!("s{i}.txt")), "x\n").unwrap();
+            w.create(Some(&format!("s{i}")), Some(&format!("Step {i}")), true)
+                .unwrap();
+        }
+        let (api, prs) = fake_github();
+        let all = SubmitOptions {
+            repo: Some("o/r".into()),
+            ..Default::default()
+        };
+        w.submit_with(&all, Some(&api)).unwrap();
+        let only = |b: &str| SubmitOptions {
+            branch: Some(b.into()),
+            ..all.clone()
+        };
+
+        // Update the bottom: the two above come along, PRs and all.
+        git(&f.w1, &["switch", "-q", "s1"]);
+        fs::write(f.w1.join("s1.txt"), "y\n").unwrap();
+        w.modify(None, true, false, false).unwrap();
+        let r = w.submit_with(&only("s1"), Some(&api)).unwrap();
+        assert_eq!(r.pushed, vec!["s1", "s2", "s3"]);
+        assert_eq!(r.above, vec!["s2", "s3"]);
+        assert!(r.held.is_empty(), "{:?}", r.held);
+        assert_eq!(git(&f.origin, &["rev-parse", "s3"]), rev(&f.w1, "s3"));
+        let body = prs.lock().unwrap()[0]["body"].as_str().unwrap().to_string();
+        assert!(body.contains("#3 `s3`"), "{body}");
+
+        // --no-above: only the branch itself.
+        fs::write(f.w1.join("s1.txt"), "z\n").unwrap();
+        w.modify(None, true, false, false).unwrap();
+        let r = w
+            .submit_with(
+                &SubmitOptions {
+                    no_above: true,
+                    ..only("s1")
+                },
+                Some(&api),
+            )
+            .unwrap();
+        assert_eq!(r.pushed, vec!["s1"]);
+        assert!(r.above.is_empty());
+        w.submit_with(&all, Some(&api)).unwrap();
+
+        // s3 has a commit of its own not on its PR yet: s2 goes, s3 waits.
+        git(&f.w1, &["switch", "-q", "s3"]);
+        commit_file(&f.w1, "s3b.txt", "x\n", "More on s3");
+        let s3_on_github = git(&f.origin, &["rev-parse", "s3"]);
+        git(&f.w1, &["switch", "-q", "s1"]);
+        fs::write(f.w1.join("s1.txt"), "w\n").unwrap();
+        w.modify(None, true, false, false).unwrap();
+        let r = w.submit_with(&only("s1"), Some(&api)).unwrap();
+        assert_eq!(r.pushed, vec!["s1", "s2"]);
+        assert_eq!(r.held.len(), 1, "{:?}", r.held);
+        assert_eq!(r.held[0].branch, "s3");
+        assert_eq!(r.held[0].code, "unpushed_commits");
+        assert!(r.held[0].reason.contains("More on s3"), "{:?}", r.held);
+        assert_eq!(git(&f.origin, &["rev-parse", "s3"]), s3_on_github);
+        w.submit_with(&all, Some(&api)).unwrap();
+
+        // Uncommitted edits on s2: s2 and what sits on it stay as they are.
+        git(&f.w1, &["switch", "-q", "s1"]);
+        fs::write(f.w1.join("s1.txt"), "v\n").unwrap();
+        w.modify(None, true, false, false).unwrap();
+        git(&f.w1, &["switch", "-q", "s2"]);
+        fs::write(f.w1.join("wip.txt"), "wip\n").unwrap();
+        let r = w.submit_with(&only("s1"), Some(&api)).unwrap();
+        assert_eq!(r.pushed, vec!["s1"]);
+        let held: Vec<_> = r
+            .held
+            .iter()
+            .map(|h| (h.branch.as_str(), h.code.as_str()))
+            .collect();
+        assert_eq!(held, vec![("s2", "uncommitted"), ("s3", "parent_held")]);
+
+        // s1 moved without restacking what is above: submit restacks it.
+        fs::remove_file(f.w1.join("wip.txt")).unwrap();
+        git(&f.w1, &["switch", "-q", "s1"]);
+        commit_file(&f.w1, "s1c.txt", "x\n", "Plain commit on s1");
+        let r = w.submit_with(&only("s1"), Some(&api)).unwrap();
+        assert!(r.restack.is_some());
+        assert_eq!(r.pushed, vec!["s1", "s2", "s3"]);
+        assert!(r.held.is_empty(), "{:?}", r.held);
+        assert_eq!(git(&f.origin, &["rev-parse", "s3"]), rev(&f.w1, "s3"));
+        assert!(fs::read_to_string(f.w1.join("s1c.txt")).is_ok());
+    }
+
+    #[test]
+    fn submit_reuses_a_branch_name_whose_work_was_squash_merged() {
+        let f = setup();
+        let opts = SubmitOptions {
+            no_pr: true,
+            ..Default::default()
+        };
+        // An earlier `fix` was pushed, then squash-merged into main.
+        let c = clone_origin(&f, "c");
+        git(&c, &["switch", "-q", "-c", "fix"]);
+        commit_file(&c, "f.txt", "1\n", "Fix one");
+        commit_file(&c, "f.txt", "2\n", "Fix two");
+        git(&c, &["push", "-q", "origin", "fix"]);
+        git(&c, &["switch", "-q", "main"]);
+        commit_file(&c, "f.txt", "2\n", "Fix (#1)");
+        git(&c, &["push", "-q", "origin", "main"]);
+
+        git(&f.w1, &["pull", "-q", "origin", "main"]);
+        let mut w = Window::open(&f.w1).unwrap();
+        fs::write(f.w1.join("g.txt"), "new\n").unwrap();
+        w.create(Some("fix"), Some("Fix more"), true).unwrap();
+        assert_eq!(w.submit_with(&opts, None).unwrap().pushed, vec!["fix"]);
+        assert_eq!(git(&f.origin, &["rev-parse", "fix"]), rev(&f.w1, "fix"));
+
+        // Work main does not have yet is still never overwritten.
+        git(&c, &["switch", "-q", "-c", "other"]);
+        commit_file(&c, "o.txt", "theirs\n", "Theirs");
+        git(&c, &["push", "-q", "origin", "other"]);
+        fs::write(f.w1.join("o2.txt"), "mine\n").unwrap();
+        git(&f.w1, &["switch", "-q", "main"]);
+        w.create(Some("other"), Some("Mine"), true).unwrap();
+        let e = w.submit_with(&opts, None).unwrap_err();
+        assert_eq!(e.code(), "remote_branch_exists");
     }
 
     /// Another clone of `origin`, ready to commit.

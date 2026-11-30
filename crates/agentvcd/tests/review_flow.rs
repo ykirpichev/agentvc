@@ -423,9 +423,23 @@ async fn commit_submit_merge_one_then_the_rest() {
     assert_eq!(branch(&w, "second")["commits"], 2);
     assert_eq!(branch(&w, "third")["needs_restack"], false);
     assert_ne!(branch(&w, "second")["pushed"], branch(&w, "second")["tip"]);
-    op(&app, &id, json!({ "op": "submit" })).await;
+    // Push update on second (as the branch page sends it) takes third
+    //    along: restacked onto it and pushed, its PR kept current.
+    let r = op(
+        &app,
+        &id,
+        json!({ "op": "submit", "branch": "second", "resolve": true }),
+    )
+    .await;
+    assert_eq!(r["above"], json!(["third"]), "{r}");
+    assert_eq!(r["pushed"], json!(["second", "third"]), "{r}");
     let w = workspace(&app).await;
     assert_eq!(branch(&w, "third")["pushed"], branch(&w, "third")["tip"]);
+    assert_eq!(
+        git(&origin, &["rev-parse", "third~1"]),
+        git(&origin, &["rev-parse", "second"]),
+        "third sits on the new second on GitHub"
+    );
 
     // 6. Merge from the top: second, then third, bottom first.
     let r = op(&app, &id, json!({ "op": "merge", "branch": "third" })).await;
