@@ -60,7 +60,7 @@ export function ShipBox({ w, b }: { w: WorkspaceInfo; b: WsBranch | null }) {
                 <span className="ship-dot" aria-hidden>
                   {state === 'done' ? '✓' : i + 1}
                 </span>
-                {s.label}
+                <span className="ship-label">{s.label}</span>
               </li>
             )
           })}

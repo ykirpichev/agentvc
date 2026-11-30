@@ -268,19 +268,27 @@ function WorkItem({ a, item, live }: { a: Agent; item: Extract<TimelineItem, { k
  * is, so it is not lost once the work lands. A reply sends it back to work
  * on the branch (its next result is a new version of it).
  */
-export function BranchConversation({ a, readOnly }: { a: Agent; readOnly: boolean }) {
+export function BranchConversation({ a, readOnly, heading = true }: { a: Agent; readOnly: boolean; heading?: boolean }) {
   const [all, setAll] = useState(false)
   const SHOWN = 6
   const hidden = all ? 0 : Math.max(0, a.messages.length - SHOWN)
   const busy = WORKING_STATES.includes(a.state)
   return (
     <section aria-label="Conversation">
-      <h2 className="rv-h2">
-        Conversation{' '}
-        <span className="muted">
-          · <Link to={agentLink(a.id)}>{a.title}</Link>
-        </span>
-      </h2>
+      {heading ? (
+        <h2 className="rv-h2">
+          Conversation{' '}
+          <span className="muted">
+            · <Link to={agentLink(a.id)}>{a.title}</Link>
+          </span>
+        </h2>
+      ) : (
+        <p className="br-conv-with">
+          <Dot a={a} />
+          <Link to={agentLink(a.id)}>{a.title}</Link>
+          <span className={`ag-meta ag-text-${agentState(a).tone}`}>{agentState(a).label}</span>
+        </p>
+      )}
       {hidden > 0 && (
         <button type="button" className="btn btn-ghost ag-more" onClick={() => setAll(true)}>
           Show {plural(hidden, 'earlier message')}
