@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.10
+
+- The branch page has Conversation / Changes / Checks tabs that are always
+  there, like the agent page; Check out and More sit in the header and the
+  Commit / Submit for review / Merge step is one compact row (#262).
+
 ## 0.2.9
 
 - Links to GitHub from the panel are confirmed by the extension; when one
