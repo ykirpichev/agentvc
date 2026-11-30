@@ -602,6 +602,33 @@ impl Api {
     }
 
     pub(crate) fn call(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
+        let (status, v, text) = self.send(method, path, body)?;
+        if !(200..300).contains(&status) {
+            let mut message = v["message"].as_str().unwrap_or(&text).to_string();
+            if let Some(errs) = v["errors"].as_array() {
+                for e in errs {
+                    if let Some(m) = e["message"].as_str() {
+                        message += &format!("; {m}");
+                    }
+                }
+            }
+            return Err(Error::GitHub { status, message });
+        }
+        Ok(v)
+    }
+
+    /// Like `call`, but any HTTP status comes back with its body (the
+    /// async merge API answers 409 with the request already running).
+    pub(crate) fn call_status(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<(u16, Value)> {
+        self.send(method, path, body).map(|(s, v, _)| (s, v))
+    }
+
+    fn send(&self, method: &str, path: &str, body: Option<Value>) -> Result<(u16, Value, String)> {
         let url = format!("{}{path}", self.base);
         let net = |e: ureq::Error| Error::GitHub {
             status: 0,
@@ -647,18 +674,7 @@ impl Api {
         }
         let text = resp.body_mut().read_to_string().map_err(net)?;
         let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        if !(200..300).contains(&status) {
-            let mut message = v["message"].as_str().unwrap_or(&text).to_string();
-            if let Some(errs) = v["errors"].as_array() {
-                for e in errs {
-                    if let Some(m) = e["message"].as_str() {
-                        message += &format!("; {m}");
-                    }
-                }
-            }
-            return Err(Error::GitHub { status, message });
-        }
-        Ok(v)
+        Ok((status, v, text))
     }
 }
 

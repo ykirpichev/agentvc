@@ -148,7 +148,13 @@ export function ShipBox({ w, b, agents = [] }: { w: WorkspaceInfo; b: WsBranch |
                   if (r.result?.merged?.some((x) => x.branch === b!.name)) go(branchLink(w.id, step.above[0] ?? w.trunk))
                   const merged = r.result?.merged ?? []
                   const stop = r.result?.stopped
-                  const m = merged.length ? `Merged ${merged.map((x) => `#${x.number}`).join(', ')}.` : 'Nothing merged.'
+                  const queued = r.result?.queued ?? []
+                  const how = r.result?.native_stack ? ` as GitHub stack #${r.result.native_stack}` : ''
+                  const m = merged.length
+                    ? `Merged ${merged.map((x) => `#${x.number}`).join(', ')}${how}.`
+                    : queued.length
+                      ? `Added ${queued.map((x) => `#${x.number}`).join(', ')} to the merge queue${how}. Sync drops them once they land.`
+                      : 'Nothing merged.'
                   return stop ? `${m} Stopped at ${stop.branch}: ${stop.message}` : `${m}${step.above.length ? ` ${step.above.join(', ')} moved onto ${trunk}.` : ''}`
                 })
               }

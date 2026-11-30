@@ -290,6 +290,9 @@ pub enum StackCmd {
     /// checks and no change requests; after each merge the rest is synced and
     /// re-submitted onto the trunk. Stops at the first PR that isn't ready
     /// (usually `checks_pending` after the re-submit): run it again then.
+    /// PRs linked as a GitHub stack (native stacked PRs) merge up to the
+    /// highest ready one in one atomic merge, through the merge queue when
+    /// the trunk has one.
     Merge {
         #[arg(long)]
         branch: Option<String>,
@@ -932,6 +935,32 @@ fn dispatch(cwd: &Path, cmd: StackCmd) -> anyhow::Result<(Value, String)> {
                     _ => {}
                 }
             }
+            if let Some(n) = &r.native {
+                for s in &n.stacks {
+                    let prs: Vec<String> = s.prs.iter().map(|p| format!("#{p}")).collect();
+                    match (s.action.as_str(), s.number) {
+                        ("failed", _) => {
+                            text += &format!(
+                                "warning: could not stack {} on GitHub ({}); they stay plain stacked PRs\n",
+                                prs.join(" "),
+                                s.message.as_deref().unwrap_or("no reason given")
+                            )
+                        }
+                        ("unchanged", _) => {}
+                        (a, Some(num)) => {
+                            text += &format!("GitHub stack #{num} {a}: {}\n", prs.join(" ← "))
+                        }
+                        _ => {}
+                    }
+                }
+                if !n.unlinked.is_empty() {
+                    let b: Vec<&str> = n.unlinked.iter().map(|(b, _)| b.as_str()).collect();
+                    text += &format!(
+                        "not stacked on GitHub (a branch with several children; GitHub stacks are linear): {}\n",
+                        b.join(", ")
+                    );
+                }
+            }
             let mut v = json!(r);
             if !no_publish {
                 // So `workspace ls --remote` elsewhere sees this stack. A
@@ -1084,8 +1113,17 @@ fn dispatch(cwd: &Path, cmd: StackCmd) -> anyhow::Result<(Value, String)> {
                 dry_run,
             })?;
             let mut text = String::new();
+            if let (Some(n), false) = (r.native_stack, r.merged.is_empty() && r.queued.is_empty()) {
+                text += &format!("through GitHub stack #{n}, in one merge\n");
+            }
             for m in &r.merged {
                 text += &format!("merged {} (#{})\n", m.branch, m.number);
+            }
+            for m in &r.queued {
+                text += &format!(
+                    "queued {} (#{}) in the merge queue; `agentvc stack sync` drops it once it lands\n",
+                    m.branch, m.number
+                );
             }
             if dry_run && r.ready {
                 if let Some((b, _)) = r.statuses.last() {
@@ -1094,7 +1132,7 @@ fn dispatch(cwd: &Path, cmd: StackCmd) -> anyhow::Result<(Value, String)> {
             }
             if let Some(s) = &r.stopped {
                 text += &format!("stopped at {} [{}]: {}\n", s.branch, s.code, s.message);
-            } else if !dry_run {
+            } else if !dry_run && r.queued.is_empty() {
                 text += "the stack is merged up to there\n";
             }
             (json!(r), text)
