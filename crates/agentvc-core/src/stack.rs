@@ -1193,6 +1193,40 @@ impl Window {
         })
     }
 
+    /// The PRs of the stack `branch` is in, in stack order with their
+    /// depth: those just submitted, and the open PRs of its other branches.
+    fn stack_prs(&self, branch: &str, submitted: &[SubmittedPr]) -> Vec<(u64, String, usize)> {
+        let mut root = branch.to_string();
+        let mut seen = HashSet::new();
+        while let Some(i) = self.find(&root) {
+            let parent = self.state.branches[i].parent.clone();
+            if !self.tracks(&parent) || !seen.insert(root.clone()) {
+                break;
+            }
+            root = parent;
+        }
+        let stack = self.upstack(&root);
+        let mut out = Vec::new();
+        for (name, depth) in self.ordered() {
+            if !stack.contains(&name) {
+                continue;
+            }
+            let number = submitted
+                .iter()
+                .find(|p| p.branch == name)
+                .map(|p| p.number)
+                .or_else(|| {
+                    let b = &self.state.branches[self.find(&name)?];
+                    let open = b.pr_state.as_deref().is_none_or(|s| s == "open");
+                    b.pr.filter(|_| open)
+                });
+            if let Some(n) = number {
+                out.push((n, name, depth));
+            }
+        }
+        out
+    }
+
     /// Who writes descriptions on this submit, and whether that was asked
     /// for now (which also rewrites edited ones).
     fn describe_mode(&self, opts: &SubmitOptions) -> Result<(String, bool)> {
@@ -4337,8 +4371,7 @@ impl Window {
         self.save()?;
         // Every PR lists the whole stack, the PRs of it that merged first
         // (kept from the list it had), and says what it changes.
-        let depth: HashMap<String, usize> = self.ordered().into_iter().collect();
-        let mut merged_cache: HashMap<u64, bool> = HashMap::new();
+        let mut state_cache: HashMap<u64, String> = HashMap::new();
         let (mode, forced) = self.describe_mode(opts)?;
         struct Pending {
             number: u64,
@@ -4361,31 +4394,53 @@ impl Window {
             let mut section = format!(
                 "{STACK_BEGIN}\n**Stack** (bottom first, kept up to date by `agentvc stack submit`)\n\n"
             );
+            // The whole stack this PR is in, not only what this submit
+            // pushed: a `--branch` submit (a fix pushed by an agent, a
+            // re-submit after a merge) covers the branch and what is below
+            // it, and must not drop the PRs above it.
+            let listed = self.stack_prs(&branch, &result.prs);
+            let ours: HashSet<u64> = listed.iter().map(|(n, _, _)| *n).collect();
+            let mut others = String::new();
             for old in crate::prdesc::listed_in(&body) {
-                if result.prs.iter().any(|p| p.number == old.number) {
+                if ours.contains(&old.number) {
                     continue;
                 }
-                let merged = old.merged
-                    || *merged_cache.entry(old.number).or_insert_with(|| {
-                        api.call("GET", &format!("/repos/{repo}/pulls/{}", old.number), None)
-                            .map(|v| v["merged"] == true || !v["merged_at"].is_null())
-                            .unwrap_or(false)
-                    });
-                if merged {
-                    section += &format!("- ✓ #{} `{}` merged\n", old.number, old.branch);
+                let state = if old.merged {
+                    "merged".to_string()
+                } else {
+                    state_cache
+                        .entry(old.number)
+                        .or_insert_with(|| {
+                            api.call("GET", &format!("/repos/{repo}/pulls/{}", old.number), None)
+                                .map(|v| {
+                                    if v["merged"] == true || !v["merged_at"].is_null() {
+                                        "merged".to_string()
+                                    } else {
+                                        v["state"].as_str().unwrap_or_default().to_string()
+                                    }
+                                })
+                                .unwrap_or_default()
+                        })
+                        .clone()
+                };
+                match state.as_str() {
+                    "merged" => {
+                        section += &format!("- ✓ #{} `{}` merged\n", old.number, old.branch)
+                    }
+                    // Open PRs this window does not track (the parent's,
+                    // from another checkout) stay where they were listed.
+                    "open" if !self.tracks(&old.branch) => {
+                        others += &format!("- #{} `{}`\n", old.number, old.branch)
+                    }
+                    _ => {}
                 }
             }
-            for p in &result.prs {
+            section += &others;
+            for (n, b, d) in &listed {
                 section += &format!(
-                    "{}- #{} `{}`{}\n",
-                    "  ".repeat(depth.get(&p.branch).copied().unwrap_or(0)),
-                    p.number,
-                    p.branch,
-                    if p.number == number {
-                        " 👈 this PR"
-                    } else {
-                        ""
-                    }
+                    "{}- #{n} `{b}`{}\n",
+                    "  ".repeat(*d),
+                    if *n == number { " 👈 this PR" } else { "" }
                 );
             }
             section += &format!("\nOn `{}`.\n{STACK_END}", self.state.trunk);
@@ -6217,6 +6272,48 @@ mod tests {
         let body = prs.lock().unwrap()[0]["body"].as_str().unwrap().to_string();
         assert!(body.contains("writer=plain"), "{body}");
         assert!(body.contains("`k.py` +1 −0"), "{body}");
+    }
+
+    #[test]
+    fn submitting_one_branch_keeps_the_whole_stack_in_every_pr() {
+        // A fix pushed to the bottom PR (`submit --branch b1`) wrote
+        // a stack list of b1 alone, dropping the PRs above it.
+        let f = setup();
+        let mut w = Window::open(&f.w1).unwrap();
+        for i in 1..=3 {
+            fs::write(f.w1.join(format!("s{i}.txt")), format!("{i}\n")).unwrap();
+            w.create(Some(&format!("s{i}")), Some(&format!("Step {i}")), true)
+                .unwrap();
+        }
+        let (api, prs) = fake_github_on(Some(f.origin.clone()));
+        let sub = SubmitOptions {
+            repo: Some("o/r".into()),
+            ..Default::default()
+        };
+        w.submit_with(&sub, Some(&api)).unwrap();
+        // A fix on the bottom branch, pushed alone.
+        w.checkout("s1").unwrap();
+        fs::write(f.w1.join("s1.txt"), "fixed\n").unwrap();
+        w.modify(None, true, false, false).unwrap();
+        // Alone: without the branches above (`--no-above`, or an older
+        // agentvc's fix push).
+        let one = SubmitOptions {
+            branch: Some("s1".into()),
+            no_above: true,
+            ..sub.clone()
+        };
+        let r = w.submit_with(&one, Some(&api)).unwrap();
+        assert_eq!(r.prs.len(), 1);
+        let body = prs.lock().unwrap()[0]["body"].as_str().unwrap().to_string();
+        assert!(
+            body.contains("- #1 `s1` 👈 this PR\n  - #2 `s2`\n    - #3 `s3`\n"),
+            "{body}"
+        );
+        // And the others still list it.
+        for i in [1, 2] {
+            let body = prs.lock().unwrap()[i]["body"].as_str().unwrap().to_string();
+            assert!(body.contains("- #1 `s1`\n"), "{body}");
+        }
     }
 
     #[test]
