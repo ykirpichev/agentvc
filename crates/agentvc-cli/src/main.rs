@@ -240,6 +240,27 @@ enum Cmd {
     /// queued until its agent stops).
     #[command(subcommand, display_order = 2)]
     Workspace(workspace_cmd::WorkspaceCmd),
+    /// Run a command holding this space's build lock: one build at a time
+    /// on this machine, across every checkout and agent worktree of the space.
+    ///
+    /// Waits while another command holds it (and says who), then runs the
+    /// command and exits with its exit code. Agents take it for their check
+    /// command and build tools when their workspace's `build_lock` setting is
+    /// on (`agentvc workspace agents --build-lock true`). Inside a command
+    /// that already holds it, the command just runs. With --status, says who
+    /// holds it.
+    #[command(display_order = 4)]
+    BuildLock {
+        /// Give up after this many seconds (code `build_lock_busy`).
+        #[arg(long, value_name = "SECS")]
+        wait: Option<u64>,
+        /// Say whether the lock is held, and by whom; run nothing.
+        #[arg(long)]
+        status: bool,
+        /// The command to run, after `--`.
+        #[arg(last = true, value_name = "COMMAND")]
+        command: Vec<std::ffi::OsString>,
+    },
     /// The repo as one place: all its workspaces, on every machine.
     ///
     /// The space: one project that humans and agents work on together. It
@@ -1438,6 +1459,40 @@ fn run(cli: Cli) -> anyhow::Result<Out> {
         let (json, text) = workspace_cmd::run_space(&cwd, cmd)?;
         return Ok(Out { json, text });
     }
+    if let Cmd::BuildLock {
+        wait,
+        status,
+        command,
+    } = cli.cmd
+    {
+        use agentvc_core::buildlock;
+        if status || command.is_empty() {
+            let s = buildlock::status(&cwd)?;
+            let text = match &s.holder {
+                Some(h) => format!("build lock held by {}", h.describe()),
+                None if s.held => "build lock held".to_string(),
+                None => "build lock free".to_string(),
+            };
+            return Ok(Out {
+                json: json!(s),
+                text,
+            });
+        }
+        let r = buildlock::run(
+            &cwd,
+            &command,
+            wait.map(std::time::Duration::from_secs),
+            |m| eprintln!("{m}"),
+        )?;
+        EXIT_OVERRIDE.store(r.exit_code, Ordering::Relaxed);
+        if r.exit_code != 0 && cli.json {
+            EXIT_FAILURE.store(true, Ordering::Relaxed);
+        }
+        return Ok(Out {
+            json: json!(r),
+            text: String::new(),
+        });
+    }
     if let Cmd::Agent(c) = cli.cmd {
         let (json, text) = agent_cmd::run(&cwd, c)?;
         return Ok(Out { json, text });
@@ -1579,6 +1634,7 @@ fn run(cli: Cli) -> anyhow::Result<Out> {
         | Cmd::Restack { .. }
         | Cmd::Stack(_)
         | Cmd::Workspace(_)
+        | Cmd::BuildLock { .. }
         | Cmd::Space { .. }
         | Cmd::Agent(_)
         | Cmd::Comment(_)

@@ -915,7 +915,17 @@ export interface AgentSettings {
   pr_descriptions?: PrDescriptions
   /** What failing PR checks do: an agent fixes them and pushes the fix (default), or they wait for you. */
   fix_checks?: AgentFixChecks
+  /** How an agent's worktree gets the workspace's build and dependency folders: copy-on-write clones (auto, default), else copies, hard links, or none. */
+  seed?: AgentSeed
+  /** Folders to seed (relative, `*` = one level); unset: git config agentvc.seed, else the usual build folders. */
+  seed_paths?: string[]
+  /** One build at a time in this space on this machine: agents' checks and build tools wait for each other (default off). */
+  build_lock?: boolean
+  /** Build tools that take the build lock in agents' worktrees; unset: cargo, make, bazel, ... */
+  build_commands?: string[]
 }
+
+export type AgentSeed = 'auto' | 'copy' | 'hardlink' | 'off'
 
 export interface WorkspaceAgentSettings {
   workspace: string

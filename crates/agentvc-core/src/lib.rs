@@ -7,6 +7,7 @@ pub mod annotate;
 pub mod blame;
 pub mod bridge;
 pub mod browse;
+pub mod buildlock;
 pub mod bundle;
 pub mod check;
 pub mod checkouts;

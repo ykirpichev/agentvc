@@ -93,6 +93,17 @@ pub fn acquire(
     wait: Duration,
     poll: Duration,
 ) -> Result<std::result::Result<FileLock, Option<Holder>>> {
+    acquire_as(path, wait, poll, None)
+}
+
+/// [`acquire`], naming the holder `command` instead of this process's
+/// command line (a lock taken for a child process, like the build lock).
+pub fn acquire_as(
+    path: &Path,
+    wait: Duration,
+    poll: Duration,
+    command: Option<&str>,
+) -> Result<std::result::Result<FileLock, Option<Holder>>> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).at(dir)?;
     }
@@ -107,7 +118,11 @@ pub fn acquire(
     loop {
         match file.try_lock() {
             Ok(()) => {
-                let text = serde_json::to_string(&Holder::current()).expect("serializes") + "\n";
+                let mut who = Holder::current();
+                if let Some(c) = command {
+                    who.command = c.to_string();
+                }
+                let text = serde_json::to_string(&who).expect("serializes") + "\n";
                 // Best effort: the holder is only for messages.
                 let _ = file
                     .set_len(0)

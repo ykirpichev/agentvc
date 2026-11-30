@@ -166,6 +166,27 @@ pub struct AgentSettings {
     /// itself when its checks pass; default) or `manual` (it waits for you).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fix_checks: Option<String>,
+    /// How an agent's worktree gets the workspace's build and dependency
+    /// folders (`target`, `node_modules`, ...), so its first build is warm:
+    /// `auto` (copy-on-write clones where the filesystem can, else none;
+    /// default), `copy` (else copy them), `hardlink` (else hard-link the
+    /// files) or `off`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<String>,
+    /// The folders to seed, relative to the workspace (`*` matches one
+    /// folder level). Unset: git config `agentvc.seed`, else the usual
+    /// build and dependency folders that git ignores.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed_paths: Option<Vec<String>>,
+    /// One build at a time in this space on this machine: agents' check
+    /// commands and their build tools ([`build_commands`](Self::build_commands))
+    /// wait for each other (default off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_lock: Option<bool>,
+    /// The build tools that take the build lock inside an agent's worktree.
+    /// Unset: [`crate::buildlock::DEFAULT_COMMANDS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_commands: Option<Vec<String>>,
 }
 
 impl AgentSettings {
@@ -188,6 +209,8 @@ const LIVE: &str = "live.md";
 const LIVE_EVERY: Duration = Duration::from_millis(80);
 /// The subdirectory of an agents root that archived agents move to.
 const ARCHIVE: &str = "archive";
+/// Marks an agent whose worktree has had its build folders seeded.
+const SEEDED: &str = "seeded";
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(300);
 const TAIL_LINES: usize = 20;
@@ -453,6 +476,16 @@ pub struct Agent {
     /// Check command run when it stops.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check: Option<String>,
+    /// How its worktree gets the workspace's build folders (the `seed`
+    /// setting); unset is `auto`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seed_paths: Vec<String>,
+    /// Its builds and checks take the space's build lock; these are the
+    /// build tools that do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_lock: Option<Vec<String>>,
     pub machine: String,
     pub state: AgentState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1005,6 +1038,27 @@ fn config(w: &Window, key: &str) -> Option<String> {
 
 /// A length of time in seconds: `30s`, `15m`, `4h`, `14d`, or a bare
 /// number of minutes. `0` means off.
+/// The build tools that take the build lock when a workspace names none.
+pub fn default_build_commands() -> Vec<String> {
+    crate::buildlock::DEFAULT_COMMANDS
+        .iter()
+        .map(|c| c.to_string())
+        .collect()
+}
+
+/// Every value of a multi-valued `git config` key; `None` when unset.
+fn config_all(w: &Window, key: &str) -> Option<Vec<String>> {
+    let v: Vec<String> = w
+        .repo
+        .git(&["config", "--get-all", key], None)
+        .ok()?
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+    (!v.is_empty()).then_some(v)
+}
+
 fn parse_duration(v: &str) -> Option<i64> {
     let v = v.trim();
     let (num, unit) = match v.char_indices().find(|(_, c)| !c.is_ascii_digit()) {
@@ -1092,6 +1146,19 @@ impl AgentSettings {
         if let Some(f) = &self.fix_checks {
             check_choice("fix_checks", f, FIX_CHECKS)?;
         }
+        if let Some(m) = &self.seed {
+            check_choice("seed", m, crate::workspace::SEED_MODES)?;
+        }
+        for p in self.seed_paths.iter().flatten() {
+            let p = p.trim();
+            if p.starts_with('/') || p.split(['/', '\\']).any(|c| c == "..") {
+                return Err(agent_err_with(
+                    "bad_setting",
+                    format!("seed path {p} must stay inside the workspace"),
+                    json!({ "setting": "seed_paths" }),
+                ));
+            }
+        }
         if self.max == Some(0) {
             return Err(agent_err("bad_setting", "max must be at least 1"));
         }
@@ -1119,6 +1186,13 @@ impl AgentSettings {
                 .clone()
                 .or_else(|| under.pr_descriptions.clone()),
             fix_checks: self.fix_checks.clone().or_else(|| under.fix_checks.clone()),
+            seed: self.seed.clone().or_else(|| under.seed.clone()),
+            seed_paths: self.seed_paths.clone().or_else(|| under.seed_paths.clone()),
+            build_lock: self.build_lock.or(under.build_lock),
+            build_commands: self
+                .build_commands
+                .clone()
+                .or_else(|| under.build_commands.clone()),
         }
     }
 }
@@ -1138,6 +1212,11 @@ pub(crate) fn repo_defaults(w: &Window) -> AgentSettings {
         conflicts: config(w, "agentvc.agent-conflicts"),
         pr_descriptions: config(w, "agentvc.agent-pr-descriptions"),
         fix_checks: config(w, "agentvc.agent-fix-checks"),
+        seed: config(w, "agentvc.agent-seed"),
+        // `agentvc.seed` is read where the folders are picked.
+        seed_paths: None,
+        build_lock: config(w, "agentvc.agent-build-lock").map(|v| v == "true"),
+        build_commands: config_all(w, "agentvc.agent-build-command"),
     }
 }
 
@@ -1188,6 +1267,16 @@ pub fn set_settings(
     new: AgentSettings,
 ) -> Result<WorkspaceAgentSettings> {
     let blank = |v: Option<String>| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    // An empty list clears the setting back to the defaults.
+    let blank_list = |v: Option<Vec<String>>| {
+        v.map(|l| {
+            l.iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .filter(|l| !l.is_empty())
+    };
     let new = AgentSettings {
         runner: blank(new.runner),
         command: blank(new.command),
@@ -1201,6 +1290,10 @@ pub fn set_settings(
         conflicts: blank(new.conflicts),
         pr_descriptions: blank(new.pr_descriptions),
         fix_checks: blank(new.fix_checks),
+        seed: blank(new.seed),
+        seed_paths: blank_list(new.seed_paths),
+        build_lock: new.build_lock,
+        build_commands: blank_list(new.build_commands),
     };
     new.validate()?;
     if new.runner.as_deref() == Some("command") && new.command.is_none() {
@@ -1377,9 +1470,7 @@ fn start_inner(
         sandbox: None,
         max: None,
         auto_land: req.auto_land,
-        conflicts: None,
-        pr_descriptions: None,
-        fix_checks: None,
+        ..AgentSettings::default()
     };
     asked.validate()?;
     let eff = asked.over(&w.state.agents).over(&repo_defaults(&w));
@@ -1541,6 +1632,13 @@ fn start_inner(
         model: eff.model.clone(),
         effort: eff.effort.clone(),
         check: eff.check.clone(),
+        seed: eff.seed.clone(),
+        seed_paths: eff.seed_paths.clone().unwrap_or_default(),
+        build_lock: eff.build_lock.unwrap_or(false).then(|| {
+            eff.build_commands
+                .clone()
+                .unwrap_or_else(default_build_commands)
+        }),
         machine: workspace::machine(),
         state: AgentState::Queued,
         worker_pid: None,
@@ -3025,14 +3123,21 @@ fn mark_worktree(wt: &Path, id: &str) {
 /// Check out the agent's branch in its worktree, if that is not done yet:
 /// a new agent, or a landed one taking a follow-up.
 fn prepare_worktree(dir: &Path, a: &Agent) -> Result<()> {
-    if a.worktree.is_dir() {
-        return Ok(());
-    }
     let from = a
         .setup_from
         .clone()
         .or_else(|| dir.ancestors().nth(3).map(Path::to_path_buf))
         .ok_or_else(|| agent_err("no_workspace", "the agent's workspace is gone"))?;
+    if a.worktree.is_dir() {
+        // A resolve agent's worktree is made when it starts; seed it once,
+        // here in the background.
+        if a.conflict.is_some() && !dir.join(SEEDED).exists() {
+            if let Ok(w) = Window::open(&from) {
+                seed_worktree(dir, a, &w, &from);
+            }
+        }
+        return Ok(());
+    }
     let w = Window::open(&from)?;
     let t = Instant::now();
     let _ = update(dir, |a| {
@@ -3049,7 +3154,77 @@ fn prepare_worktree(dir: &Path, a: &Agent) -> Result<()> {
         "line",
         &format!("Made its copy in {:.1}s", t.elapsed().as_secs_f64()),
     );
+    seed_worktree(dir, a, &w, &from);
     Ok(())
+}
+
+/// Give the agent's fresh worktree the workspace's build and dependency
+/// folders (copy-on-write where the filesystem can), so its first build and
+/// install are incremental instead of cold. Never fails the agent: what
+/// could not be seeded is said in its steps.
+fn seed_worktree(dir: &Path, a: &Agent, w: &Window, from: &Path) {
+    let mode = a
+        .seed
+        .as_deref()
+        .and_then(workspace::SeedMode::parse)
+        .unwrap_or_default();
+    let _ = fs::write(dir.join(SEEDED), "");
+    if mode == workspace::SeedMode::Off {
+        return;
+    }
+    let _ = update(dir, |a| {
+        a.last_step = Some("Seeding build folders".into());
+        Ok(())
+    });
+    let seeded = workspace::seed_folders(w, from, &a.worktree, mode, &a.seed_paths);
+    if seeded.is_empty() {
+        return;
+    }
+    let done: Vec<&workspace::Seeded> = seeded.iter().filter(|s| s.how != "skipped").collect();
+    let skipped: Vec<&workspace::Seeded> = seeded.iter().filter(|s| s.how == "skipped").collect();
+    if !done.is_empty() {
+        let ms: u128 = done.iter().map(|s| s.millis).sum();
+        let copied: u64 = done.iter().map(|s| s.bytes_copied).sum();
+        let hows: Vec<&str> = {
+            let mut h: Vec<&str> = done.iter().map(|s| s.how.as_str()).collect();
+            h.sort_unstable();
+            h.dedup();
+            h
+        };
+        add_step(
+            dir,
+            "line",
+            &format!(
+                "Seeded {} from the workspace in {:.1}s ({}{})",
+                done.iter()
+                    .map(|s| s.path.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                ms as f64 / 1000.0,
+                hows.join(", "),
+                if copied > 0 {
+                    format!(", {} MB copied", copied / (1024 * 1024))
+                } else {
+                    String::new()
+                }
+            ),
+        );
+    }
+    if !skipped.is_empty() {
+        add_step(
+            dir,
+            "line",
+            &format!(
+                "Not seeded: {} ({})",
+                skipped
+                    .iter()
+                    .map(|s| s.path.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                skipped[0].reason.as_deref().unwrap_or("")
+            ),
+        );
+    }
 }
 
 fn remove_worktree(w: &Window, a: &Agent) {
@@ -3905,9 +4080,24 @@ fn turn_command(a: &Agent, dir: &Path, exe: &Path, prompt: &str) -> Command {
             c
         }
     };
+    if let Some(tools) = &a.build_lock {
+        // The agent's own builds take the space's build lock too: shims for
+        // its build tools go first on its PATH.
+        let shims = dir.join("bin");
+        if crate::buildlock::write_shims(&shims, exe, tools).is_ok_and(|m| !m.is_empty()) {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            let mut dirs = vec![shims.clone()];
+            dirs.extend(std::env::split_paths(&path).filter(|p| *p != shims));
+            if let Ok(p) = std::env::join_paths(dirs) {
+                cmd.env("PATH", p).env(crate::buildlock::ENV_SHIMS, &shims);
+            }
+        }
+        cmd.env(crate::agent_setup::ENV_BUILD_TOOLS, tools.join(","));
+    }
     cmd.current_dir(&a.worktree)
         .env(ENV_DIR, dir)
         .env("AGENTVC_AGENT", &a.id)
+        .env("AGENTVC_BIN", exe)
         .env(crate::agent_setup::ENV_WORKTREE, &a.worktree)
         // `ask_human` waits for a person, which can take hours.
         .env("MCP_TOOL_TIMEOUT", "86400000")
@@ -4226,9 +4416,35 @@ fn commit_review_in(dir: &Path, name: &str, message: &str) -> Result<Review> {
 /// `child_pid` so that stopping the agent stops the check too.
 fn run_check(dir: &Path, a: &Agent, command: &str) -> CheckResult {
     let t = Instant::now();
+    // One build at a time in the space, when the workspace asks for it.
+    let _held = match a
+        .build_lock
+        .as_ref()
+        .and_then(|_| Window::open(&a.worktree).ok())
+    {
+        Some(w) => {
+            let path = crate::buildlock::lock_path(&w);
+            let label = format!("{}: check {command}", a.id);
+            crate::buildlock::hold(&path, &label, None, |h, _| {
+                let who = h
+                    .map(|h| format!(" (held by {})", h.describe()))
+                    .unwrap_or_default();
+                let _ = update(dir, |a| {
+                    a.last_step = Some(format!("Waiting for the build lock{who}"));
+                    Ok(())
+                });
+            })
+            .ok()
+        }
+        None => None,
+    };
     let mut cmd = Command::new("sh");
     cmd.arg("-c")
         .arg(command)
+        .env(
+            crate::buildlock::ENV_HELD,
+            if _held.is_some() { "1" } else { "" },
+        )
         .current_dir(&a.worktree)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -4874,10 +5090,15 @@ mod tests {
                 conflicts: None,
                 pr_descriptions: None,
                 fix_checks: None,
+                seed: None,
+                seed_paths: Some(vec![" ".into()]),
+                build_lock: None,
+                build_commands: None,
             },
         )
         .unwrap();
         assert_eq!(s.settings.model, None, "blank clears");
+        assert_eq!(s.settings.seed_paths, None, "an empty list clears");
         // It survives stack edits and is part of the workspace's info.
         let mut w = Window::open(&work).unwrap();
         fs::write(work.join("d.txt"), "d\n").unwrap();
@@ -6296,6 +6517,160 @@ echo '{"type":"result","total_cost_usd":0.1,"num_turns":2,"is_error":false,"resu
             ]
         );
         assert!(live_text(&dir).is_none(), "nothing streams once it stopped");
+    }
+
+    /// A workspace with an ignored `target/` holding a build output.
+    fn with_build_folder(work: &Path) {
+        let exclude = PathBuf::from(git(work, &["rev-parse", "--git-common-dir"]).trim());
+        let exclude = if exclude.is_absolute() {
+            exclude
+        } else {
+            work.join(exclude)
+        }
+        .join("info");
+        fs::create_dir_all(&exclude).unwrap();
+        fs::write(exclude.join("exclude"), "target/\n").unwrap();
+        fs::create_dir_all(work.join("target/debug")).unwrap();
+        fs::write(work.join("target/debug/app"), "built\n").unwrap();
+    }
+
+    fn seed_with(work: &Path, mode: &str) {
+        set_settings(
+            work,
+            None,
+            AgentSettings {
+                seed: Some(mode.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn agent_worktrees_start_with_the_workspaces_build_folders() {
+        let (_t, work) = repo();
+        with_build_folder(&work);
+        seed_with(&work, "copy");
+        let a = start_inline(
+            &work,
+            req("Warm", "test -f target/debug/app && echo warm > w.txt"),
+        );
+        assert_eq!(a.state, AgentState::Ready, "{a:?}");
+        assert_eq!(
+            fs::read_to_string(a.worktree.join("w.txt")).unwrap(),
+            "warm\n"
+        );
+        // The build output is the agent's own copy, never committed.
+        assert_eq!(a.result.as_ref().unwrap().files, 1);
+        fs::write(a.worktree.join("target/debug/app"), "rebuilt\n").unwrap();
+        assert_eq!(
+            fs::read_to_string(work.join("target/debug/app")).unwrap(),
+            "built\n"
+        );
+        let dir = agent_dir(&work, &a.id).unwrap();
+        let said: Vec<String> = steps(&dir, 50).into_iter().map(|s| s.text).collect();
+        assert!(
+            said.iter().any(|t| t.starts_with("Seeded target")),
+            "{said:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hardlink_seeding_shares_files_and_off_seeds_nothing() {
+        use std::os::unix::fs::MetadataExt;
+        let (_t, work) = repo();
+        with_build_folder(&work);
+        seed_with(&work, "hardlink");
+        let a = start_inline(&work, req("Linked", "true"));
+        let ino = |p: &Path| fs::metadata(p).unwrap().ino();
+        let theirs = a.worktree.join("target/debug/app");
+        // A copy-on-write filesystem clones instead; either way it is there.
+        assert!(theirs.exists());
+        if !crate::view::reflinks_supported(&a.worktree).is_ok() && !cfg!(target_os = "macos") {
+            assert_eq!(ino(&theirs), ino(&work.join("target/debug/app")));
+        }
+
+        seed_with(&work, "off");
+        let b = start_inline(&work, req("Cold", "true"));
+        assert!(!b.worktree.join("target").exists());
+        assert_eq!(
+            set_settings(
+                &work,
+                None,
+                AgentSettings {
+                    seed_paths: Some(vec!["../elsewhere".into()]),
+                    ..Default::default()
+                }
+            )
+            .unwrap_err()
+            .code(),
+            "bad_setting"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn with_the_build_lock_on_checks_wait_and_build_tools_are_wrapped() {
+        let (_t, work) = repo();
+        set_settings(
+            &work,
+            None,
+            AgentSettings {
+                build_lock: Some(true),
+                build_commands: Some(vec!["mytool".into()]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        // The runner sees a shim for its build tool first on PATH, and the
+        // guard hook hears which tools take the lock.
+        let a = start(
+            &work,
+            &StartRequest {
+                exe: PathBuf::from("true"),
+                check: Some("echo checked".into()),
+                ..req(
+                    "Build",
+                    "command -v mytool > which.txt; echo \"$AGENTVC_BUILD_TOOLS\" > tools.txt",
+                )
+            },
+        )
+        .unwrap();
+        assert_eq!(a.build_lock.as_deref(), Some(&["mytool".to_string()][..]));
+        let dir = agent_dir(&work, &a.id).unwrap();
+        // Someone else is building: the check waits for them.
+        let w = Window::open(&work).unwrap();
+        let path = crate::buildlock::lock_path(&w);
+        let held = crate::buildlock::hold(&path, "someone: make", None, |_, _| {}).unwrap();
+        let d = dir.clone();
+        let worker = std::thread::spawn(move || work_inline(&d));
+        let t = Instant::now();
+        loop {
+            let now = read_agent(&dir).unwrap();
+            if now
+                .last_step
+                .as_deref()
+                .is_some_and(|s| s.starts_with("Waiting for the build lock"))
+            {
+                break;
+            }
+            assert!(t.elapsed() < Duration::from_secs(20), "{now:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(read_agent(&dir).unwrap().tests.is_none());
+        drop(held);
+        let a = worker.join().unwrap();
+        assert_eq!(a.state, AgentState::Ready, "{a:?}");
+        assert!(a.tests.as_ref().unwrap().passed);
+        let which = fs::read_to_string(a.worktree.join("which.txt")).unwrap();
+        assert_eq!(which.trim(), dir.join("bin/mytool").to_string_lossy());
+        assert_eq!(
+            fs::read_to_string(a.worktree.join("tools.txt"))
+                .unwrap()
+                .trim(),
+            "mytool"
+        );
     }
 
     #[test]

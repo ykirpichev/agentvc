@@ -112,6 +112,9 @@ pub struct ForkStats {
     /// files are not walked, so not counted in `files`.
     #[serde(skip_serializing_if = "is_zero")]
     pub cloned_dirs: u64,
+    /// Files hard-linked by [`link_dir`].
+    #[serde(skip_serializing_if = "is_zero")]
+    pub linked: u64,
     pub millis: u128,
 }
 
@@ -138,6 +141,51 @@ pub fn fork_dir(src: &Path, dst: &Path, copy_only: bool) -> Result<ForkStats> {
     copy_tree(src, dst, &mut stats, true, copy_only)?;
     stats.millis = start.elapsed().as_millis();
     Ok(stats)
+}
+
+/// Mirror directory `src` into a new directory `dst` with hard links to its
+/// files (symlinks are recreated, folders made). Instant and free of disk,
+/// but the two share each file: one rewritten in place changes in both.
+/// Files that can't be linked (another filesystem) are copied.
+pub fn link_dir(src: &Path, dst: &Path) -> Result<ForkStats> {
+    let start = Instant::now();
+    let mut stats = ForkStats::default();
+    fs::create_dir_all(dst).at(dst)?;
+    link_tree(src, dst, &mut stats)?;
+    stats.millis = start.elapsed().as_millis();
+    Ok(stats)
+}
+
+fn link_tree(src: &Path, dst: &Path, stats: &mut ForkStats) -> Result<()> {
+    for entry in fs::read_dir(src).at(src)? {
+        let entry = entry.at(src)?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        let ft = entry.file_type().at(&from)?;
+        if ft.is_symlink() {
+            let target = fs::read_link(&from).at(&from)?;
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&target, &to).at(&to)?;
+            #[cfg(not(unix))]
+            fs::write(&to, target.to_string_lossy().as_bytes()).at(&to)?;
+            stats.symlinks += 1;
+        } else if ft.is_dir() {
+            fs::create_dir(&to).at(&to)?;
+            stats.dirs += 1;
+            link_tree(&from, &to, stats)?;
+            let perms = fs::metadata(&from).at(&from)?.permissions();
+            fs::set_permissions(&to, perms).at(&to)?;
+        } else if ft.is_file() {
+            if fs::hard_link(&from, &to).is_ok() {
+                stats.linked += 1;
+            } else {
+                stats.bytes_copied += fs::copy(&from, &to).at(&to)?;
+                stats.copied += 1;
+            }
+            stats.files += 1;
+        }
+    }
+    Ok(())
 }
 
 fn copy_tree(
