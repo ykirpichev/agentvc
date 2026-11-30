@@ -1,6 +1,6 @@
 {
   "name": "agentvc",
-  "version": "0.2.10",
+  "version": "0.2.11",
   "description": "Agent-first version control for Claude Code: work on the stack (one branch per PR) and answer review comments over MCP, snapshot every edit into an agentvc attempt, and fork, compare and promote attempts with slash commands.",
   "author": { "name": "agentvc" },
   "homepage": "https://github.com/ykirpichev/agentvc",
