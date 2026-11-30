@@ -29,6 +29,9 @@ use serde_json::{json, Map, Value};
 
 /// Environment variable holding the agent's worktree, for [`guard`].
 pub const ENV_WORKTREE: &str = "AGENTVC_WORKTREE";
+/// Environment variable naming the build tools that take the build lock
+/// (comma-separated), for [`guard`]; unset when the lock is off.
+pub const ENV_BUILD_TOOLS: &str = "AGENTVC_BUILD_TOOLS";
 
 /// The rules agentvc adds to every Claude Code agent, in words.
 pub const GUARD_RAILS: &[&str] = &[
@@ -409,7 +412,13 @@ fn resolve(base: &Path, p: &Path) -> PathBuf {
 pub fn guard(input: &Value, worktree: &Path) -> Option<String> {
     let ti = input.get("tool_input")?;
     if let Some(cmd) = ti.get("command").and_then(Value::as_str) {
-        return vcs_command(cmd);
+        let tools: Vec<String> = std::env::var(ENV_BUILD_TOOLS)
+            .unwrap_or_default()
+            .split(',')
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+        return vcs_command(cmd).or_else(|| unlocked_build(cmd, &tools));
     }
     let path = ["file_path", "notebook_path", "path"]
         .iter()
@@ -481,6 +490,30 @@ committed for you when you stop, and the person opens the PRs after landing your
     None
 }
 
+/// Why a shell command that runs a build tool without the build lock must be
+/// refused, when the workspace turned the lock on. The shims on the agent's
+/// `PATH` take the lock too, but a shell profile that puts the real tool
+/// first would get around them, so Claude Code is asked to say it.
+pub fn unlocked_build(cmd: &str, tools: &[String]) -> Option<String> {
+    if tools.is_empty() || cmd.contains("build-lock") {
+        return None;
+    }
+    let hit = cmd
+        .split(['\n', ';', '&', '|', '(', ')'])
+        .find_map(|part| {
+            let first = part
+                .split_whitespace()
+                .find(|w| !w.contains('=') && *w != "command" && *w != "exec" && *w != "time")?;
+            let name = first.rsplit('/').next().unwrap_or(first);
+            tools.iter().any(|t| t == name).then(|| name.to_string())
+        })?;
+    Some(format!(
+        "This workspace runs one build at a time on this machine (agentvc's build lock), and {hit} is one of its \
+build tools. Run the same command through the lock: \"$AGENTVC_BIN\" build-lock -- {cmd}  \
+(for a compound command: \"$AGENTVC_BIN\" build-lock -- sh -c '...'). It waits for other agents' builds, then runs it."
+    ))
+}
+
 /// The hook's answer to Claude Code for a refused call.
 pub fn guard_deny(reason: &str) -> Value {
     json!({
@@ -495,6 +528,17 @@ pub fn guard_deny(reason: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unlocked_builds_are_sent_through_the_lock() {
+        let tools = vec!["cargo".to_string(), "make".to_string()];
+        assert!(unlocked_build("cargo test --workspace", &tools).is_some());
+        assert!(unlocked_build("cd crates && RUST_LOG=1 cargo build", &tools).is_some());
+        assert!(unlocked_build("~/.cargo/bin/cargo check", &tools).is_some());
+        assert!(unlocked_build("\"$AGENTVC_BIN\" build-lock -- cargo test", &tools).is_none());
+        assert!(unlocked_build("ls target && cat Makefile", &tools).is_none());
+        assert!(unlocked_build("cargo test", &[]).is_none());
+    }
 
     #[test]
     fn guard_keeps_edits_in_the_worktree() {

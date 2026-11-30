@@ -228,6 +228,10 @@ agentvc workspace agents --clear                           # back to the default
 | `max` | number | agents working at once in this workspace; the rest wait |
 | `auto_land` | `true` (default), `false` | land finished work with passing checks by itself, or wait for Land |
 | `fix_checks` | `agent` (default), `manual` | when a submitted branch's PR checks fail, an agent fixes them and the fix is pushed by itself, or they wait for you |
+| `seed` | `auto` (default), `copy`, `hardlink`, `off` | how a new agent's worktree gets the workspace's build and dependency folders (below) |
+| `seed_paths` | folders | which folders to seed (`--seed-path`, repeatable); unset: git config `agentvc.seed`, else the usual build folders |
+| `build_lock` | `true`, `false` (default) | one build at a time in this space on this machine (below) |
+| `build_commands` | programs | build tools that take the lock in agents' worktrees (`--build-command`, repeatable); unset: `cargo make gmake bazel bazelisk buck2 gradle mvn ninja xcodebuild` |
 
 They are kept in the workspace's `stack.json`, so `stack submit` publishes
 them with the workspace and other machines see them. A start can override
@@ -236,6 +240,65 @@ for this agent" in the UI). Unset fields fall back to the repo's
 `git config` below, then the defaults. (Through a hosted service, now
 paused, nobody can set `command` or `check` (`remote_shell_off`) or choose
 `bypass` (`remote_bypass_off`), even with `--allow-remote-agents`.)
+
+### Warm builds
+
+An agent's worktree is a fresh checkout, so without help its first build and
+install start cold: in a monorepo that can be most of the agent's time. Each
+new agent worktree (and a landed agent's fresh one for a follow-up, and a
+resolve or fix agent's) is seeded from its workspace's checkout with the same
+folders `agentvc workspace new` seeds ([spaces.md](spaces.md#cheap-workspaces)):
+`target`, `node_modules` (also in packages one and two levels down), `.venv`,
+`build`, `dist`, `.next`, `.turbo`, `.gradle` and friends, when they exist and
+git ignores them, or the folders you name.
+
+| `seed` | With copy-on-write (APFS, btrfs, XFS) | Without (ext4, NTFS) |
+| --- | --- | --- |
+| `auto` (default) | `clonefile` / reflinks: seconds, no extra disk | not seeded; the agent's steps say so |
+| `copy` | same | byte-by-byte copy (disk and time grow with the folder) |
+| `hardlink` | same | hard links: instant and free, but the folders share files, so a tool that rewrites a file in place (rather than writing a new one) changes the workspace's copy too |
+| `off` | nothing | nothing |
+
+The agent's conversation shows what was seeded and how long it took
+("Seeded target, node_modules from the workspace in 0.4s (reflink)").
+Tracked files are never seeded, so Git LFS files come from the checkout
+as usual: worktrees share the repo's LFS object store, so their files are
+not downloaded again.
+
+```sh
+agentvc workspace agents --seed copy --seed-path target --seed-path 'packages/*/node_modules'
+```
+
+### One build at a time (build lock)
+
+Some builds can't run twice on one machine, or two at once would starve
+each other. With `build_lock` on, agents of the space take turns:
+
+- the check command runs holding the space's build lock;
+- inside the agent's worktree the build tools in `build_commands` go through
+  the lock too: small shims first on the agent's `PATH` run
+  `agentvc build-lock -- <tool> ...`, for every runner; for Claude Code the
+  guard hook also asks the agent to wrap a build it runs directly
+  (`"$AGENTVC_BIN" build-lock -- cargo test`), in case its shell profile puts
+  the real tool first on `PATH`;
+- a waiting agent shows "Waiting for the build lock (held by ...)".
+
+The lock is per space and per machine (`$AGENTVC_HOME/build-locks/<space
+id>.lock`), so it covers every checkout folder and agent worktree of the
+repo on this machine. It is an OS file lock, released the moment its holder
+exits or is killed. Commands run under it get `AGENTVC_BUILD_LOCK_HELD=1`,
+so a build tool started by another (`make` running `cargo`) doesn't wait
+for itself. You can share it from your own terminal or scripts:
+
+```sh
+agentvc workspace agents --build-lock true --build-command bazel --build-command make
+agentvc build-lock -- bazel build //...      # waits for agents' builds, then runs
+agentvc build-lock --status                  # who holds it
+agentvc build-lock --wait 600 -- make        # give up after 10 minutes (code build_lock_busy)
+```
+
+Package managers and dev servers are not in the defaults: a long-running
+`npm run dev` would hold the lock for as long as it runs.
 
 ### Your setup and what agents may do
 
@@ -274,7 +337,9 @@ Repo-wide defaults and the machine's cap:
 | --- | --- | --- |
 | `agentvc.agent-check` | none | check command run when an agent stops, e.g. `cargo test --workspace` |
 | `agentvc.agent-effort` | none | effort level: `--effort` for Claude Code, `model_reasoning_effort` for Codex |
-| `agentvc.agent-runner`, `-model`, `-permissions`, `-sandbox`, `-command`, `-auto-land`, `-fix-checks` | | defaults for the workspace settings above |
+| `agentvc.agent-runner`, `-model`, `-permissions`, `-sandbox`, `-command`, `-auto-land`, `-fix-checks`, `-seed`, `-build-lock` | | defaults for the workspace settings above |
+| `agentvc.agent-build-command` | | multi-valued: default build tools that take the build lock |
+| `agentvc.seed` | | multi-valued: default folders to seed into new workspaces and agent worktrees |
 | `agentvc.agent-editor-wait` | 10 | minutes failing checks wait for the agent open in your editor on the branch to take them before a fix agent starts |
 | `agentvc.agent-fix-checks-tries` | 3 | fix agents a PR gets by itself, over all its pushes, before failing checks wait for you |
 | `agentvc.agents-max` | 8 | safety cap: agents working at once on this machine across all workspaces and repos (slots in `$AGENTVC_HOME/agent-slots`, default `~/.agentvc`); the rest wait as `queued` |
@@ -325,5 +390,6 @@ says how to allow it.
 `branch_moved`, `agent_closed`, `not_an_agent`, `remote_agents_off`,
 `bad_setting`, `command_required`, `remote_shell_off`, `message_required`,
 `bad_branch`, `branch_exists`, `nothing_to_commit`, `landing_queued`,
-`land_incomplete`; a failed landing also passes on the stack's codes
+`land_incomplete`, `build_lock_busy` (`build-lock --wait` ran out),
+`command_failed` (`build-lock` could not start the command); a failed landing also passes on the stack's codes
 (`branch_missing`, `conflict`, `dirty_worktree`, ...).

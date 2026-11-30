@@ -1,7 +1,7 @@
 // Agents in plain words: one state each, shown as one dot and a few words,
 // and the order of the "Needs you" list. Shared by every surface.
 
-import type { Agent, AgentConflicts, AgentFixChecks, PrDescriptions, AgentPermissions, AgentRunner, AgentSettings, AgentState, Resolving } from '../api/types'
+import type { Agent, AgentConflicts, AgentFixChecks, AgentSeed, PrDescriptions, AgentPermissions, AgentRunner, AgentSettings, AgentState, Resolving } from '../api/types'
 
 export type AgentTone = 'ask' | 'bad' | 'ok' | 'run' | 'mute'
 
@@ -99,6 +99,19 @@ export const CONFLICT_WORDS: Record<AgentConflicts, string> = {
   agent: 'An agent resolves them, you review',
   manual: 'Stop and let me resolve them',
 }
+
+export const SEED_WORDS: Record<AgentSeed, string> = {
+  auto: 'Copy-on-write clones where the disk can',
+  copy: 'Clones, else full copies',
+  hardlink: 'Clones, else hard links',
+  off: 'None (cold builds)',
+}
+
+/** Build folders seeded when neither the workspace nor git config names any. */
+export const DEFAULT_SEED_PATHS = 'target, node_modules, */node_modules, .venv, build, dist, .next, .turbo, .gradle, …'
+
+/** Build tools that take the build lock when the workspace names none. */
+export const DEFAULT_BUILD_COMMANDS = 'cargo, make, bazel, bazelisk, buck2, gradle, mvn, ninja, xcodebuild'
 
 export const FIX_CHECKS_WORDS: Record<AgentFixChecks, string> = {
   agent: 'An agent fixes them and pushes',
@@ -247,5 +260,7 @@ export function settingsLine(s: AgentSettings | undefined): string {
   if (s?.auto_land === false) parts.push('lands when you click Land')
   if (s?.conflicts === 'manual') parts.push('you resolve conflicts')
   if (s?.fix_checks === 'manual') parts.push('you fix failing checks')
+  if (s?.seed === 'off') parts.push('cold builds')
+  if (s?.build_lock) parts.push('one build at a time')
   return parts.join(' · ')
 }

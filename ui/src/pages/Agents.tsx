@@ -6,7 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type Reac
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
 import { api } from '../api/client'
 import { useLive, useStreamingText } from '../api/live'
-import type { Agent, AgentConflicts, AgentFixChecks, AgentStep, AgentList, AgentPermissions, AgentRunner, AgentSettings, PrDescriptions, ToolModel } from '../api/types'
+import type { Agent, AgentConflicts, AgentFixChecks, AgentSeed, AgentStep, AgentList, AgentPermissions, AgentRunner, AgentSettings, PrDescriptions, ToolModel } from '../api/types'
 import { useResource } from '../api/useResource'
 import { BrowseCode } from '../components/BrowseCode'
 import { ErrorNote, Skeleton } from '../components/bits'
@@ -14,7 +14,7 @@ import { Markdown } from '../components/Markdown'
 import { AgentSteps } from '../components/AgentSteps'
 import { useThreads } from '../core/comments'
 import { useToast } from '../components/Toaster'
-import { agentLink, agentState, agentsOn, canFollowUp, CLAUDE_MODELS, CONFLICT_WORDS, FIX_CHECKS_WORDS, PR_DESCRIPTION_WORDS, DEFAULT_PERMISSIONS, effortLabel, modelLabel, needsYou, PERMISSION_CHIP, PERMISSION_HELP, PERMISSION_WORDS, PERMISSIONS_LINK, resultWords, RUNNER_EFFORTS, RUNNER_MODELS, RUNNER_WORDS, settingsLine, TOOL_MODEL_HOME, working } from '../core/agents'
+import { agentLink, agentState, agentsOn, canFollowUp, CLAUDE_MODELS, CONFLICT_WORDS, DEFAULT_BUILD_COMMANDS, DEFAULT_SEED_PATHS, FIX_CHECKS_WORDS, SEED_WORDS, PR_DESCRIPTION_WORDS, DEFAULT_PERMISSIONS, effortLabel, modelLabel, needsYou, PERMISSION_CHIP, PERMISSION_HELP, PERMISSION_WORDS, PERMISSIONS_LINK, resultWords, RUNNER_EFFORTS, RUNNER_MODELS, RUNNER_WORDS, settingsLine, TOOL_MODEL_HOME, working } from '../core/agents'
 import { ChipMenu, type MenuEntry } from '../components/ChipMenu'
 import { Icon } from '../components/Icon'
 import { branchLink } from '../core/links'
@@ -1149,6 +1149,50 @@ export function AgentSettingsForm({ workspace }: { workspace: string }) {
           </Select>
         </Setting>
         <Setting
+          id={id('seed')}
+          name="Warm builds"
+          help="A new agent's copy starts with this workspace's build and dependency folders (target, node_modules, ...), so its first build and install are incremental. Copy-on-write clones cost no disk and take moments on APFS (Mac), btrfs and XFS. Hard links are free everywhere, but a tool that rewrites a file in place changes this workspace's copy too."
+        >
+          <Select id={id('seed')} value={s.seed ?? ''} disabled={!steer} onChange={(v) => set({ seed: (v || undefined) as AgentSeed | undefined })}>
+            <option value="">Default ({SEED_WORDS[defaults.seed ?? 'auto']})</option>
+            {(Object.keys(SEED_WORDS) as AgentSeed[]).map((c) => (
+              <option key={c} value={c}>
+                {SEED_WORDS[c]}
+              </option>
+            ))}
+          </Select>
+        </Setting>
+        {(s.seed ?? defaults.seed) !== 'off' && (
+          <Setting id={id('seed_paths')} name="Build folders" help="Folders to seed, relative to the workspace, separated by commas. * matches one folder level (packages/*/node_modules). Only folders git ignores or doesn't track are seeded.">
+            <ListInput id={id('seed_paths')} value={s.seed_paths} disabled={!steer} onChange={(v) => set({ seed_paths: v })} placeholder={defaults.seed_paths?.join(', ') ?? DEFAULT_SEED_PATHS} />
+          </Setting>
+        )}
+        <Setting
+          id={id('build_lock')}
+          name="One build at a time"
+          help={
+            <>
+              Agents of this space on this machine take turns: their check commands and build tools wait while another one builds. For build systems that can't run twice at once or need the whole machine. People and scripts can join in with <code>agentvc build-lock -- make</code>.
+            </>
+          }
+        >
+          <Select
+            id={id('build_lock')}
+            value={s.build_lock === undefined ? '' : s.build_lock ? 'on' : 'off'}
+            disabled={!steer}
+            onChange={(v) => set({ build_lock: v === '' ? undefined : v === 'on' })}
+          >
+            <option value="">Default ({defaults.build_lock ? 'on' : 'off'})</option>
+            <option value="on">On</option>
+            <option value="off">Off</option>
+          </Select>
+        </Setting>
+        {(s.build_lock ?? defaults.build_lock) && (
+          <Setting id={id('build_commands')} name="Build tools" help="Programs that take the lock in an agent's copy, separated by commas. The check command always does.">
+            <ListInput id={id('build_commands')} value={s.build_commands} disabled={!steer} onChange={(v) => set({ build_commands: v })} placeholder={defaults.build_commands?.join(', ') ?? DEFAULT_BUILD_COMMANDS} />
+          </Setting>
+        )}
+        <Setting
           id={id('pr_descriptions')}
           name="PR descriptions"
           help="What Submit writes on GitHub. An agent (the runner above) reads the diff, commits and conversation and writes the title and a full description, again only when the code changes; your edits are kept. Plain: agentvc's own summary. Without a working runner it falls back to plain."
@@ -1177,6 +1221,33 @@ export function AgentSettingsForm({ workspace }: { workspace: string }) {
       )}
     </form>
     </details>
+  )
+}
+
+/** A comma-separated list setting. The text is kept as typed; the list follows it. */
+function ListInput({ id, value, onChange, disabled, placeholder }: { id: string; value: string[] | undefined; onChange: (v: string[] | undefined) => void; disabled: boolean; placeholder: string }) {
+  const parse = (t: string) => {
+    const items = t
+      .split(',')
+      .map((x) => x.trim())
+      .filter(Boolean)
+    return items.length ? items : undefined
+  }
+  const shown = (value ?? []).join(', ')
+  const [text, setText] = useState(shown)
+  // Follow outside changes (Cancel, a refresh), not our own typing.
+  if ((parse(text) ?? []).join(', ') !== shown) setText(shown)
+  return (
+    <input
+      id={id}
+      value={text}
+      disabled={disabled}
+      placeholder={placeholder}
+      onChange={(e) => {
+        setText(e.target.value)
+        onChange(parse(e.target.value))
+      }}
+    />
   )
 }
 

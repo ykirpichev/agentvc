@@ -11,6 +11,7 @@ use clap::{Subcommand, ValueEnum};
 use serde_json::{json, Value};
 
 #[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)] // parsed once per run
 pub enum WorkspaceCmd {
     /// List every workspace of this repo (each worktree) with its stack,
     /// activity and pending edits.
@@ -76,6 +77,29 @@ pub enum WorkspaceCmd {
         /// itself) or manual (it waits for you). Needs `agentvcd` running.
         #[arg(long)]
         fix_checks: Option<String>,
+        /// How an agent's worktree gets this workspace's build and
+        /// dependency folders, so its first build is warm: auto (default:
+        /// copy-on-write clones where the filesystem can, e.g. APFS, btrfs,
+        /// XFS; else none), copy (else copy them), hardlink (else hard-link
+        /// the files) or off.
+        #[arg(long)]
+        seed: Option<String>,
+        /// A folder to seed into agents' worktrees, relative to the
+        /// workspace (`*` matches one folder level). Repeatable; replaces
+        /// the defaults (git config agentvc.seed, else target, node_modules,
+        /// .venv, build, dist, ...). `--seed-path ""` clears it.
+        #[arg(long = "seed-path", value_name = "PATH")]
+        seed_paths: Vec<String>,
+        /// One build at a time in this space on this machine: agents' check
+        /// commands and build tools wait for each other: true or false
+        /// (default false). See `agentvc build-lock --help`.
+        #[arg(long)]
+        build_lock: Option<bool>,
+        /// A build tool that takes the build lock in agents' worktrees.
+        /// Repeatable; replaces the defaults (cargo, make, bazel, bazelisk,
+        /// buck2, gradle, mvn, ninja, xcodebuild). `--build-command ""` clears it.
+        #[arg(long = "build-command", value_name = "PROGRAM")]
+        build_commands: Vec<String>,
         /// Clear every setting first (then apply any given here).
         #[arg(long)]
         clear: bool,
@@ -135,7 +159,9 @@ pub enum WorkspaceCmd {
         #[arg(long)]
         space: Option<String>,
         /// auto: copy-on-write clones of build/dependency folders when the
-        /// filesystem can, else none; copy: copy them anyway; off: none.
+        /// filesystem can, else none; copy: copy them anyway; hardlink:
+        /// hard-link their files instead (free, but in-place rewrites reach
+        /// this workspace's copy); off: none.
         #[arg(long, value_enum, default_value = "auto")]
         seed: SeedArg,
         /// Seed these folders (relative; `*` matches one level) instead of
@@ -187,6 +213,7 @@ pub enum SpaceCmd {
 pub enum SeedArg {
     Auto,
     Copy,
+    Hardlink,
     Off,
 }
 
@@ -371,6 +398,7 @@ pub fn run(cwd: &Path, cmd: WorkspaceCmd) -> anyhow::Result<(Value, String)> {
                 seed: match seed {
                     SeedArg::Auto => workspace::SeedMode::Auto,
                     SeedArg::Copy => workspace::SeedMode::Copy,
+                    SeedArg::Hardlink => workspace::SeedMode::Hardlink,
                     SeedArg::Off => workspace::SeedMode::Off,
                 },
                 seed_paths,
@@ -421,9 +449,14 @@ pub fn run(cwd: &Path, cmd: WorkspaceCmd) -> anyhow::Result<(Value, String)> {
             conflicts,
             pr_descriptions,
             fix_checks,
+            seed,
+            seed_paths,
+            build_lock,
+            build_commands,
             clear,
         } => {
             use agentvc_core::agent::{self, AgentSettings};
+            let list = |v: Vec<String>| (!v.is_empty()).then_some(v);
             let given = AgentSettings {
                 runner,
                 command,
@@ -437,6 +470,10 @@ pub fn run(cwd: &Path, cmd: WorkspaceCmd) -> anyhow::Result<(Value, String)> {
                 conflicts,
                 pr_descriptions,
                 fix_checks,
+                seed,
+                seed_paths: list(seed_paths),
+                build_lock,
+                build_commands: list(build_commands),
             };
             let r = if clear || !given.is_empty() {
                 let base = if clear {
@@ -495,6 +532,28 @@ pub fn run(cwd: &Path, cmd: WorkspaceCmd) -> anyhow::Result<(Value, String)> {
             text.push_str(&format!(
                 "\n  fix checks   {}",
                 or(&eff.fix_checks, agent::FIX_CHECKS[0])
+            ));
+            text.push_str(&format!(
+                "\n  seed         {}{}",
+                or(&eff.seed, "auto"),
+                match &eff.seed_paths {
+                    Some(p) => format!(" ({})", p.join(", ")),
+                    None => " (git config agentvc.seed, else the usual build folders)".into(),
+                }
+            ));
+            text.push_str(&format!(
+                "\n  build lock   {}",
+                if eff.build_lock.unwrap_or(false) {
+                    format!(
+                        "on ({})",
+                        eff.build_commands
+                            .clone()
+                            .unwrap_or_else(agent::default_build_commands)
+                            .join(", ")
+                    )
+                } else {
+                    "off".into()
+                }
             ));
             (json!(r), text)
         }

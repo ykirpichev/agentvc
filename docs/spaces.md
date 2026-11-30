@@ -39,7 +39,7 @@ space agentvc (s3f9a01c2, github.com/ykirpichev/agentvc)
 | `agentvc space ls` | Every space with a checkout on this machine |
 | `agentvc space name [NAME] [--reset]` | Show or set the space's name; the id never changes |
 | `agentvc space join [KEY\|none] [--reset]` | Show or change which space this checkout belongs to (was `workspace space`, which still works) |
-| `agentvc workspace new DIR [--clone [--space KEY]] [--name N] [--seed auto\|copy\|off] [--seed-path P]` | Make a workspace cheaply (below) and print the space it joined |
+| `agentvc workspace new DIR [--clone [--space KEY]] [--name N] [--seed auto\|copy\|hardlink\|off] [--seed-path P]` | Make a workspace cheaply (below) and print the space it joined |
 | `agentvc workspace ls` | Every workspace of the space with its stack, folder and machine |
 | `agentvc workspace prune [--yes] [--all]` | Remove coding tools' leftover agent worktrees that hold no work (below); without `--yes` it only lists them |
 
@@ -104,7 +104,9 @@ folder path);
   Tracked files are never seeded.
 - `--seed auto` (default) seeds only with copy-on-write and reports the
   rest as not seeded; `--seed copy` copies byte by byte without it (ext4,
-  NTFS); `--seed off` starts clean.
+  NTFS); `--seed hardlink` hard-links the files instead (instant and free,
+  but in-place rewrites reach the source's copy); `--seed off` starts clean.
+  Agents' worktrees are seeded the same way ([agents.md](agents.md#warm-builds)).
 - Builds never share one output folder between workspaces: the monorepo
   build can't run twice at once in one folder, and two agents building into
   one `target/` would trample each other. Copy-on-write gives each workspace

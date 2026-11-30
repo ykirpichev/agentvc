@@ -1376,8 +1376,36 @@ pub enum SeedMode {
     Auto,
     /// Like `Auto`, but copy byte by byte when there is no copy-on-write.
     Copy,
+    /// Like `Auto`, but hard-link the files when there is no copy-on-write:
+    /// instant and free, but a tool that rewrites a file in place (rather
+    /// than replacing it) changes the source workspace's copy too.
+    Hardlink,
     /// Start with none: the first build and install run from scratch.
     Off,
+}
+
+/// Seed modes by name, the default first.
+pub const SEED_MODES: &[&str] = &["auto", "copy", "hardlink", "off"];
+
+impl SeedMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SeedMode::Auto => "auto",
+            SeedMode::Copy => "copy",
+            SeedMode::Hardlink => "hardlink",
+            SeedMode::Off => "off",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<SeedMode> {
+        Some(match s {
+            "auto" => SeedMode::Auto,
+            "copy" => SeedMode::Copy,
+            "hardlink" => SeedMode::Hardlink,
+            "off" => SeedMode::Off,
+            _ => return None,
+        })
+    }
 }
 
 /// What [`create`] makes.
@@ -1401,7 +1429,7 @@ pub struct NewOptions {
 #[derive(Clone, Debug, Serialize)]
 pub struct Seeded {
     pub path: String,
-    /// `reflink`, `mixed`, `copy`, or `skipped`.
+    /// `reflink`, `mixed`, `copy`, `hardlink`, or `skipped`.
     pub how: String,
     pub files: u64,
     /// Bytes actually copied (0 when every file was a copy-on-write clone).
@@ -1535,10 +1563,26 @@ fn expand(root: &Path, pat: &str) -> Vec<String> {
 /// Copy the build and dependency folders of `src` into `dst` with
 /// copy-on-write clones (or plain copies with [`SeedMode::Copy`]).
 fn seed(w: &Window, src: &Path, dst: &Path, o: &NewOptions) -> Vec<Seeded> {
-    if o.seed == SeedMode::Off {
+    seed_folders(w, src, dst, o.seed, &o.seed_paths)
+}
+
+/// Seed the build and dependency folders `wanted` (empty: git config
+/// `agentvc.seed`, else [`DEFAULT_SEEDS`]) of checkout `src` into checkout
+/// `dst`, which shares `src`'s history: copy-on-write clones where the
+/// filesystem can (one `clonefile` per folder on APFS, reflinks on btrfs and
+/// XFS), else what `mode` says. Folders already in `dst` are left alone.
+/// Used for new workspaces and for agents' worktrees.
+pub fn seed_folders(
+    w: &Window,
+    src: &Path,
+    dst: &Path,
+    mode: SeedMode,
+    wanted: &[String],
+) -> Vec<Seeded> {
+    if mode == SeedMode::Off {
         return Vec::new();
     }
-    let paths = seed_paths(w, src, &o.seed_paths);
+    let paths = seed_paths(w, src, wanted);
     if paths.is_empty() {
         return Vec::new();
     }
@@ -1547,14 +1591,17 @@ fn seed(w: &Window, src: &Path, dst: &Path, o: &NewOptions) -> Vec<Seeded> {
     let mut out = Vec::new();
     for rel in paths {
         let to = dst.join(&rel);
-        if !cow && o.seed == SeedMode::Auto {
+        if !cow && mode == SeedMode::Auto {
             out.push(Seeded {
                 path: rel,
                 how: "skipped".into(),
                 files: 0,
                 bytes_copied: 0,
                 millis: 0,
-                reason: Some("no copy-on-write on this filesystem; --seed copy copies it".into()),
+                reason: Some(
+                    "no copy-on-write on this filesystem; seed mode copy or hardlink fills it"
+                        .into(),
+                ),
             });
             continue;
         }
@@ -1565,11 +1612,18 @@ fn seed(w: &Window, src: &Path, dst: &Path, o: &NewOptions) -> Vec<Seeded> {
             .parent()
             .map(|p| fs::create_dir_all(p).at(p))
             .unwrap_or(Ok(()))
-            .and_then(|_| crate::view::fork_dir(&src.join(&rel), &to, !cow));
+            .and_then(|_| match (cow, mode) {
+                (false, SeedMode::Hardlink) => crate::view::link_dir(&src.join(&rel), &to),
+                _ => crate::view::fork_dir(&src.join(&rel), &to, !cow),
+            });
         out.push(match res {
             Ok(st) => Seeded {
                 path: rel,
-                how: st.backend().as_str().into(),
+                how: if st.linked > 0 && st.copied == 0 && st.reflinked == 0 {
+                    "hardlink".into()
+                } else {
+                    st.backend().as_str().into()
+                },
                 files: st.files,
                 bytes_copied: st.bytes_copied,
                 millis: st.millis,
