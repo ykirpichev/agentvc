@@ -212,7 +212,7 @@ export function BranchReview() {
       {stopped && w.pending && <StackConflicts w={w} />}
       <Resolver agents={agents} w={w} branch={b.name} />
 
-      {!readOnly && !stopped && <ShipBox w={w} b={b} />}
+      {!readOnly && !stopped && <ShipBox w={w} b={b} agents={agents} />}
 
       <BranchTabs
         tab={shownTab}

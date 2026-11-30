@@ -1096,6 +1096,14 @@ pub fn refresh_prs(cwd: &Path) -> Result<usize> {
         };
         let mut w = Window::open(&l.path)?;
         n += w.refresh_prs(None)?.len();
+        // Failing checks go to an agent (the `fix_checks` setting).
+        let exe = crate::agent::agentvc_program();
+        let fetch = |w: &Window, head: &str| -> Option<crate::agent::Failure> {
+            let api = crate::github::Api::new(crate::github::token().ok()?);
+            let repo = w.github_repo(None).ok()?;
+            crate::agent::fetch_failure(&api, &repo, head, w.base().as_deref()).ok()
+        };
+        let _ = crate::agent::auto_fix_checks(&mut w, &l.record.id, &exe, &fetch);
     }
     Ok(n)
 }

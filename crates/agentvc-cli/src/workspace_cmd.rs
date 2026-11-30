@@ -71,6 +71,11 @@ pub enum WorkspaceCmd {
         /// plain (agentvc's own summary) or off.
         #[arg(long)]
         pr_descriptions: Option<String>,
+        /// What a submitted branch whose PR checks fail does: agent
+        /// (default: an agent fixes it, and the fix lands and is pushed by
+        /// itself) or manual (it waits for you). Needs `agentvcd` running.
+        #[arg(long)]
+        fix_checks: Option<String>,
         /// Clear every setting first (then apply any given here).
         #[arg(long)]
         clear: bool,
@@ -415,6 +420,7 @@ pub fn run(cwd: &Path, cmd: WorkspaceCmd) -> anyhow::Result<(Value, String)> {
             auto_land,
             conflicts,
             pr_descriptions,
+            fix_checks,
             clear,
         } => {
             use agentvc_core::agent::{self, AgentSettings};
@@ -430,6 +436,7 @@ pub fn run(cwd: &Path, cmd: WorkspaceCmd) -> anyhow::Result<(Value, String)> {
                 auto_land,
                 conflicts,
                 pr_descriptions,
+                fix_checks,
             };
             let r = if clear || !given.is_empty() {
                 let base = if clear {
@@ -484,6 +491,10 @@ pub fn run(cwd: &Path, cmd: WorkspaceCmd) -> anyhow::Result<(Value, String)> {
             text.push_str(&format!(
                 "\n  pr text      {}",
                 or(&eff.pr_descriptions, agent::PR_DESCRIPTIONS[0])
+            ));
+            text.push_str(&format!(
+                "\n  fix checks   {}",
+                or(&eff.fix_checks, agent::FIX_CHECKS[0])
             ));
             (json!(r), text)
         }

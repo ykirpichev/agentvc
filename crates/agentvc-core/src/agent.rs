@@ -92,6 +92,11 @@ pub const CONFLICTS: &[&str] = &["agent", "manual"];
 /// an agent (the workspace's runner) from the diff, commits and
 /// conversation; agentvc's own `plain` summary; or `off` (left alone).
 pub const PR_DESCRIPTIONS: &[&str] = &["agent", "plain", "off"];
+/// What failing PR checks do; the first is the default.
+pub const FIX_CHECKS: &[&str] = &["agent", "manual"];
+/// Fix agents a PR gets by itself, over all its heads, before failing
+/// checks wait for a person (`git config agentvc.agent-fix-checks-tries`).
+pub const DEFAULT_FIX_TRIES: usize = 3;
 /// Effort levels: Claude Code's (low..max) and Codex's (minimal..xhigh).
 pub const EFFORTS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "max"];
 
@@ -156,6 +161,11 @@ pub struct AgentSettings {
     /// `plain` (agentvc's own summary, no agent) or `off`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr_descriptions: Option<String>,
+    /// What a submitted branch whose PR checks fail does: `agent` (an agent
+    /// fixes it in its own worktree, and the fix lands and is pushed by
+    /// itself when its checks pass; default) or `manual` (it waits for you).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix_checks: Option<String>,
 }
 
 impl AgentSettings {
@@ -506,6 +516,11 @@ pub struct Agent {
     /// stopped.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markers_left: Vec<String>,
+    /// Started by itself to fix the failing checks of a PR: which PR head,
+    /// and which checks. Its work lands as a new version of the branch and
+    /// is pushed to the PR.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix: Option<CheckFix>,
     /// Computed on read: the start branch moved since the agent started.
     #[serde(default)]
     pub stale: bool,
@@ -1069,6 +1084,9 @@ impl AgentSettings {
         if let Some(d) = &self.pr_descriptions {
             check_choice("pr_descriptions", d, PR_DESCRIPTIONS)?;
         }
+        if let Some(f) = &self.fix_checks {
+            check_choice("fix_checks", f, FIX_CHECKS)?;
+        }
         if self.max == Some(0) {
             return Err(agent_err("bad_setting", "max must be at least 1"));
         }
@@ -1095,6 +1113,7 @@ impl AgentSettings {
                 .pr_descriptions
                 .clone()
                 .or_else(|| under.pr_descriptions.clone()),
+            fix_checks: self.fix_checks.clone().or_else(|| under.fix_checks.clone()),
         }
     }
 }
@@ -1113,6 +1132,7 @@ pub(crate) fn repo_defaults(w: &Window) -> AgentSettings {
         auto_land: config(w, "agentvc.agent-auto-land").map(|v| v == "true"),
         conflicts: config(w, "agentvc.agent-conflicts"),
         pr_descriptions: config(w, "agentvc.agent-pr-descriptions"),
+        fix_checks: config(w, "agentvc.agent-fix-checks"),
     }
 }
 
@@ -1175,6 +1195,7 @@ pub fn set_settings(
         auto_land: new.auto_land,
         conflicts: blank(new.conflicts),
         pr_descriptions: blank(new.pr_descriptions),
+        fix_checks: blank(new.fix_checks),
     };
     new.validate()?;
     if new.runner.as_deref() == Some("command") && new.command.is_none() {
@@ -1318,13 +1339,14 @@ pub fn start(cwd: &Path, req: &StartRequest) -> Result<Agent> {
             "resolve agents start from a conflicting restack (`agentvc stack restack --resolve`)",
         ));
     }
-    start_inner(cwd, req, None)
+    start_inner(cwd, req, None, None)
 }
 
 fn start_inner(
     cwd: &Path,
     req: &StartRequest,
     conflict: Option<&crate::stack::HandOff>,
+    fix: Option<&CheckFix>,
 ) -> Result<Agent> {
     let prompt = req.prompt.trim();
     if prompt.is_empty() {
@@ -1352,6 +1374,7 @@ fn start_inner(
         auto_land: req.auto_land,
         conflicts: None,
         pr_descriptions: None,
+        fix_checks: None,
     };
     asked.validate()?;
     let eff = asked.over(&w.state.agents).over(&repo_defaults(&w));
@@ -1544,6 +1567,7 @@ fn start_inner(
         }],
         conflict: conflict.cloned(),
         markers_left: Vec::new(),
+        fix: fix.cloned(),
         stale: false,
         stalled: false,
         urgency: None,
@@ -1706,7 +1730,566 @@ pub fn start_resolve(
         auto_land: Some(false),
         exe: exe.to_path_buf(),
     };
-    start_inner(cwd, &req, Some(h))
+    start_inner(cwd, &req, Some(h), None)
+}
+
+// ---- fixing failing checks ---------------------------------------------------
+
+/// A PR head whose checks failed, handed to an agent.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CheckFix {
+    /// The stack branch of the PR.
+    pub branch: String,
+    pub pr: u64,
+    /// The PR head (the branch tip) the checks failed on.
+    pub head: String,
+    /// The failing checks.
+    #[serde(default)]
+    pub failing: Vec<String>,
+    /// Started by a person (Fix with an agent), not by the PR poller.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asked: bool,
+    /// The commit pushed to the PR once the fix landed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pushed: Option<String>,
+    /// Why pushing the landed fix failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_error: Option<String>,
+}
+
+/// One failing check as GitHub reports it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FailedCheck {
+    pub name: String,
+    pub url: Option<String>,
+    /// The check's own title and summary, trimmed.
+    pub summary: Option<String>,
+    /// The last lines of its log (GitHub Actions jobs).
+    pub log: Vec<String>,
+}
+
+/// What failed on a PR head, for the fix agent's prompt.
+#[derive(Clone, Debug, Default)]
+pub struct Failure {
+    pub checks: Vec<FailedCheck>,
+    /// Failing checks that fail on the trunk's tip as well.
+    pub on_trunk: Vec<String>,
+}
+
+/// Log lines of one check handed to the agent.
+const FIX_LOG_LINES: usize = 80;
+/// Checks whose logs are fetched.
+const FIX_LOGS: usize = 3;
+
+/// Whether failing PR checks in `w` go to an agent: its `fix_checks`
+/// setting, then `git config agentvc.agent-fix-checks`, is not `manual`.
+pub fn fixes_checks(w: &Window) -> bool {
+    let setting = w
+        .state
+        .agents
+        .fix_checks
+        .clone()
+        .or_else(|| config(w, "agentvc.agent-fix-checks"));
+    setting.as_deref() != Some("manual")
+}
+
+fn fix_tries(w: &Window) -> usize {
+    config(w, "agentvc.agent-fix-checks-tries")
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(DEFAULT_FIX_TRIES)
+}
+
+/// Every agent record of the space, archived ones included.
+fn all_agents(w: &Window) -> Vec<Agent> {
+    let mut out = Vec::new();
+    for root in space_roots(w) {
+        for d in [root.clone(), root.join(ARCHIVE)] {
+            let Ok(rd) = fs::read_dir(&d) else { continue };
+            for e in rd.flatten() {
+                if let Ok(a) = read_agent(&e.path()) {
+                    out.push(a);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// What to do about a PR head whose checks failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FixPlan {
+    /// Start an agent.
+    Start,
+    /// An agent already took this head.
+    Started(String),
+    /// Leave it to the person, and say why.
+    Skip(String),
+    /// Not now; look again at the next refresh.
+    Wait,
+}
+
+/// The guards in front of a fix agent: one per PR head, a few per PR, none
+/// while the branch has local commits the PR does not, and none while
+/// another agent revises the branch.
+pub(crate) fn fix_plan(
+    agents: &[Agent],
+    workspace: &str,
+    branch: &str,
+    pr: u64,
+    head: &str,
+    tip: Option<&str>,
+    tries: usize,
+) -> FixPlan {
+    let fixes: Vec<&Agent> = agents
+        .iter()
+        .filter(|a| {
+            a.workspace == workspace
+                && a.fix
+                    .as_ref()
+                    .is_some_and(|f| f.branch == branch && f.pr == pr && !f.asked)
+        })
+        .collect();
+    if let Some(a) = fixes
+        .iter()
+        .find(|a| a.fix.as_ref().is_some_and(|f| f.head == head))
+    {
+        return FixPlan::Started(a.id.clone());
+    }
+    if tip != Some(head) {
+        return FixPlan::Skip(format!(
+            "{branch} has commits that are not on PR #{pr}; push them first"
+        ));
+    }
+    let busy = agents.iter().any(|a| {
+        a.workspace == workspace
+            && a.mode != Mode::New
+            && a.start.branch == branch
+            && (a.state.is_active() || a.state == AgentState::Landing)
+    });
+    if busy {
+        return FixPlan::Wait;
+    }
+    if fixes.len() >= tries {
+        return FixPlan::Skip(format!(
+            "{} agent{} already tried to fix PR #{pr}; over to you",
+            fixes.len(),
+            if fixes.len() == 1 { "" } else { "s" }
+        ));
+    }
+    FixPlan::Start
+}
+
+/// Drop the timestamp GitHub Actions puts in front of each log line.
+fn log_line(l: &str) -> String {
+    let l = l.trim_end_matches('\r');
+    let l = match l.split_once(' ') {
+        Some((ts, rest)) if ts.len() >= 20 && ts.ends_with('Z') && ts.as_bytes()[4] == b'-' => rest,
+        _ => l,
+    };
+    let mut s: String = l.chars().take(300).collect();
+    if s.len() < l.len() {
+        s.push('…');
+    }
+    s
+}
+
+fn failing_runs(v: &Value) -> Vec<&Value> {
+    v["check_runs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| {
+            r["status"].as_str() == Some("completed")
+                && !matches!(
+                    r["conclusion"].as_str().unwrap_or(""),
+                    "success" | "neutral" | "skipped"
+                )
+        })
+        .collect()
+}
+
+/// What failed on `head` of `repo`: each failing check with its summary
+/// and the end of its log, and which of them fail on `trunk` too.
+pub(crate) fn fetch_failure(
+    api: &crate::github::Api,
+    repo: &str,
+    head: &str,
+    trunk: Option<&str>,
+) -> Result<Failure> {
+    let runs = api.call(
+        "GET",
+        &format!("/repos/{repo}/commits/{head}/check-runs?per_page=100"),
+        None,
+    )?;
+    let mut checks = Vec::new();
+    for r in failing_runs(&runs) {
+        let name = r["name"].as_str().unwrap_or("check").to_string();
+        let mut summary = String::new();
+        for k in ["title", "summary", "text"] {
+            if let Some(t) = r["output"][k].as_str().filter(|t| !t.trim().is_empty()) {
+                if !summary.is_empty() {
+                    summary.push('\n');
+                }
+                summary.push_str(t.trim());
+            }
+        }
+        if summary.len() > 2000 {
+            let cut = (0..=2000)
+                .rev()
+                .find(|&i| summary.is_char_boundary(i))
+                .unwrap_or(0);
+            summary.truncate(cut);
+            summary.push('…');
+        }
+        let mut log = Vec::new();
+        if r["app"]["slug"].as_str() == Some("github-actions") && checks.len() < FIX_LOGS {
+            if let Some(id) = r["id"].as_u64() {
+                if let Ok(t) = api.text(&format!("/repos/{repo}/actions/jobs/{id}/logs")) {
+                    let lines: Vec<&str> = t.lines().collect();
+                    let from = lines.len().saturating_sub(FIX_LOG_LINES);
+                    log = lines[from..].iter().map(|l| log_line(l)).collect();
+                }
+            }
+        }
+        checks.push(FailedCheck {
+            name,
+            url: r["html_url"]
+                .as_str()
+                .or(r["details_url"].as_str())
+                .map(str::to_string),
+            summary: (!summary.is_empty()).then_some(summary),
+            log,
+        });
+    }
+    if let Ok(st) = api.call("GET", &format!("/repos/{repo}/commits/{head}/status"), None) {
+        for s in st["statuses"].as_array().into_iter().flatten() {
+            if matches!(s["state"].as_str(), Some("failure" | "error")) {
+                checks.push(FailedCheck {
+                    name: s["context"].as_str().unwrap_or("status").to_string(),
+                    url: s["target_url"].as_str().map(str::to_string),
+                    summary: s["description"].as_str().map(str::to_string),
+                    log: Vec::new(),
+                });
+            }
+        }
+    }
+    let mut on_trunk = Vec::new();
+    if let Some(t) = trunk {
+        if let Ok(v) = api.call(
+            "GET",
+            &format!("/repos/{repo}/commits/{t}/check-runs?per_page=100"),
+            None,
+        ) {
+            let bad: Vec<&str> = failing_runs(&v)
+                .iter()
+                .filter_map(|r| r["name"].as_str())
+                .collect();
+            on_trunk = checks
+                .iter()
+                .filter(|c| bad.contains(&c.name.as_str()))
+                .map(|c| c.name.clone())
+                .collect();
+        }
+    }
+    Ok(Failure { checks, on_trunk })
+}
+
+/// What a fix agent is asked to do.
+fn fix_prompt(f: &CheckFix, failure: Option<&Failure>, trunk: &str) -> String {
+    let names = if f.failing.is_empty() {
+        "some checks".to_string()
+    } else {
+        f.failing.join(", ")
+    };
+    let mut details = String::new();
+    for c in failure.map(|x| x.checks.as_slice()).unwrap_or_default() {
+        details.push_str(&format!("\n{} failed", c.name));
+        if let Some(u) = &c.url {
+            details.push_str(&format!(" ({u})"));
+        }
+        details.push_str(":\n");
+        if let Some(s) = &c.summary {
+            details.push_str(&format!("\n{s}\n"));
+        }
+        if !c.log.is_empty() {
+            details.push_str(&format!(
+                "\nThe end of its log:\n\n```\n{}\n```\n",
+                c.log.join("\n")
+            ));
+        }
+    }
+    if details.is_empty() {
+        details = "\nagentvc could not fetch their output; run them here to see why.\n".into();
+    }
+    format!(
+        "Fix the failing checks of PR #{pr} ({branch})\n\n\
+The checks of pull request #{pr} fail on its head {head}: {names}. This worktree has branch `{branch}` at that commit.\n{details}\n\
+Find out why they fail: run the failing check here the way CI runs it if you can, fix the cause, and run it again \
+until it passes. Keep the fix to what the checks need; do not change unrelated code, and never skip, delete, disable \
+or loosen a test to make it pass. If the failure has nothing to do with this branch (a flaky test, CI infrastructure, \
+a missing secret or service, or it fails on {trunk} as well), change nothing and say why in a short paragraph. \
+Do not commit, push or open pull requests: agentvc commits what you leave, puts it on `{branch}` and pushes it to \
+PR #{pr} once your checks pass. Finish with what failed and what you changed.",
+        pr = f.pr,
+        branch = f.branch,
+        head = short(&f.head),
+    )
+}
+
+/// Start an agent that fixes the failing checks `fix` names, in workspace
+/// `workspace`, as a new version of the branch that lands and is pushed by
+/// itself.
+pub fn start_fix_checks(
+    cwd: &Path,
+    workspace: &str,
+    fix: &CheckFix,
+    failure: Option<&Failure>,
+    exe: &Path,
+) -> Result<Agent> {
+    let w = Window::open(cwd)?;
+    let trunk = w.state.trunk.trim_start_matches("origin/").to_string();
+    let req = StartRequest {
+        workspace: Some(workspace.to_string()),
+        from: Some(fix.branch.clone()),
+        at: None,
+        prompt: fix_prompt(fix, failure, &trunk),
+        mode: Mode::Revise,
+        model: None,
+        effort: None,
+        check: None,
+        command: None,
+        runner: None,
+        permissions: None,
+        // The point is not to wait for a person.
+        auto_land: Some(true),
+        exe: exe.to_path_buf(),
+    };
+    start_inner(cwd, &req, None, Some(fix))
+}
+
+/// Hand the failing checks of `w`'s submitted branches to agents, as its
+/// `fix_checks` setting says, and note on each PR's status what was done
+/// (see [`crate::stack::AutoFix`]). `failure` fetches what failed on a
+/// head. Call with the workspace's stack lock held; saves `w`. Returns the
+/// agents started.
+pub fn auto_fix_checks(
+    w: &mut Window,
+    workspace: &str,
+    exe: &Path,
+    failure: &dyn Fn(&Window, &str) -> Option<Failure>,
+) -> Result<Vec<String>> {
+    let candidates: Vec<(String, u64, String, Vec<String>)> = w
+        .state
+        .branches
+        .iter()
+        .filter(|b| !matches!(b.pr_state.as_deref(), Some("merged" | "closed")))
+        .filter_map(|b| {
+            let st = b.pr_status.as_ref()?;
+            if st.checks != "fail" || st.pending > 0 {
+                return None;
+            }
+            let head = st.head.clone()?;
+            // Each head is decided once.
+            if st.auto_fix.as_ref().is_some_and(|x| x.head == head) {
+                return None;
+            }
+            Some((b.name.clone(), b.pr?, head, st.failing.clone()))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let on = fixes_checks(w);
+    let agents = if on { all_agents(w) } else { Vec::new() };
+    let tries = fix_tries(w);
+    let mut started = Vec::new();
+    for (branch, pr, head, failing) in candidates {
+        let tip = w.branch_tip(&branch);
+        let plan = if on {
+            fix_plan(
+                &agents,
+                workspace,
+                &branch,
+                pr,
+                &head,
+                tip.as_deref(),
+                tries,
+            )
+        } else {
+            FixPlan::Skip("fixing failing checks is set to manual".into())
+        };
+        let note = |agent: Option<String>, skipped: Option<String>| crate::stack::AutoFix {
+            head: head.clone(),
+            agent,
+            skipped,
+            at: now(),
+        };
+        let note = match plan {
+            FixPlan::Wait => continue,
+            FixPlan::Started(id) => note(Some(id), None),
+            FixPlan::Skip(why) => note(None, Some(why)),
+            FixPlan::Start => {
+                let found = failure(w, &head);
+                let trunk = w.state.trunk.trim_start_matches("origin/").to_string();
+                let all_on_trunk = found.as_ref().is_some_and(|f| {
+                    !f.on_trunk.is_empty() && failing.iter().all(|n| f.on_trunk.contains(n))
+                });
+                if all_on_trunk {
+                    note(
+                        None,
+                        Some(format!(
+                            "{} fail{} on {trunk} too, so not because of this branch",
+                            failing.join(", "),
+                            if failing.len() == 1 { "s" } else { "" }
+                        )),
+                    )
+                } else {
+                    let fix = CheckFix {
+                        branch: branch.clone(),
+                        pr,
+                        head: head.clone(),
+                        failing: failing.clone(),
+                        asked: false,
+                        pushed: None,
+                        push_error: None,
+                    };
+                    match start_fix_checks(w.path(), workspace, &fix, found.as_ref(), exe) {
+                        Ok(a) => {
+                            started.push(a.id.clone());
+                            note(Some(a.id), None)
+                        }
+                        Err(e) => note(None, Some(format!("could not start an agent: {e}"))),
+                    }
+                }
+            }
+        };
+        if let Some(i) = w.find(&branch) {
+            if let Some(st) = w.state.branches[i].pr_status.as_mut() {
+                st.auto_fix = Some(note);
+            }
+        }
+    }
+    w.save()?;
+    Ok(started)
+}
+
+/// A person asked an agent to fix `branch`'s failing checks: start one now,
+/// whatever the setting and the tries so far say. Returns the agent
+/// still working on the branch's current head, if there is one.
+pub fn fix_checks_now(cwd: &Path, workspace: &str, branch: &str, exe: &Path) -> Result<Agent> {
+    let here = Window::open(cwd)?;
+    let ws = workspace::find_local(&here, workspace)?;
+    let w = Window::open(&ws.path)?;
+    let i = w.find(branch).ok_or_else(|| {
+        agent_err_with(
+            "not_in_stack",
+            format!(
+                "branch {branch} is not in workspace {}'s stack",
+                ws.record.name
+            ),
+            json!({ "branch": branch }),
+        )
+    })?;
+    let b = &w.state.branches[i];
+    let tip = w
+        .branch_tip(branch)
+        .ok_or_else(|| agent_err("no_branch", format!("no branch {branch}")))?;
+    let pr =
+        b.pr.ok_or_else(|| agent_err("no_pr", format!("{branch} has no pull request yet")))?;
+    let failing = b
+        .pr_status
+        .as_ref()
+        .map(|s| s.failing.clone())
+        .unwrap_or_default();
+    for a in all_agents(&w) {
+        let same = a.workspace == ws.record.id
+            && (a.state.is_active() || a.state == AgentState::Landing)
+            && a.fix
+                .as_ref()
+                .is_some_and(|f| f.branch == branch && f.head == tip);
+        if same {
+            return Ok(a);
+        }
+    }
+    let failure = crate::github::token().ok().and_then(|t| {
+        let api = crate::github::Api::new(t);
+        let repo = w.github_repo(None).ok()?;
+        fetch_failure(&api, &repo, &tip, w.base().as_deref()).ok()
+    });
+    let fix = CheckFix {
+        branch: branch.to_string(),
+        pr,
+        head: tip,
+        failing,
+        asked: true,
+        pushed: None,
+        push_error: None,
+    };
+    start_fix_checks(&ws.path, &ws.record.id, &fix, failure.as_ref(), exe)
+}
+
+/// A fix agent's work is on the branch: push it to the PR (queued behind
+/// the landing when that waits too).
+fn push_fix(cwd: &Path, dir: &Path, a: &Agent, queue: bool) -> Agent {
+    let Some(f) = &a.fix else {
+        return a.clone();
+    };
+    let op = Op::Submit {
+        branch: Some(a.start.branch.clone()),
+    };
+    let r = workspace::edit_full(
+        cwd,
+        &a.workspace,
+        op,
+        Some(&format!("agent:{}", a.id)),
+        queue,
+        workspace::OnConflict::Fail,
+    );
+    let (step, pushed, err) = match r {
+        Ok(o) if o.outcome == RequestStatus::Queued => (
+            format!(
+                "The push to PR #{} waits: {}",
+                f.pr,
+                o.reason.unwrap_or_default()
+            ),
+            None,
+            None,
+        ),
+        Ok(_) => {
+            let tip = agent_window(cwd, a)
+                .ok()
+                .and_then(|w| w.branch_tip(&a.start.branch));
+            (format!("Pushed the fix to PR #{}", f.pr), tip, None)
+        }
+        Err(e) => (
+            format!("Could not push the fix to PR #{}: {e}", f.pr),
+            None,
+            Some(e.to_string()),
+        ),
+    };
+    add_step(dir, "line", &step);
+    // Earlier fix agents of this branch that stopped short are done with.
+    if pushed.is_some() {
+        if let Ok(w) = agent_window(cwd, a) {
+            for old in all_agents(&w) {
+                let earlier = old.id != a.id
+                    && old.workspace == a.workspace
+                    && old.state.is_done()
+                    && old.fix.as_ref().is_some_and(|o| o.branch == f.branch);
+                if earlier {
+                    let _ = discard(cwd, &old.id);
+                }
+            }
+        }
+    }
+    update(dir, |x| {
+        if let Some(f) = x.fix.as_mut() {
+            f.pushed = pushed.clone();
+            f.push_error = err.clone();
+        }
+        Ok(())
+    })
+    .unwrap_or_else(|_| a.clone())
 }
 
 /// Files of a resolve agent's result that still hold conflict markers.
@@ -2584,9 +3167,11 @@ fn land_as(cwd: &Path, id: &str, automatic: bool) -> Result<(Agent, EditOutcome)
             "line",
             &format!("Waiting to land on {}: {why}", landing.branch),
         );
+        let a = push_fix(cwd, &dir, &a, true);
         return Ok((a, out));
     }
     let a = complete_landing(&w, &dir, &a, &parts, landing)?;
+    let a = push_fix(cwd, &dir, &a, false);
     Ok((a, out))
 }
 
@@ -4207,6 +4792,7 @@ mod tests {
                 auto_land: Some(false),
                 conflicts: None,
                 pr_descriptions: None,
+                fix_checks: None,
             },
         )
         .unwrap();
@@ -4381,6 +4967,187 @@ mod tests {
         assert_eq!(c, "c\nmore");
         // Its working branch went away with the revise.
         assert!(w.branch_tip(&b.branch).is_none());
+    }
+
+    fn failing_pr(work: &Path, head: &str) {
+        let mut w = Window::open(work).unwrap();
+        let i = w.find("feat").unwrap();
+        let b = &mut w.state.branches[i];
+        b.pr = Some(7);
+        b.pr_state = Some("open".into());
+        b.pr_status = Some(crate::stack::PrBrief {
+            checks: "fail".into(),
+            failing: vec!["pytest".into()],
+            pending: 0,
+            review: "none".into(),
+            unresolved: 0,
+            mergeable: Some(true),
+            mergeable_state: None,
+            head: Some(head.to_string()),
+            at: now(),
+            auto_fix: None,
+        });
+        w.save().unwrap();
+    }
+
+    fn auto_fix(work: &Path, failure: Option<Failure>) -> (Vec<String>, crate::stack::AutoFix) {
+        let ws = workspace::find_local(&Window::open(work).unwrap(), &work.to_string_lossy())
+            .unwrap()
+            .record
+            .id;
+        let mut w = Window::open(work).unwrap();
+        let f = failure.clone();
+        let started =
+            auto_fix_checks(&mut w, &ws, Path::new("true"), &move |_, _| f.clone()).unwrap();
+        let w = Window::open(work).unwrap();
+        let note = w.state.branches[w.find("feat").unwrap()]
+            .pr_status
+            .clone()
+            .unwrap()
+            .auto_fix
+            .unwrap();
+        (started, note)
+    }
+
+    #[test]
+    fn failing_pr_checks_start_one_fix_agent_that_lands_by_itself() {
+        let (_t, work) = repo();
+        set_settings(
+            &work,
+            None,
+            AgentSettings {
+                runner: Some("command".into()),
+                command: Some("printf 'fixed\\n' > b.txt".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let tip = Window::open(&work).unwrap().branch_tip("feat").unwrap();
+        failing_pr(&work, &tip);
+        let failure = Failure {
+            checks: vec![FailedCheck {
+                name: "pytest".into(),
+                url: None,
+                summary: Some("1 failed".into()),
+                log: vec!["FAILED test_b.py::test_b".into()],
+            }],
+            on_trunk: Vec::new(),
+        };
+        let (started, note) = auto_fix(&work, Some(failure));
+        assert_eq!(started.len(), 1);
+        assert_eq!(note.agent.as_deref(), Some(started[0].as_str()));
+        let dir = agent_dir(&work, &started[0]).unwrap();
+        let a = read_agent(&dir).unwrap();
+        assert_eq!(a.mode, Mode::Revise);
+        assert!(a.auto_land);
+        assert_eq!(a.fix.as_ref().unwrap().head, tip);
+        assert!(
+            a.prompt.contains("FAILED test_b.py::test_b"),
+            "{}",
+            a.prompt
+        );
+        assert!(a.prompt.contains("PR #7"));
+
+        // The same head is never handed out twice.
+        let (again, _) = auto_fix(&work, None);
+        assert!(again.is_empty());
+
+        // It lands on feat by itself; the push to GitHub is tried (and fails
+        // here: the remote is no GitHub repo) and said.
+        let a = work_inline(&dir);
+        assert_eq!(a.state, AgentState::Landed, "{a:?}");
+        let w = Window::open(&work).unwrap();
+        let new_tip = w.branch_tip("feat").unwrap();
+        assert_ne!(new_tip, tip);
+        assert_eq!(git(&work, &["show", &format!("{new_tip}:b.txt")]), "fixed");
+        let f = a.fix.unwrap();
+        assert!(f.pushed.is_some() || f.push_error.is_some(), "{f:?}");
+    }
+
+    #[test]
+    fn fix_agents_stop_at_the_tries_cap_and_skip_trunk_failures() {
+        let (_t, work) = repo();
+        let tip = Window::open(&work).unwrap().branch_tip("feat").unwrap();
+        // Failing on main as well: not this branch's doing.
+        failing_pr(&work, &tip);
+        let (started, note) = auto_fix(
+            &work,
+            Some(Failure {
+                checks: Vec::new(),
+                on_trunk: vec!["pytest".into()],
+            }),
+        );
+        assert!(started.is_empty());
+        assert!(note.skipped.unwrap().contains("fails on main too"));
+
+        // Local commits not on the PR: the person pushes first.
+        failing_pr(&work, "0000000000000000000000000000000000000000");
+        let (started, note) = auto_fix(&work, None);
+        assert!(started.is_empty());
+        assert!(note.skipped.unwrap().contains("not on PR #7"));
+
+        // Manual: nothing starts.
+        set_settings(
+            &work,
+            None,
+            AgentSettings {
+                fix_checks: Some("manual".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        failing_pr(&work, &tip);
+        let (started, note) = auto_fix(&work, None);
+        assert!(started.is_empty());
+        assert!(note.skipped.unwrap().contains("manual"));
+    }
+
+    #[test]
+    fn fix_plan_guards() {
+        let mk = |id: &str, head: &str, state: AgentState| {
+            let mut a: Agent = serde_json::from_value(json!({
+                "id": id, "title": "t", "prompt": "p", "workspace": "w", "workspace_name": "w",
+                "start": { "branch": "feat", "commit": head }, "mode": "revise",
+                "branch": format!("agentvc/{id}"), "worktree": "/x", "runner": "claude",
+                "machine": "m", "state": "landed", "created_at": 0, "updated_at": 0,
+            }))
+            .unwrap();
+            a.state = state;
+            a.fix = Some(CheckFix {
+                branch: "feat".into(),
+                pr: 7,
+                head: head.into(),
+                failing: vec![],
+                asked: false,
+                pushed: None,
+                push_error: None,
+            });
+            a
+        };
+        let plan =
+            |agents: &[Agent], head: &str| fix_plan(agents, "w", "feat", 7, head, Some(head), 3);
+        assert_eq!(plan(&[], "h1"), FixPlan::Start);
+        let one = [mk("ag1", "h1", AgentState::Landed)];
+        assert_eq!(plan(&one, "h1"), FixPlan::Started("ag1".into()));
+        assert_eq!(plan(&one, "h2"), FixPlan::Start);
+        // Another agent still revising the branch: look again later.
+        let busy = [mk("ag1", "h1", AgentState::Running)];
+        assert_eq!(plan(&busy, "h2"), FixPlan::Wait);
+        let three = [
+            mk("ag1", "h1", AgentState::Landed),
+            mk("ag2", "h2", AgentState::Landed),
+            mk("ag3", "h3", AgentState::Landed),
+        ];
+        assert!(matches!(plan(&three, "h4"), FixPlan::Skip(w) if w.contains("3 agents")));
+        assert!(matches!(
+            fix_plan(&[], "w", "feat", 7, "h1", Some("h0"), 3),
+            FixPlan::Skip(_)
+        ));
+        assert_eq!(
+            log_line("2026-11-30T04:12:01.1234567Z FAILED x"),
+            "FAILED x"
+        );
+        assert_eq!(log_line("plain line"), "plain line");
     }
 
     #[test]

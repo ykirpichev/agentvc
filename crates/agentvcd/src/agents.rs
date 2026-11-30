@@ -55,6 +55,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/agents/{id}/stop", post(stop))
         .route("/agents/{id}/land", post(land))
         .route("/agents/{id}/discard", post(discard))
+        .route("/agents/fix-checks", post(fix_checks))
         .route("/agent-permissions", get(permissions))
         .route(
             "/workspaces/{id}/agent-settings",
@@ -240,6 +241,27 @@ async fn start(
         exe: agentvc_exe(),
     };
     let a = blocking(move || agent::start(&dir, &req)).await?;
+    st.poke_agents();
+    Ok(Json(AgentResponse { agent: a }))
+}
+
+#[derive(Deserialize)]
+struct FixChecksBody {
+    workspace: String,
+    branch: String,
+}
+
+/// Fix with an agent: start an agent on a branch whose PR checks fail.
+async fn fix_checks(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<FixChecksBody>, JsonRejection>,
+) -> ApiResult<AgentResponse> {
+    local_or_allowed(&headers)?;
+    let b = json_body(body)?;
+    let dir = st.workdir().to_path_buf();
+    let a = blocking(move || agent::fix_checks_now(&dir, &b.workspace, &b.branch, &agentvc_exe()))
+        .await?;
     st.poke_agents();
     Ok(Json(AgentResponse { agent: a }))
 }

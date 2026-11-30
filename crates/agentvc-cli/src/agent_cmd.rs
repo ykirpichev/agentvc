@@ -94,6 +94,17 @@ pub enum AgentCmd {
     Stop { agent: String },
     /// Put the agent's work on its workspace's stack.
     Land { agent: String },
+    /// Start an agent that fixes the failing checks of a branch's PR: it
+    /// revises the branch, and its fix lands and is pushed to the PR by
+    /// itself when its own checks pass. `agentvcd` does this by itself for
+    /// each failing PR head unless the workspace's `fix_checks` is manual.
+    FixChecks {
+        /// The stack branch whose PR fails.
+        branch: String,
+        /// Workspace id, name or directory. Defaults to this one.
+        #[arg(long)]
+        workspace: Option<String>,
+    },
     /// Throw the agent's work away (its worktree and branch).
     Discard { agent: String },
     /// Inside an agent: ask the person one question and wait for the answer
@@ -282,6 +293,18 @@ pub fn run(cwd: &Path, cmd: AgentCmd) -> anyhow::Result<(Value, String)> {
         AgentCmd::Stop { agent: id } => {
             let a = agent::stop(cwd, &id)?;
             (json!({ "agent": a }), format!("{id}: stopping"))
+        }
+        AgentCmd::FixChecks { branch, workspace } => {
+            let ws = match workspace {
+                Some(w) => w,
+                None => cwd.to_string_lossy().into_owned(),
+            };
+            let a = agent::fix_checks_now(cwd, &ws, &branch, &agent::agentvc_program())?;
+            let text = format!(
+                "{}: fixing the checks of {branch}; watch with `agentvc agent show {}`",
+                a.id, a.id
+            );
+            (json!({ "agent": a }), text)
         }
         AgentCmd::Land { agent: id } => {
             let (a, out) = agent::land(cwd, &id)?;
