@@ -208,6 +208,8 @@ comment markers so text you write outside them stays:
 - **Stack**: every PR of the stack, bottom first, this one marked. PRs of the
   stack that already merged stay at the top, marked merged, so an upper PR
   still links back to them after `stack merge` (which re-submits the rest).
+  Submitting one branch (`--branch`, or a fix an agent pushes) still lists
+  the whole stack, the PRs above it included.
 - **Summary**: the description, written by an agent. The workspace's agent
   runner (Claude Code headless by default, or Codex, Cursor or your
   `command`; see `agentvc workspace agents`) gets the diff, the commits, what
