@@ -195,6 +195,14 @@ pub struct MergeResult {
     /// With `dry_run`: the bottom PR would merge now.
     pub ready: bool,
     pub statuses: Vec<(String, PrBrief)>,
+    /// PRs added to the trunk's merge queue (GitHub stacks): they merge
+    /// when the queue gets to them, and `stack sync` then drops them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queued: Vec<MergedPr>,
+    /// The GitHub stack merged through, when the PRs are stacked on
+    /// GitHub: they merge as one operation (`merge-async`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_stack: Option<u64>,
 }
 
 /// PR state as `pr_state` records it.
@@ -763,6 +771,10 @@ pub struct SubmitResult {
     /// `handed_off` branches go to the resolve agent (see `workspace`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restack: Option<RestackResult>,
+    /// The PRs linked as GitHub stacks (native stacked PRs), when PRs
+    /// were submitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<crate::ghstack::NativeStacks>,
 }
 
 /// A branch name from a commit message: `Fix the parser!` -> `fix-the-parser`.
@@ -3215,13 +3227,122 @@ impl Window {
         Ok(out)
     }
 
+    /// After `merged` landed on GitHub: drop them, put the rest on the
+    /// trunk, re-push the rest of `stack` so their PRs retarget and stop
+    /// carrying the merged commits, then delete the merged branches on the
+    /// remote. `Err((code, what failed))`.
+    fn after_merge(
+        &mut self,
+        api: &Api,
+        repo: &str,
+        stack: &HashSet<String>,
+        merged: &[String],
+    ) -> std::result::Result<(), (&'static str, String)> {
+        if let Err(e) = self.sync_with(true, true, false, Some(api)) {
+            return Err((e.code(), format!("syncing the stack failed: {e}")));
+        }
+        // Re-push what the sync restacked: every branch of this stack
+        // already on GitHub, the ones above --branch too. Otherwise their
+        // PRs keep the merged commits (merging only the bottom PR left the
+        // rest looking like they still carry it).
+        for top in self.resubmit_tops(stack) {
+            let sub = SubmitOptions {
+                branch: Some(top),
+                repo: Some(repo.to_string()),
+                ..Default::default()
+            };
+            if let Err(e) = self.submit_with(&sub, Some(api)) {
+                return Err((e.code(), format!("re-submitting the rest failed: {e}")));
+            }
+        }
+        let remote = self.state.remote.clone();
+        for name in merged {
+            let _ = self
+                .repo
+                .git(&["push", "--quiet", &remote, "--delete", name], None);
+        }
+        Ok(())
+    }
+
+    /// Link the open PRs of the chains `names` are in as GitHub stacks
+    /// (see `ghstack`). Never fails the submit: what could not be linked
+    /// stays a plain base-chained PR, and the result says why.
+    fn link_native(&self, api: &Api, repo: &str, names: &[String]) -> crate::ghstack::NativeStacks {
+        let mut out = crate::ghstack::NativeStacks::default();
+        let config = self
+            .repo
+            .git(&["config", "--get", crate::ghstack::CONFIG_KEY], None)
+            .ok();
+        if !crate::ghstack::wanted(config.as_deref().map(str::trim)) {
+            out.mode = "off".into();
+            return out;
+        }
+        out.mode = "on".into();
+        let open: Vec<(String, String, u64)> = self
+            .state
+            .branches
+            .iter()
+            .filter(|b| matches!(b.pr_state.as_deref(), Some("open") | Some("draft")))
+            .filter_map(|b| b.pr.map(|n| (b.name.clone(), b.parent.clone(), n)))
+            .collect();
+        let (chains, unlinked) = crate::ghstack::chains(&self.state.trunk, &open);
+        let touched: HashSet<&String> = names.iter().collect();
+        out.unlinked = unlinked
+            .into_iter()
+            .filter(|(n, _)| touched.contains(n))
+            .collect();
+        let mut probed = false;
+        for chain in chains {
+            if chain.len() < 2 || !chain.iter().any(|(n, _)| touched.contains(n)) {
+                continue;
+            }
+            let prs: Vec<u64> = chain.iter().map(|(_, n)| *n).collect();
+            if !probed {
+                probed = true;
+                if let Err(e) = crate::ghstack::stack_of(api, repo, prs[0]) {
+                    if crate::ghstack::is_unsupported(&e) {
+                        out.mode = "unsupported".into();
+                        out.unlinked.clear();
+                        return out;
+                    }
+                    // Offline, rate limited: say so, link next time.
+                    out.stacks.push(crate::ghstack::StackLink {
+                        prs,
+                        action: "failed".into(),
+                        message: Some(e.to_string()),
+                        ..Default::default()
+                    });
+                    probed = false;
+                    continue;
+                }
+            }
+            out.stacks.push(crate::ghstack::link(api, repo, &prs));
+        }
+        out
+    }
+
+    /// Whether `remote`'s `name` at `sha` holds the same files as `tip`.
+    fn same_content(&self, remote: &str, name: &str, sha: &str, tip: &str) -> bool {
+        if self.repo.rev(&format!("{sha}^{{commit}}")).is_none() {
+            let _ = self.repo.git(
+                &["fetch", "--quiet", remote, &format!("refs/heads/{name}")],
+                None,
+            );
+        }
+        match (self.tree_of(sha), self.tree_of(tip)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        }
+    }
+
     /// Merge the stack's PRs on GitHub from the bottom up to `opts.branch`
     /// (default: the current branch), like Graphite's merge. Each PR must
     /// be pushed, out of draft, mergeable, with passing checks and no
     /// change requests. After each merge the stack is synced and the rest
     /// re-submitted, so the next PR targets the trunk; that usually starts
     /// its checks again, and the command stops there (`checks_pending`).
-    /// Run it again when they pass. Never waits.
+    /// Run it again when they pass. PRs in a GitHub stack merge up to the
+    /// highest ready one in one async merge, which it waits for.
     pub fn merge_stack(&mut self, opts: &MergeOptions) -> Result<MergeResult> {
         let api = Api::new(crate::github::token()?);
         self.merge_stack_with(opts, &api)
@@ -3269,7 +3390,32 @@ impl Window {
             stopped: None,
             ready: false,
             statuses: Vec::new(),
+            queued: Vec::new(),
+            native_stack: None,
         };
+        // Stacked on GitHub (native stacked PRs): the legacy merge
+        // endpoint refuses them, and one async merge of the highest ready
+        // PR lands it with everything below it, atomically.
+        let bottom_pr = match self.state.branches[self.find(&chain[0]).expect("tracked")].pr {
+            Some(n) => Some(n),
+            None => find_open_pr(api, &repo, &chain[0])?,
+        };
+        let native = match bottom_pr.map(|n| crate::ghstack::stack_of(api, &repo, n)) {
+            Some(Ok(s)) => s,
+            Some(Err(e)) if !crate::ghstack::is_unsupported(&e) => {
+                // Guessing "not stacked" would send a stacked PR to the
+                // legacy merge, which GitHub refuses.
+                return Err(stack_err_with(
+                    "merge_failed",
+                    format!("could not ask GitHub whether the PRs are stacked: {e}"),
+                    json!({ "branch": chain[0] }),
+                ));
+            }
+            _ => None,
+        };
+        result.native_stack = native.as_ref().map(|s| s.number);
+        // (branch, PR, head, already merged)
+        let mut ready: Vec<(String, u64, String, bool)> = Vec::new();
         let stop = |b: &str, n: Option<u64>, code: &str, msg: String| MergeStop {
             branch: b.to_string(),
             number: n,
@@ -3350,6 +3496,15 @@ impl Window {
                 result.ready = true;
                 break;
             }
+            if native.is_some() {
+                ready.push((
+                    name.clone(),
+                    n,
+                    f.head_sha.clone().unwrap_or_default(),
+                    f.state == "merged",
+                ));
+                continue;
+            }
             let mut sha = f.merge_commit.clone();
             if f.state != "merged" {
                 let r = api.call(
@@ -3393,48 +3548,85 @@ impl Window {
                 number: n,
                 sha,
             });
-            // Drop it, put the rest on the trunk, retarget their PRs, then
-            // remove the merged branch from the remote.
-            if let Err(e) = self.sync_with(true, true, false, Some(api)) {
+            if let Err((code, msg)) =
+                self.after_merge(api, &repo, &stack, std::slice::from_ref(&name))
+            {
                 result.stopped = Some(stop(
                     &name,
                     Some(n),
-                    e.code(),
-                    format!("merged PR #{n}, but syncing the stack failed: {e}"),
+                    code,
+                    format!("merged PR #{n}, but {msg}"),
                 ));
                 break;
             }
-            // Re-push what the sync restacked: every branch of this stack
-            // already on GitHub, the ones above --branch too. Otherwise
-            // their PRs keep the merged commits (merging only the bottom PR
-            // left the rest looking like they still carry it).
-            let mut failed = None;
-            for top in self.resubmit_tops(&stack) {
-                let sub = SubmitOptions {
-                    branch: Some(top),
-                    repo: Some(repo.clone()),
-                    ..Default::default()
-                };
-                if let Err(e) = self.submit_with(&sub, Some(api)) {
-                    failed = Some(e);
-                    break;
+        }
+        if let (Some(s), Some((top, top_n, head, _))) = (&native, ready.last().cloned()) {
+            let open: Vec<u64> = ready.iter().filter(|r| !r.3).map(|r| r.1).collect();
+            let theirs = s.open();
+            if !theirs.starts_with(&open) {
+                result.stopped = Some(stop(
+                    &top,
+                    Some(top_n),
+                    "stack_mismatch",
+                    format!(
+                        "GitHub stack #{} holds {theirs:?} in another order than this window's {open:?}; run `agentvc stack submit` to relink it, then merge",
+                        s.number
+                    ),
+                ));
+            } else {
+                match crate::ghstack::merge_async(api, &repo, top_n, &head, &method) {
+                    crate::ghstack::MergeOutcome::Merged(sha) => {
+                        let names: Vec<String> = ready.iter().map(|r| r.0.clone()).collect();
+                        for (b, n, _, _) in &ready {
+                            if let Some(i) = self.find(b) {
+                                self.state.branches[i].pr_state = Some("merged".into());
+                            }
+                            result.merged.push(MergedPr {
+                                branch: b.clone(),
+                                number: *n,
+                                sha: if *n == top_n { sha.clone() } else { None },
+                            });
+                        }
+                        self.save()?;
+                        if let Err((code, msg)) = self.after_merge(api, &repo, &stack, &names) {
+                            result.stopped = Some(stop(
+                                &top,
+                                Some(top_n),
+                                code,
+                                format!("merged up to PR #{top_n}, but {msg}"),
+                            ));
+                        }
+                    }
+                    crate::ghstack::MergeOutcome::Enqueued => {
+                        result.queued = ready
+                            .iter()
+                            .map(|(b, n, _, _)| MergedPr {
+                                branch: b.clone(),
+                                number: *n,
+                                sha: None,
+                            })
+                            .collect();
+                    }
+                    crate::ghstack::MergeOutcome::Failed(m) => {
+                        result.stopped = Some(stop(
+                            &top,
+                            Some(top_n),
+                            "merge_failed",
+                            format!("GitHub did not merge the stack up to PR #{top_n}: {m}"),
+                        ));
+                    }
+                    crate::ghstack::MergeOutcome::Pending(uuid) => {
+                        result.stopped = Some(stop(
+                            &top,
+                            Some(top_n),
+                            "merge_pending",
+                            format!("GitHub is still merging the stack up to PR #{top_n} (request {uuid}); run `agentvc stack sync` once it is done"),
+                        ));
+                    }
                 }
             }
-            if let Some(e) = failed {
-                result.stopped = Some(stop(
-                    &name,
-                    Some(n),
-                    e.code(),
-                    format!("merged PR #{n}, but re-submitting the rest failed: {e}"),
-                ));
-                break;
-            }
-            let remote = self.state.remote.clone();
-            let _ = self
-                .repo
-                .git(&["push", "--quiet", &remote, "--delete", &name], None);
         }
-        if result.merged.is_empty() && !opts.dry_run {
+        if result.merged.is_empty() && result.queued.is_empty() && !opts.dry_run {
             if let Some(s) = &result.stopped {
                 let code: &'static str = match s.code.as_str() {
                     "checks_pending" => "checks_pending",
@@ -3446,6 +3638,8 @@ impl Window {
                     "not_pushed" => "not_pushed",
                     "no_pr" => "no_pr",
                     "pr_closed" => "pr_closed",
+                    "stack_mismatch" => "stack_mismatch",
+                    "merge_pending" => "merge_pending",
                     _ => "merge_failed",
                 };
                 return Err(stack_err_with(code, s.message.clone(), json!(s)));
@@ -4231,6 +4425,16 @@ impl Window {
                     Some(r) if *r == tip => {
                         leases.insert(n.clone(), Some(r.clone()));
                     }
+                    // GitHub rebased the branch itself (a stack's
+                    // cascading rebase after its bottom merged) to the
+                    // same content this window has: overwriting it loses
+                    // nothing, and the lease still refuses another move.
+                    Some(r)
+                        if leases.get(n).cloned().flatten().as_deref() != Some(r.as_str())
+                            && self.same_content(&remote, n, r, &tip) =>
+                    {
+                        leases.insert(n.clone(), Some(r.clone()));
+                    }
                     Some(_) => {}
                 }
             }
@@ -4283,6 +4487,7 @@ impl Window {
             above: up.include,
             held: up.held,
             restack: up.restack,
+            native: None,
         };
         let Some(api) = api else {
             return Ok(result);
@@ -4376,6 +4581,7 @@ impl Window {
             });
         }
         self.save()?;
+        result.native = Some(self.link_native(api, &repo, &names));
         // Every PR lists the whole stack, the PRs of it that merged first
         // (kept from the list it had), and says what it changes.
         let mut state_cache: HashMap<u64, String> = HashMap::new();
@@ -5241,12 +5447,25 @@ mod tests {
         Api,
         std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
     ) {
+        let (api, prs, _) = fake_github_with(origin, false);
+        (api, prs)
+    }
+
+    type Shared = std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>;
+
+    /// With `native`: the repository has GitHub's Stacks API (stacks are
+    /// the third value, `{number, prs: [..]}`), refuses the legacy merge of
+    /// a stacked PR, and an async merge lands the stack up to the PR, then
+    /// retargets and rebases the rest on the server, like GitHub.
+    fn fake_github_with(origin: Option<PathBuf>, native: bool) -> (Api, Shared, Shared) {
         use std::io::{BufRead, BufReader, Read, Write};
         use std::sync::{Arc, Mutex};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let prs: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let prs: Shared = Arc::new(Mutex::new(Vec::new()));
+        let stacks: Shared = Arc::new(Mutex::new(Vec::new()));
         let store = prs.clone();
+        let stack_store = stacks.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
@@ -5271,6 +5490,8 @@ mod tests {
                 reader.read_exact(&mut body).unwrap();
                 let req: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
                 let mut prs = store.lock().unwrap();
+                let mut stacks = stack_store.lock().unwrap();
+                let mut status = 200;
                 let num =
                     |p: &str| -> Option<usize> { p.split('/').nth(5).and_then(|n| n.parse().ok()) };
                 let head_of = |pr: &serde_json::Value| -> Option<String> {
@@ -5300,7 +5521,178 @@ mod tests {
                         }
                     }
                 }
-                let out = if path.contains("/check-runs") {
+                // Squash PR `i` (0-based) into origin's main.
+                let squash = |prs: &mut Vec<serde_json::Value>, i: usize| -> String {
+                    let o = origin.clone().expect("merging needs an origin");
+                    let tmp = o.parent().unwrap().join(format!("merge-{}", i + 1));
+                    let _ = fs::remove_dir_all(&tmp);
+                    git(
+                        o.parent().unwrap(),
+                        &["clone", "-q", o.to_str().unwrap(), tmp.to_str().unwrap()],
+                    );
+                    let head = prs[i]["head"]["ref"].as_str().unwrap().to_string();
+                    git(
+                        &tmp,
+                        &["merge", "-q", "--squash", &format!("origin/{head}")],
+                    );
+                    git(&tmp, &["commit", "-q", "-m", &format!("Squash #{}", i + 1)]);
+                    git(&tmp, &["push", "-q", "origin", "main"]);
+                    prs[i]["merged"] = json!(true);
+                    prs[i]["state"] = json!("closed");
+                    prs[i]["merged_at"] = json!("2026-11-27T00:00:00Z");
+                    git(&tmp, &["rev-parse", "HEAD"])
+                };
+                let stack_json = |s: &serde_json::Value, prs: &Vec<serde_json::Value>| {
+                    let list: Vec<serde_json::Value> = s["prs"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|n| {
+                            let p = &prs[n.as_u64().unwrap() as usize - 1];
+                            json!({ "number": n, "state": p["state"], "merged_at": p["merged_at"] })
+                        })
+                        .collect();
+                    json!({ "number": s["number"], "pull_requests": list })
+                };
+                let in_stack = |stacks: &Vec<serde_json::Value>, n: u64| {
+                    stacks.iter().position(|s| {
+                        s["prs"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|p| p.as_u64() == Some(n))
+                    })
+                };
+                let stack_num = |p: &str| -> usize {
+                    p.split('/').nth(5).and_then(|n| n.parse().ok()).unwrap()
+                };
+                let out = if path.starts_with("/repos/o/r/stacks") && !native {
+                    status = 404;
+                    json!({ "message": "Not Found" })
+                } else if method == "GET" && path.starts_with("/repos/o/r/stacks?") {
+                    let n: u64 = path
+                        .split("pull_request=")
+                        .nth(1)
+                        .and_then(|s| s.split('&').next())
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(0);
+                    json!(in_stack(&stacks, n)
+                        .map(|k| vec![stack_json(&stacks[k], &prs)])
+                        .unwrap_or_default())
+                } else if method == "POST"
+                    && (path == "/repos/o/r/stacks" || path.ends_with("/add"))
+                {
+                    let new: Vec<u64> = req["pull_requests"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|v| v.as_u64().unwrap())
+                        .collect();
+                    let k = path.ends_with("/add").then(|| stack_num(&path) - 1);
+                    let mut chain: Vec<u64> = k
+                        .map(|k| {
+                            stacks[k]["prs"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .map(|v| v.as_u64().unwrap())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    chain.extend(&new);
+                    let pr = |n: u64| &prs[n as usize - 1];
+                    let linear = chain
+                        .windows(2)
+                        .all(|w| pr(w[1])["base"]["ref"] == pr(w[0])["head"]["ref"]);
+                    let taken = new.iter().any(|n| in_stack(&stacks, *n).is_some());
+                    if !linear || taken || chain.len() < 2 {
+                        status = 422;
+                        json!({ "message": "Validation Failed" })
+                    } else if let Some(k) = k {
+                        stacks[k]["prs"] = json!(chain);
+                        stack_json(&stacks[k], &prs)
+                    } else {
+                        let number = stacks.len() + 1;
+                        stacks.push(json!({ "number": number, "prs": chain }));
+                        stack_json(&stacks[number - 1], &prs)
+                    }
+                } else if method == "POST" && path.ends_with("/unstack") {
+                    let k = stack_num(&path) - 1;
+                    let keep: Vec<u64> = stacks[k]["prs"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|v| v.as_u64().unwrap())
+                        .filter(|n| prs[*n as usize - 1]["merged"] == json!(true))
+                        .collect();
+                    stacks[k]["prs"] = json!(keep);
+                    status = 204;
+                    json!(null)
+                } else if method == "PUT" && path.ends_with("/merge-async") {
+                    let n = num(&path).unwrap() as u64;
+                    let k = in_stack(&stacks, n).expect("async merges are for stacks here");
+                    let chain: Vec<u64> = stacks[k]["prs"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|v| v.as_u64().unwrap())
+                        .collect();
+                    let upto = chain.iter().position(|p| *p == n).unwrap();
+                    let mut sha = String::new();
+                    let mut last_head = String::new();
+                    for p in &chain[..=upto] {
+                        let i = *p as usize - 1;
+                        if prs[i]["merged"] != json!(true) {
+                            last_head = prs[i]["head"]["sha"].as_str().unwrap().to_string();
+                            sha = squash(&mut prs, i);
+                        }
+                    }
+                    // GitHub retargets the next PR onto the trunk and
+                    // rebases what is above, on the server.
+                    let o = origin.clone().unwrap();
+                    let tmp = o.parent().unwrap().join("server-rebase");
+                    let _ = fs::remove_dir_all(&tmp);
+                    git(
+                        o.parent().unwrap(),
+                        &["clone", "-q", o.to_str().unwrap(), tmp.to_str().unwrap()],
+                    );
+                    let mut onto = "origin/main".to_string();
+                    let mut upstream = last_head;
+                    for (j, p) in chain[upto + 1..].iter().enumerate() {
+                        let i = *p as usize - 1;
+                        let head = prs[i]["head"]["ref"].as_str().unwrap().to_string();
+                        let old = prs[i]["head"]["sha"].as_str().unwrap().to_string();
+                        git(
+                            &tmp,
+                            &["checkout", "-q", "-B", &head, &format!("origin/{head}")],
+                        );
+                        // GitHub's own commits, not the window's.
+                        let ok = Command::new("git")
+                            .arg("-C")
+                            .arg(&tmp)
+                            .args(["rebase", "-q", "--onto", &onto, &upstream, &head])
+                            .env("GIT_COMMITTER_NAME", "GitHub")
+                            .env("GIT_COMMITTER_EMAIL", "noreply@github.com")
+                            .env("GIT_COMMITTER_DATE", "2026-10-06T12:00:00Z")
+                            .status()
+                            .unwrap()
+                            .success();
+                        assert!(ok, "server-side rebase of {head}");
+                        git(&tmp, &["push", "-q", "-f", "origin", &head]);
+                        if j == 0 {
+                            prs[i]["base"]["ref"] = json!("main");
+                        }
+                        onto = head;
+                        upstream = old;
+                    }
+                    json!({ "status": "pending", "details": {
+                        "message": "Merge request enqueued.", "uuid": format!("u-{n}-{sha}"),
+                        "merge_method": "squash", "merge_action": "direct_merge",
+                        "expected_head_sha": "" } })
+                } else if method == "GET" && path.contains("/merge-async/") {
+                    let sha = path.rsplit('-').next().unwrap_or_default();
+                    json!({ "status": "merged", "details": { "message": "merged", "sha": sha } })
+                } else if path.contains("/check-runs") {
                     let sha = path.split('/').nth(5).unwrap_or_default();
                     let c = prs
                         .iter()
@@ -5321,24 +5713,15 @@ mod tests {
                     json!([])
                 } else if method == "PUT" && path.ends_with("/merge") {
                     let i = num(&path).unwrap() - 1;
-                    let o = origin.clone().expect("merging needs an origin");
-                    let tmp = o.parent().unwrap().join(format!("merge-{}", i + 1));
-                    let _ = fs::remove_dir_all(&tmp);
-                    git(
-                        o.parent().unwrap(),
-                        &["clone", "-q", o.to_str().unwrap(), tmp.to_str().unwrap()],
-                    );
-                    let head = prs[i]["head"]["ref"].as_str().unwrap().to_string();
-                    git(
-                        &tmp,
-                        &["merge", "-q", "--squash", &format!("origin/{head}")],
-                    );
-                    git(&tmp, &["commit", "-q", "-m", &format!("Squash #{}", i + 1)]);
-                    git(&tmp, &["push", "-q", "origin", "main"]);
-                    prs[i]["merged"] = json!(true);
-                    prs[i]["state"] = json!("closed");
-                    prs[i]["merged_at"] = json!("2026-11-27T00:00:00Z");
-                    json!({ "merged": true, "sha": git(&tmp, &["rev-parse", "HEAD"]) })
+                    if in_stack(&stacks, i as u64 + 1).is_some() {
+                        // GitHub: a stacked PR merges only through the
+                        // async API.
+                        status = 405;
+                        json!({ "message": "Use the asynchronous merge API for stacked pull requests" })
+                    } else {
+                        let sha = squash(&mut prs, i);
+                        json!({ "merged": true, "sha": sha })
+                    }
                 } else if method == "POST" && path == "/repos/o/r/pulls" {
                     let n = prs.len() + 1;
                     let pr = json!({
@@ -5377,17 +5760,22 @@ mod tests {
                 } else {
                     json!({ "message": "not found" })
                 };
-                let text = out.to_string();
+                let text = if status == 204 {
+                    String::new()
+                } else {
+                    out.to_string()
+                };
+                drop(stacks);
                 let _ = write!(
                     stream,
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
                     text.len()
                 );
             }
         });
         let mut api = Api::new("t".into());
         api.set_base(&base);
-        (api, prs)
+        (api, prs, stacks)
     }
 
     #[test]
@@ -6189,6 +6577,112 @@ mod tests {
             main,
             "b2 sits on the new main"
         );
+    }
+
+    #[test]
+    fn submit_links_github_stacks_and_merge_lands_them_atomically() {
+        if std::env::var(crate::ghstack::ENV).is_ok() {
+            return;
+        }
+        let f = setup();
+        let mut w = Window::open(&f.w1).unwrap();
+        for i in 1..=2 {
+            fs::write(f.w1.join(format!("n{i}.txt")), format!("{i}\n")).unwrap();
+            w.create(Some(&format!("n{i}")), Some(&format!("Native {i}")), true)
+                .unwrap();
+        }
+        let (api, prs, stacks) = fake_github_with(Some(f.origin.clone()), true);
+        let sub = SubmitOptions {
+            repo: Some("o/r".into()),
+            ..Default::default()
+        };
+        let r = w.submit_with(&sub, Some(&api)).unwrap();
+        let native = r.native.unwrap();
+        assert_eq!(native.mode, "on");
+        assert_eq!(native.stacks.len(), 1);
+        assert_eq!(
+            (native.stacks[0].action.as_str(), native.stacks[0].number),
+            ("created", Some(1))
+        );
+        assert_eq!(stacks.lock().unwrap()[0]["prs"], json!([1, 2]));
+
+        // A branch on top joins the same GitHub stack; again changes nothing.
+        fs::write(f.w1.join("n3.txt"), "3\n").unwrap();
+        w.create(Some("n3"), Some("Native 3"), true).unwrap();
+        let r = w.submit_with(&sub, Some(&api)).unwrap();
+        assert_eq!(r.native.unwrap().stacks[0].action, "extended");
+        assert_eq!(stacks.lock().unwrap()[0]["prs"], json!([1, 2, 3]));
+        let r = w.submit_with(&sub, Some(&api)).unwrap();
+        assert_eq!(r.native.unwrap().stacks[0].action, "unchanged");
+
+        // Merging n2 lands n1 and n2 in one async merge (the legacy merge
+        // endpoint refuses stacked PRs). GitHub rebases n3 onto main on
+        // its side; the window's re-push of n3 has the same files, so it
+        // goes through.
+        let opts = MergeOptions {
+            branch: Some("n2".into()),
+            repo: Some("o/r".into()),
+            ..Default::default()
+        };
+        let m = w.merge_stack_with(&opts, &api).unwrap();
+        assert!(m.stopped.is_none(), "{:?}", m.stopped);
+        assert_eq!(m.native_stack, Some(1));
+        assert_eq!(
+            m.merged.iter().map(|x| x.number).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        assert!(!w.tracks("n1") && !w.tracks("n2"));
+        let local = w.branch_tip("n3").unwrap();
+        assert_eq!(git(&f.origin, &["rev-parse", "n3"]), local);
+        assert_eq!(
+            git(&f.origin, &["rev-parse", "n3~1"]),
+            git(&f.origin, &["rev-parse", "main"])
+        );
+        assert_eq!(prs.lock().unwrap()[2]["base"]["ref"], "main");
+        let main = git(&f.origin, &["ls-tree", "--name-only", "main"]);
+        assert!(main.contains("n1.txt") && main.contains("n2.txt"), "{main}");
+        assert!(!main.contains("n3.txt"), "{main}");
+    }
+
+    #[test]
+    fn submit_without_the_stacks_api_keeps_plain_stacked_prs() {
+        if std::env::var(crate::ghstack::ENV).is_ok() {
+            return;
+        }
+        let f = setup();
+        let mut w = Window::open(&f.w1).unwrap();
+        for i in 1..=2 {
+            fs::write(f.w1.join(format!("p{i}.txt")), format!("{i}\n")).unwrap();
+            w.create(Some(&format!("p{i}")), Some(&format!("Plain {i}")), true)
+                .unwrap();
+        }
+        let (api, prs) = fake_github_on(Some(f.origin.clone()));
+        let sub = SubmitOptions {
+            repo: Some("o/r".into()),
+            ..Default::default()
+        };
+        let r = w.submit_with(&sub, Some(&api)).unwrap();
+        let native = r.native.unwrap();
+        assert_eq!(native.mode, "unsupported");
+        assert!(native.stacks.is_empty());
+        assert_eq!(prs.lock().unwrap()[1]["base"]["ref"], "p1");
+        // Off by config: not even asked.
+        git(&f.w1, &["config", crate::ghstack::CONFIG_KEY, "off"]);
+        let r = w.submit_with(&sub, Some(&api)).unwrap();
+        assert_eq!(r.native.unwrap().mode, "off");
+        // Merge falls back to merging PR by PR.
+        let m = w
+            .merge_stack_with(
+                &MergeOptions {
+                    branch: Some("p2".into()),
+                    repo: Some("o/r".into()),
+                    ..Default::default()
+                },
+                &api,
+            )
+            .unwrap();
+        assert_eq!(m.native_stack, None);
+        assert_eq!(m.merged.len(), 2);
     }
 
     #[test]

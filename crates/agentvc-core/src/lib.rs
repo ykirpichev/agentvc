@@ -22,6 +22,7 @@ pub mod export;
 pub mod feedback;
 pub mod filelock;
 pub mod gc;
+pub mod ghstack;
 pub mod github;
 pub mod hooks;
 pub mod import;

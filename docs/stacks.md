@@ -278,6 +278,47 @@ left alone.
 New PRs get the `agentvc:no-restack` label, so the restack Action
 (`.github/workflows/restack.yml`) leaves them to `stack sync` in their window.
 
+### GitHub stacks (native stacked PRs)
+
+GitHub has had native stacked pull requests since October 2026. When the
+repository has the Stacks API, `submit` links each linear chain of this
+window's open PRs (two or more, on the trunk) as one GitHub stack: GitHub then
+shows the stack map on every PR, runs the trunk's rules, required reviews and
+CI on every layer, and merges a chain bottom-up as one operation. Nothing else
+changes: each window still owns its stack, decides which branch sits on which,
+restacks locally and pushes with its lease. GitHub only mirrors it.
+
+- A new chain is created (`POST /repos/{repo}/stacks`), PRs added on top extend
+  it (`/stacks/{n}/add`), and a chain whose order or shape changed (a `move`,
+  a reorder, a fold) is unstacked and linked again. Merged PRs stay in their
+  stack, so the rest of a partly merged chain stays linked.
+- GitHub stacks are linear. A branch with several children ends its chain;
+  the branches above that fork stay plain base-chained PRs (`native.unlinked`,
+  reason `fork`). So does a branch on another window's branch.
+- A repository without the Stacks API (GitHub Enterprise Server, an API proxy
+  that does not know it) gets plain base-chained PRs, as before
+  (`native.mode` `unsupported`). Linking never fails a submit: a refusal is a
+  warning with `action: failed` and the PRs stay plain.
+- Turn it off per repository with `git config agentvc.native-stacks off`, or
+  `AGENTVC_NATIVE_STACKS=off`.
+
+`submit --json` reports it under `native`: `mode` (`on`, `unsupported`,
+`off`), `stacks` (`number`, `prs` bottom first, `action` `created`,
+`extended`, `unchanged`, `recreated` or `failed`) and `unlinked`.
+
+`stack merge` on PRs in a GitHub stack checks each PR as below, then merges up
+to the highest ready one in one asynchronous merge (`PUT
+/pulls/{n}/merge-async`, which GitHub requires for stacked PRs): all of them
+land, or none. With a merge queue on the trunk they go into the queue
+together (`queued` in the result; `stack sync` drops them once they land).
+Otherwise it waits for the result (`AGENTVC_MERGE_TIMEOUT` seconds, default
+300; past that it stops with `merge_pending`). GitHub then retargets and
+rebases the rest of the stack on its side; agentvc syncs and re-submits the
+rest as usual, and a branch GitHub rebased to the same files as the window's
+restack is overwritten without `push_rejected`. If the GitHub stack lists the
+PRs in another order than the window, it stops with `stack_mismatch`: submit
+to relink, then merge.
+
 ### Checks, review and merging
 
 `agentvc stack log --prs` fetches each open PR's checks, review decision,
@@ -297,7 +338,8 @@ stops there with `stopped.code` `checks_pending`; run it again when they
 pass. It never waits. When nothing could merge it fails with the reason as
 the error code: `checks_pending`, `checks_failed`, `changes_requested`,
 `pr_draft`, `not_mergeable`, `blocked` (branch protection), `not_pushed`,
-`no_pr`, `pr_closed`, `merge_failed`; `--dry-run` only says whether the
+`no_pr`, `pr_closed`, `merge_failed`, and for GitHub stacks `stack_mismatch` and
+`merge_pending`; `--dry-run` only says whether the
 bottom PR is ready. The branch page in the review UI has a Merge button that
 does the same (`{"op": "merge", "branch": "..."}` on
 `POST /api/workspaces/{id}/stack`).
