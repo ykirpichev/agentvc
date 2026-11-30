@@ -80,6 +80,9 @@ pub struct PrBrief {
     pub checks: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failing: Vec<String>,
+    /// Checks still running or queued.
+    #[serde(default)]
+    pub pending: usize,
     /// `approved`, `changes_requested` or `none`.
     pub review: String,
     /// Review threads neither resolved nor outdated.
@@ -92,6 +95,26 @@ pub struct PrBrief {
     pub head: Option<String>,
     /// When it was fetched (unix seconds).
     pub at: i64,
+    /// What agentvc did about failing checks of `head` by itself: the
+    /// agent it started to fix them, or why it started none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_fix: Option<AutoFix>,
+}
+
+/// Failing checks of one PR head, handed to an agent or not
+/// ([`crate::agent::auto_fix_checks`]).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AutoFix {
+    /// The PR head whose checks failed.
+    pub head: String,
+    /// The agent fixing them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// Why no agent was started (the setting is `manual`, the tries are
+    /// used up, the checks fail on the trunk too, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<String>,
+    pub at: i64,
 }
 
 impl PrBrief {
@@ -99,6 +122,8 @@ impl PrBrief {
         PrBrief {
             checks: f.checks.state.clone(),
             failing: f.checks.failing.clone(),
+            pending: f.checks.pending,
+            auto_fix: None,
             review: f.decision.clone(),
             unresolved: f.unresolved,
             mergeable: f.mergeable,
@@ -952,7 +977,7 @@ impl Window {
         Ok(true)
     }
 
-    fn find(&self, name: &str) -> Option<usize> {
+    pub(crate) fn find(&self, name: &str) -> Option<usize> {
         self.state.branches.iter().position(|b| b.name == name)
     }
 
@@ -3057,7 +3082,7 @@ impl Window {
 
     // ---- PR status and merge ----
 
-    fn github_repo(&self, repo: Option<&str>) -> Result<String> {
+    pub(crate) fn github_repo(&self, repo: Option<&str>) -> Result<String> {
         if self.state.remote.is_empty() {
             return Err(stack_err("no_remote", "this repository has no remote"));
         }
@@ -3097,8 +3122,14 @@ impl Window {
                 continue;
             }
             let f = crate::feedback::fetch_with(api, repo, n)?;
-            let brief = PrBrief::of(&f);
+            let mut brief = PrBrief::of(&f);
             let b = &mut self.state.branches[i];
+            // What was done about this head's failing checks still holds.
+            brief.auto_fix = b
+                .pr_status
+                .as_ref()
+                .and_then(|o| o.auto_fix.clone())
+                .filter(|x| brief.head.as_deref() == Some(x.head.as_str()));
             b.pr_state = Some(if f.state == "open" && f.draft {
                 "draft".into()
             } else {

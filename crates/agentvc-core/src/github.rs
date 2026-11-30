@@ -567,6 +567,40 @@ impl Api {
         self.base = base.trim_end_matches('/').to_string();
     }
 
+    /// GET `path` as text, following redirects (job logs).
+    pub(crate) fn text(&self, path: &str) -> Result<String> {
+        let url = format!("{}{path}", self.base);
+        let net = |e: ureq::Error| Error::GitHub {
+            status: 0,
+            message: e.to_string(),
+        };
+        let mut resp = self
+            .agent
+            .get(&url)
+            .header("Authorization", &format!("Bearer {}", self.token))
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "agentvc")
+            .call()
+            .map_err(net)?;
+        let status = resp.status().as_u16();
+        if status == 429 {
+            return Err(Error::RateLimited { reset_at: None });
+        }
+        let text = resp
+            .body_mut()
+            .with_config()
+            .limit(64 * 1024 * 1024)
+            .read_to_string()
+            .map_err(net)?;
+        if !(200..300).contains(&status) {
+            return Err(Error::GitHub {
+                status,
+                message: text.chars().take(200).collect(),
+            });
+        }
+        Ok(text)
+    }
+
     pub(crate) fn call(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
         let url = format!("{}{path}", self.base);
         let net = |e: ureq::Error| Error::GitHub {

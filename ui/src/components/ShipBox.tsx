@@ -5,7 +5,9 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { api } from '../api/client'
 import { useLive } from '../api/live'
-import type { WorkspaceInfo, WsBranch, WsOp } from '../api/types'
+import { Link } from 'react-router'
+import type { Agent, WorkspaceInfo, WsBranch, WsOp } from '../api/types'
+import { agentLink, agentState, fixerOf } from '../core/agents'
 import { branchLink, useGo } from '../core/links'
 import { branchFromMessage, mergeText, shipStep, stageOf, uncommittedOn, type ShipStage, type ShipStep } from '../core/ship'
 import { plural } from '../lib/format'
@@ -19,7 +21,7 @@ const STAGES: { key: ShipStage; label: string }[] = [
   { key: 'merge', label: 'Merge' },
 ]
 
-export function ShipBox({ w, b }: { w: WorkspaceInfo; b: WsBranch | null }) {
+export function ShipBox({ w, b, agents = [] }: { w: WorkspaceInfo; b: WsBranch | null; agents?: Agent[] }) {
   const toast = useToast()
   const go = useGo()
   const { refresh } = useLive()
@@ -123,11 +125,7 @@ export function ShipBox({ w, b }: { w: WorkspaceInfo; b: WsBranch | null }) {
             {prLink(b)}
           </Line>
         )}
-        {step.kind === 'fix' && (
-          <Line bad text={`PR #${step.number}${step.branch !== b?.name ? ` of ${step.branch}` : ''}: ${step.why}. Fix it (or send it to an agent below), commit, then Push.`}>
-            {prLink(b)}
-          </Line>
-        )}
+        {step.kind === 'fix' && <FixLine w={w} b={b} step={step} agents={agents} />}
         {step.kind === 'merge' && (
           <Line text={mergeText(step.chain, step.above, trunk)}>
             <button
@@ -152,6 +150,111 @@ export function ShipBox({ w, b }: { w: WorkspaceInfo; b: WsBranch | null }) {
         {step.kind === 'merged' && <Line text={`PR #${step.number} is merged. Sync removes the branch and moves anything above it onto ${trunk}.`}>{prLink(b)}</Line>}
       </div>
     </section>
+  )
+}
+
+/** A PR in the way fails: who is fixing it (by default an agent, started by itself), or how to. */
+function FixLine({ w, b, step, agents }: { w: WorkspaceInfo; b: WsBranch | null; step: Extract<ShipStep, { kind: 'fix' }>; agents: Agent[] }) {
+  const toast = useToast()
+  const go = useGo()
+  const { refresh } = useLive()
+  const [busy, setBusy] = useState(false)
+  const of = step.branch !== b?.name ? ` of ${step.branch}` : ''
+  const target = w.branches.find((x) => x.name === step.branch)
+  const st = target?.pr?.status
+  const checksFail = st?.checks === 'fail'
+  if (!checksFail) {
+    return (
+      <Line bad text={`PR #${step.number}${of}: ${step.why}. Fix it (or send it to an agent below), commit, then Push.`}>
+        {prLink(b)}
+      </Line>
+    )
+  }
+  const failing = st?.failing?.length ? st.failing.join(', ') : 'checks'
+  const fixer = fixerOf(agents, w.id, step.branch, st?.head)
+  const act = async (f: () => Promise<{ agent: Agent }>, done: (a: Agent) => string, open = false) => {
+    setBusy(true)
+    try {
+      const r = await f()
+      toast.ok(done(r.agent), { undo: false })
+      if (open) go(agentLink(r.agent.id))
+    } catch (e) {
+      toast.error(e)
+    } finally {
+      setBusy(false)
+      refresh()
+    }
+  }
+  const fixNow = (
+    <button
+      type="button"
+      className="btn btn-primary"
+      disabled={busy || w.kind === 'remote'}
+      title={`Start an agent that fixes ${failing}; its fix goes on ${step.branch} and is pushed to PR #${step.number} by itself`}
+      onClick={() => void act(() => api.agentFixChecks(w.id, step.branch), (a) => `${a.id} is fixing ${failing}.`, true)}
+    >
+      Fix with an agent
+    </button>
+  )
+  if (fixer) {
+    const s = agentState(fixer)
+    const working = ['queued', 'running', 'asking', 'needs_approval'].includes(fixer.state)
+    const watch = (
+      <Link className={`btn ${working ? 'btn-primary' : 'btn-ghost'}`} to={agentLink(fixer.id)}>
+        {working ? 'Watch the agent' : 'Open the agent'}
+      </Link>
+    )
+    if (working) {
+      return (
+        <Line text={`PR #${step.number}${of}: ${failing} failed. ${fixer.id} is fixing it (${s.label.toLowerCase()}); the fix goes on ${step.branch} and is pushed by itself once its checks pass.`}>
+          {watch}
+          <button
+            type="button"
+            className="btn btn-ghost"
+            disabled={busy}
+            title="Stop the agent; what it did so far is kept, and nothing is pushed"
+            onClick={() => void act(() => api.agentStop(fixer.id), (a) => `Stopping ${a.id}. Nothing is pushed.`)}
+          >
+            Stop
+          </button>
+          {prLink(b)}
+        </Line>
+      )
+    }
+    if (fixer.fix?.pushed && fixer.fix.pushed === st?.head) {
+      return (
+        <Line bad text={`PR #${step.number}${of}: ${failing} still fails after ${fixer.id}'s fix. Another agent tries soon, up to three in all; or fix it yourself, commit, then Push.`}>
+          {watch}
+          {prLink(b)}
+        </Line>
+      )
+    }
+    const why =
+      fixer.state === 'landed'
+        ? fixer.fix?.push_error
+          ? `its fix is on ${step.branch}, but the push failed: ${fixer.fix.push_error}`
+          : `its fix is on ${step.branch} and being pushed`
+        : fixer.state === 'ready'
+          ? 'it changed nothing; see why in its reply'
+          : fixer.state === 'stopped'
+            ? 'it was stopped, and nothing was pushed'
+            : fixer.state === 'tests_failing'
+              ? 'its own checks still fail, so nothing was pushed'
+              : `${s.label.toLowerCase()}, and nothing was pushed`
+    return (
+      <Line bad={fixer.state !== 'landed' || !!fixer.fix?.push_error} text={`PR #${step.number}${of}: ${failing} failed. ${fixer.id} tried to fix it: ${why}.`}>
+        {watch}
+        {fixer.state !== 'landed' && fixNow}
+        {prLink(b)}
+      </Line>
+    )
+  }
+  const skipped = st?.auto_fix?.head === st?.head ? st?.auto_fix?.skipped : undefined
+  return (
+    <Line bad text={`PR #${step.number}${of}: ${failing} failed. ${skipped ? `Not fixed by itself: ${skipped}.` : st?.pending ? 'An agent fixes it once the other checks finish.' : 'An agent picks it up at the next check refresh, or start one now.'}`}>
+      {fixNow}
+      {prLink(b)}
+    </Line>
   )
 }
 

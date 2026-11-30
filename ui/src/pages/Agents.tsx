@@ -6,7 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type Reac
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
 import { api } from '../api/client'
 import { useLive, useStreamingText } from '../api/live'
-import type { Agent, AgentConflicts, AgentStep, AgentList, AgentPermissions, AgentRunner, AgentSettings, PrDescriptions, ToolModel } from '../api/types'
+import type { Agent, AgentConflicts, AgentFixChecks, AgentStep, AgentList, AgentPermissions, AgentRunner, AgentSettings, PrDescriptions, ToolModel } from '../api/types'
 import { useResource } from '../api/useResource'
 import { BrowseCode } from '../components/BrowseCode'
 import { ErrorNote, Skeleton } from '../components/bits'
@@ -14,7 +14,7 @@ import { Markdown } from '../components/Markdown'
 import { AgentSteps } from '../components/AgentSteps'
 import { useThreads } from '../core/comments'
 import { useToast } from '../components/Toaster'
-import { agentLink, agentState, agentsOn, canFollowUp, CLAUDE_MODELS, CONFLICT_WORDS, PR_DESCRIPTION_WORDS, DEFAULT_PERMISSIONS, effortLabel, modelLabel, needsYou, PERMISSION_CHIP, PERMISSION_HELP, PERMISSION_WORDS, PERMISSIONS_LINK, resultWords, RUNNER_EFFORTS, RUNNER_MODELS, RUNNER_WORDS, settingsLine, TOOL_MODEL_HOME, working } from '../core/agents'
+import { agentLink, agentState, agentsOn, canFollowUp, CLAUDE_MODELS, CONFLICT_WORDS, FIX_CHECKS_WORDS, PR_DESCRIPTION_WORDS, DEFAULT_PERMISSIONS, effortLabel, modelLabel, needsYou, PERMISSION_CHIP, PERMISSION_HELP, PERMISSION_WORDS, PERMISSIONS_LINK, resultWords, RUNNER_EFFORTS, RUNNER_MODELS, RUNNER_WORDS, settingsLine, TOOL_MODEL_HOME, working } from '../core/agents'
 import { ChipMenu, type MenuEntry } from '../components/ChipMenu'
 import { Icon } from '../components/Icon'
 import { branchLink } from '../core/links'
@@ -1130,6 +1130,20 @@ export function AgentSettingsForm({ workspace }: { workspace: string }) {
             {(Object.keys(CONFLICT_WORDS) as AgentConflicts[]).map((c) => (
               <option key={c} value={c}>
                 {CONFLICT_WORDS[c]}
+              </option>
+            ))}
+          </Select>
+        </Setting>
+        <Setting
+          id={id('fix_checks')}
+          name="Failing checks"
+          help="When a submitted branch's PR checks fail. An agent fixes them in its own copy, and its fix goes on the branch and is pushed to the PR by itself once its checks pass: one agent per push, at most three per PR, none when the checks fail on main too. Or they wait for you."
+        >
+          <Select id={id('fix_checks')} value={s.fix_checks ?? ''} disabled={!steer} onChange={(v) => set({ fix_checks: (v || undefined) as AgentFixChecks | undefined })}>
+            <option value="">Default ({FIX_CHECKS_WORDS[defaults.fix_checks ?? 'agent']})</option>
+            {(Object.keys(FIX_CHECKS_WORDS) as AgentFixChecks[]).map((c) => (
+              <option key={c} value={c}>
+                {FIX_CHECKS_WORDS[c]}
               </option>
             ))}
           </Select>

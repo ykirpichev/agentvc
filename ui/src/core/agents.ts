@@ -1,7 +1,7 @@
 // Agents in plain words: one state each, shown as one dot and a few words,
 // and the order of the "Needs you" list. Shared by every surface.
 
-import type { Agent, AgentConflicts, PrDescriptions, AgentPermissions, AgentRunner, AgentSettings, AgentState, Resolving } from '../api/types'
+import type { Agent, AgentConflicts, AgentFixChecks, PrDescriptions, AgentPermissions, AgentRunner, AgentSettings, AgentState, Resolving } from '../api/types'
 
 export type AgentTone = 'ask' | 'bad' | 'ok' | 'run' | 'mute'
 
@@ -60,11 +60,19 @@ export const agentLink = (id: string) => `/review/a/${encodeURIComponent(id)}`
 
 /** Where its work goes, in words. */
 export const resultWords = (a: Agent) =>
-  a.mode === 'resolve'
+  a.fix
+    ? `fixes the checks of PR #${a.fix.pr}, new version of ${a.start.branch}`
+    : a.mode === 'resolve'
     ? `resolves ${a.start.branch} on ${(a.conflict?.parent ?? 'its parent').replace(/^origin\//, '')}`
     : a.mode === 'revise'
       ? `new version of ${a.start.branch}`
       : `new branch on ${a.start.branch}`
+
+/** The agent fixing the failing checks of `branch`'s PR head `head` (newest first), if any. */
+export const fixerOf = (agents: Agent[], ws: string, branch: string, head: string | null | undefined) =>
+  [...agents]
+    .sort((a, b) => b.created_at - a.created_at)
+    .find((a) => a.workspace === ws && a.fix?.branch === branch && (!head || a.fix.head === head || a.fix.pushed === head) && a.state !== 'discarded')
 
 /** The open agent resolving `branch`'s restack in workspace `ws`, if any. */
 export const resolverOf = (agents: Agent[], ws: string, branch: string) =>
@@ -90,6 +98,11 @@ export const PR_DESCRIPTION_WORDS: Record<PrDescriptions, string> = {
 export const CONFLICT_WORDS: Record<AgentConflicts, string> = {
   agent: 'An agent resolves them, you review',
   manual: 'Stop and let me resolve them',
+}
+
+export const FIX_CHECKS_WORDS: Record<AgentFixChecks, string> = {
+  agent: 'An agent fixes them and pushes',
+  manual: 'Wait for me',
 }
 
 export const RUNNER_WORDS: Record<AgentRunner, string> = {
@@ -233,5 +246,6 @@ export function settingsLine(s: AgentSettings | undefined): string {
   if (s?.max) parts.push(`up to ${s.max} at once`)
   if (s?.auto_land === false) parts.push('lands when you click Land')
   if (s?.conflicts === 'manual') parts.push('you resolve conflicts')
+  if (s?.fix_checks === 'manual') parts.push('you fix failing checks')
   return parts.join(' · ')
 }

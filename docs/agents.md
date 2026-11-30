@@ -46,7 +46,24 @@ losing track of them.
    (`agentvc workspace agents --auto-land false`, or the Agent settings
    form), or per agent (`agent start --no-auto-land` / `--auto-land`, or the
    "Land automatically" box in Start agent).
-7. **A landed agent keeps listening.** Reply to it, or send review comments
+7. **Failing PR checks fix themselves** (on by default). When `agentvcd`'s PR
+   poller sees the checks of a submitted branch's PR fail (and none still
+   running), it starts an agent that revises the branch, with the failing
+   checks' summaries and the end of their GitHub Actions logs in its prompt.
+   When it finishes with its own checks passing, its fix lands on the branch
+   and `stack submit --branch` pushes it to the PR; the checks then run
+   again. Guards: one agent per PR head (a new push is a new head), at most
+   three per PR (`git config agentvc.agent-fix-checks-tries`), none while the
+   branch has local commits the PR lacks or another agent revises it, and
+   none when every failing check fails on the trunk's tip too. A fix agent
+   counts toward the agent caps (it waits as `queued`), shows under its
+   branch with a Stop button on the branch page, and an agent that finds the
+   failure is not the branch's doing changes nothing and says why. The branch
+   page says why when none was started, and **Fix with an agent** (or
+   `agentvc agent fix-checks BRANCH`) starts one by hand. Turn it off per
+   workspace with `agentvc workspace agents --fix-checks manual` (or Failing
+   checks in Agent settings, or `git config agentvc.agent-fix-checks manual`).
+8. **A landed agent keeps listening.** Reply to it, or send review comments
    on the branch its work landed on, and it gets a fresh worktree at that
    branch's tip; its next result lands as a new version of the branch
    (by itself with auto-land). It stays listed while that branch is on the
@@ -204,6 +221,7 @@ agentvc workspace agents --clear                           # back to the default
 | `sandbox` | `true`, `false` (default) | Claude Code: run commands in its sandbox, so they write only inside the agent's worktree |
 | `max` | number | agents working at once in this workspace; the rest wait |
 | `auto_land` | `true` (default), `false` | land finished work with passing checks by itself, or wait for Land |
+| `fix_checks` | `agent` (default), `manual` | when a submitted branch's PR checks fail, an agent fixes them and the fix is pushed by itself, or they wait for you |
 
 They are kept in the workspace's `stack.json`, so `stack submit` publishes
 them with the workspace and other machines see them. A start can override
@@ -250,7 +268,8 @@ Repo-wide defaults and the machine's cap:
 | --- | --- | --- |
 | `agentvc.agent-check` | none | check command run when an agent stops, e.g. `cargo test --workspace` |
 | `agentvc.agent-effort` | none | effort level: `--effort` for Claude Code, `model_reasoning_effort` for Codex |
-| `agentvc.agent-runner`, `-model`, `-permissions`, `-sandbox`, `-command`, `-auto-land` | | defaults for the workspace settings above |
+| `agentvc.agent-runner`, `-model`, `-permissions`, `-sandbox`, `-command`, `-auto-land`, `-fix-checks` | | defaults for the workspace settings above |
+| `agentvc.agent-fix-checks-tries` | 3 | fix agents a PR gets by itself, over all its pushes, before failing checks wait for you |
 | `agentvc.agents-max` | 8 | safety cap: agents working at once on this machine across all workspaces and repos (slots in `$AGENTVC_HOME/agent-slots`, default `~/.agentvc`); the rest wait as `queued` |
 | `agentvc.agents-stall-after` | `15m` | a `running` agent whose runner wrote nothing for this long is marked `stalled` and shows in Needs you; `0` turns it off |
 | `agentvc.agents-turn-timeout` | `4h` | a turn that runs longer (time waiting on you not counted) is stopped and the agent fails; `0` turns it off |

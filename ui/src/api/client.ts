@@ -186,6 +186,7 @@ export const api = {
   agentDeny: (id: string, reason?: string) => post<{ agent: Agent }>(`/agents/${encodeURIComponent(id)}/deny`, reason ? { reason } : {}),
   agentTool: (id: string, tool: string) => get<AgentToolCall>(`/agents/${encodeURIComponent(id)}/tools/${encodeURIComponent(tool)}`),
   agentStop: (id: string) => post<{ agent: Agent }>(`/agents/${encodeURIComponent(id)}/stop`),
+  agentFixChecks: (workspace: string, branch: string) => post<{ agent: Agent }>('/agents/fix-checks', { workspace, branch }),
   agentLand: (id: string) => post<{ agent: Agent; edit: WsEditOutcome }>(`/agents/${encodeURIComponent(id)}/land`),
   agentDiscard: (id: string) => post<{ agent: Agent }>(`/agents/${encodeURIComponent(id)}/discard`),
   /** What agents may do: per workspace, per open agent, and agentvc's guard rails. */

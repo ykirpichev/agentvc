@@ -576,6 +576,31 @@ export interface PrBrief {
   mergeable_state?: string
   head: string | null
   at: number
+  /** Checks still running. */
+  pending?: number
+  /** What agentvc did by itself about `head`'s failing checks: the agent fixing them, or why none. */
+  auto_fix?: AutoFix
+}
+
+/** Failing checks of one PR head, handed to an agent or not. */
+export interface AutoFix {
+  head: string
+  agent?: string
+  skipped?: string
+  at: number
+}
+
+/** A fix agent's PR head and failing checks. */
+export interface CheckFix {
+  branch: string
+  pr: number
+  head: string
+  failing: string[]
+  /** A person asked for it (Fix with an agent). */
+  asked?: boolean
+  /** The commit pushed to the PR once the fix landed. */
+  pushed?: string
+  push_error?: string
 }
 
 export type WsOp =
@@ -774,6 +799,8 @@ export interface Agent {
   conflict?: HandOff
   /** Resolve agents: files still holding conflict markers when it stopped. */
   markers_left?: string[]
+  /** Fix agents: the PR whose failing checks it fixes; its work lands and is pushed by itself. */
+  fix?: CheckFix
   stale: boolean
   /** Running, but its runner has written nothing for `agentvc.agents-stall-after` (default 15m). */
   stalled?: boolean
@@ -812,6 +839,7 @@ export interface Resolving {
 }
 
 export type AgentConflicts = 'agent' | 'manual'
+export type AgentFixChecks = 'agent' | 'manual'
 /** Who writes PR descriptions on `stack submit`. */
 export type PrDescriptions = 'agent' | 'plain' | 'off'
 
@@ -882,6 +910,8 @@ export interface AgentSettings {
   conflicts?: AgentConflicts
   /** Who writes PR descriptions on submit: an agent from the diff and conversation (default), agentvc's plain summary, or nobody. */
   pr_descriptions?: PrDescriptions
+  /** What failing PR checks do: an agent fixes them and pushes the fix (default), or they wait for you. */
+  fix_checks?: AgentFixChecks
 }
 
 export interface WorkspaceAgentSettings {
