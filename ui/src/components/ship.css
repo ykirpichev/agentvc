@@ -113,3 +113,37 @@
     width: 100%;
   }
 }
+
+/* A push or submit in flight: the button keeps its color and says what it
+   is doing, rather than fading like a disabled one. */
+.ship .btn[aria-busy='true']:disabled,
+:root[data-native] .ship .btn[aria-busy='true']:disabled {
+  opacity: 1;
+  cursor: progress;
+}
+.ship-spin {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 6px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  vertical-align: -1px;
+  animation: ship-spin 0.8s linear infinite;
+}
+@keyframes ship-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ship-spin {
+    animation: none;
+  }
+}
+.ship-note {
+  align-self: center;
+  font-size: 12px;
+  color: var(--muted);
+}

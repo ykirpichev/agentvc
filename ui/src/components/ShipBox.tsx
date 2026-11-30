@@ -9,7 +9,7 @@ import { Link } from 'react-router'
 import type { Agent, WorkspaceInfo, WsBranch, WsOp } from '../api/types'
 import { agentLink, agentState, fixerOf } from '../core/agents'
 import { branchLink, useGo } from '../core/links'
-import { branchFromMessage, mergeText, shipStep, stageOf, uncommittedOn, type ShipStage, type ShipStep } from '../core/ship'
+import { aboveText, branchFromMessage, mergeText, shipStep, stageOf, uncommittedOn, type ShipStage, type ShipStep } from '../core/ship'
 import { plural } from '../lib/format'
 import { undoIn } from './stackEdit'
 import { useToast } from './Toaster'
@@ -25,16 +25,17 @@ export function ShipBox({ w, b, agents = [] }: { w: WorkspaceInfo; b: WsBranch |
   const toast = useToast()
   const go = useGo()
   const { refresh } = useLive()
-  const [busy, setBusy] = useState(false)
+  const [busy, setBusy] = useState<false | string>(false)
   const trunk = w.trunk.replace(/^origin\//, '')
   const step: ShipStep | null = b ? shipStep(w, b) : uncommittedOn(w, null) ? { kind: 'commit', count: w.uncommitted_count ?? 0, files: w.uncommitted ?? [] } : null
   if (!step) return null
   const stage = stageOf(step)
 
   const run = async (op: WsOp, done: (r: Awaited<ReturnType<typeof api.stackEdit>>) => string, after?: (r: Awaited<ReturnType<typeof api.stackEdit>>) => void) => {
-    setBusy(true)
+    setBusy(op.op)
     try {
-      const r = await api.stackEdit(w.id, op)
+      // A restack of the branches above that conflicts goes to the resolve agent (the workspace's conflicts setting).
+      const r = await api.stackEdit(w.id, op, op.op === 'submit' ? 'resolve' : false)
       if (r.outcome === 'queued') toast.ok(`Queued: ${r.reason ?? 'an agent is working there'}. It applies when the agent stops.`, { undo: false })
       else {
         const text = done(r)
@@ -74,7 +75,7 @@ export function ShipBox({ w, b, agents = [] }: { w: WorkspaceInfo; b: WsBranch |
             w={w}
             b={b}
             step={step}
-            busy={busy}
+            busy={!!busy}
             onCommit={(message, newBranch) =>
               void run(
                 { op: 'commit', message, new_branch: newBranch },
@@ -86,7 +87,7 @@ export function ShipBox({ w, b, agents = [] }: { w: WorkspaceInfo; b: WsBranch |
         )}
         {step.kind === 'restack' && (
           <Line text={`${b?.parent.replace(/^origin\//, '')} changed under this branch. Restack it before review.`}>
-            <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void run({ op: 'restack', branch: b!.name }, () => `Restacked ${b!.name}.`)}>
+            <button type="button" className="btn btn-primary" disabled={!!busy} onClick={() => void run({ op: 'restack', branch: b!.name }, () => `Restacked ${b!.name}.`)}>
               Restack
             </button>
           </Line>
@@ -96,24 +97,34 @@ export function ShipBox({ w, b, agents = [] }: { w: WorkspaceInfo; b: WsBranch |
             text={
               step.branches.length > 1
                 ? `Not on GitHub yet. Submit pushes ${step.branches.join(', ')} and opens a pull request for each, every one based on the branch below it, so each PR shows only its own change.`
-                : `Not on GitHub yet. Submit pushes ${step.branches[0]} and opens a pull request into ${b?.parent === w.trunk ? trunk : b?.parent}.`
+                : `Not on GitHub yet. Submit pushes ${step.branches[0]} and opens a pull request into ${b?.parent === w.trunk ? trunk : b?.parent}.${aboveText(step.above)}`
             }
           >
             <button
               type="button"
               className="btn btn-primary"
-              disabled={busy}
-              onClick={() => void run({ op: 'submit', branch: b!.name }, (r) => submitted(r.result?.prs))}
+              disabled={!!busy}
+              aria-busy={busy === 'submit'}
+              onClick={() => void run({ op: 'submit', branch: b!.name }, (r) => submitted(r.result))}
             >
-              {step.branches.length > 1 ? `Submit ${step.branches.length} for review` : 'Submit for review'}
+              {busy === 'submit' ? <Working text="Submitting" /> : step.branches.length > 1 ? `Submit ${step.branches.length} for review` : 'Submit for review'}
             </button>
+            {busy === 'submit' && <span className="ship-note">Agents write the PR descriptions; this takes up to a minute.</span>}
           </Line>
         )}
         {step.kind === 'push' && (
-          <Line text={`${step.branches.join(', ')} ha${step.branches.length === 1 ? 's' : 've'} commits that are not on GitHub yet. Push updates the open pull request${step.branches.length === 1 ? '' : 's'}.`}>
-            <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void run({ op: 'submit', branch: b!.name }, (r) => submitted(r.result?.prs, true))}>
-              Push update
+          <Line text={`${step.branches.join(', ')} ha${step.branches.length === 1 ? 's' : 've'} commits that are not on GitHub yet. Push updates the open pull request${step.branches.length === 1 ? '' : 's'}.${aboveText(step.above)}`}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={!!busy}
+              aria-busy={busy === 'submit'}
+              title={step.above.length ? `Push ${[...step.branches, ...step.above].join(', ')}; a branch above with uncommitted edits or unpushed commits of its own is left alone` : undefined}
+              onClick={() => void run({ op: 'submit', branch: b!.name }, (r) => submitted(r.result, true))}
+            >
+              {busy === 'submit' ? <Working text="Pushing" /> : step.above.length ? `Push ${step.branches.length + step.above.length} updates` : 'Push update'}
             </button>
+            {busy === 'submit' && <span className="ship-note">Updating the PR description{step.branches.length + step.above.length > 1 ? 's' : ''} too; this can take up to a minute.</span>}
           </Line>
         )}
         {step.kind === 'draft' && <Line text={`PR #${step.number} of ${step.branch} is a draft. Mark it ready for review on GitHub, then merge here.`}>{prLink(b)}</Line>}
@@ -131,7 +142,7 @@ export function ShipBox({ w, b, agents = [] }: { w: WorkspaceInfo; b: WsBranch |
             <button
               type="button"
               className="btn btn-primary"
-              disabled={busy}
+              disabled={!!busy}
               onClick={() =>
                 void run({ op: 'merge', branch: b!.name }, (r) => {
                   if (r.result?.merged?.some((x) => x.branch === b!.name)) go(branchLink(w.id, step.above[0] ?? w.trunk))
@@ -211,7 +222,7 @@ function FixLine({ w, b, step, agents }: { w: WorkspaceInfo; b: WsBranch | null;
           <button
             type="button"
             className="btn btn-ghost"
-            disabled={busy}
+            disabled={!!busy}
             title="Stop the agent; what it did so far is kept, and nothing is pushed"
             onClick={() => void act(() => api.agentStop(fixer.id), (a) => `Stopping ${a.id}. Nothing is pushed.`)}
           >
@@ -276,9 +287,31 @@ function prLink(b: WsBranch | null) {
   )
 }
 
-function submitted(prs: { branch: string; number: number }[] | undefined, update = false): string {
-  if (!prs?.length) return update ? 'Pushed.' : 'Pushed; no pull request was opened.'
-  return `${update ? 'Pushed' : 'Submitted'}: ${prs.map((p) => `${p.branch} #${p.number}`).join(', ')}.`
+type EditResult = Awaited<ReturnType<typeof api.stackEdit>>['result']
+
+/** What Submit / Push did: the PRs, the branches above that came along, and the ones left alone and why. */
+function submitted(r: EditResult, update = false): string {
+  const prs = r?.prs ?? []
+  let text = prs.length
+    ? `${update ? 'Pushed' : 'Submitted'}: ${prs.map((p) => `${p.branch} #${p.number}`).join(', ')}.`
+    : update
+      ? 'Pushed.'
+      : 'Pushed; no pull request was opened.'
+  if (r?.above?.length) text += ` ${r.above.join(', ')} ${r.above.length === 1 ? 'was' : 'were'} restacked and pushed with it.`
+  for (const a of r?.resolving ?? []) if (a.agent) text += ` ${a.branch} conflicts; ${a.agent} is resolving it, so it was not pushed.`
+  const resolving = new Set((r?.resolving ?? []).filter((a) => a.agent).map((a) => a.branch))
+  for (const h of r?.held ?? []) if (!resolving.has(h.branch)) text += ` Not pushed: ${h.reason}.`
+  return text
+}
+
+/** A button's label while its request runs. */
+function Working({ text }: { text: string }) {
+  return (
+    <>
+      <span className="ship-spin" aria-hidden />
+      {text}…
+    </>
+  )
 }
 
 function CommitForm({

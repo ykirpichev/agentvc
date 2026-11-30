@@ -117,7 +117,7 @@ fetched with `git lfs smudge`; if that fails the file stays a conflict.
 | `stack restack [--branch B] [--keep-conflicts \| --resolve]` | Replay branches onto their parents' tips. A commit already in the parent is dropped; one that would turn empty only because conflict resolution took the parent's side (say an indentation-only change) stops with `conflict` instead |
 | `stack sync [--no-fetch] [--keep-merged]` | Fetch trunk, prune tracking refs of branches deleted on the remote (`pruned`), drop merged branches, restack. A branch counts as merged only if its tip is in the trunk and it had commits of its own (an empty branch fast-forwarded to trunk is kept), its commits replay onto the trunk as no change without any conflict, or its PR is merged. Before deleting one, its tip is kept as `refs/agentvc/trash/<branch>`: `git branch <branch> refs/agentvc/trash/<branch>` brings it back |
 | `stack adopt B [--parent P] [--no-chain] [--no-fetch]` | Track existing branches: B and the untracked branches below it; parents from Graphite's `refs/branch-metadata` or git history. Fetches the trunk first (best effort), so a branch with no commits of its own is tracked with 0 commits |
-| `stack submit [--branch B \| --all] [--draft] [--force] [--no-pr]` | Push with a lease; one PR per branch with its parent as base; the stack listed in every PR body; new PRs get the `agentvc:no-restack` label |
+| `stack submit [--branch B [--no-above] \| --all] [--draft] [--force] [--no-pr]` | Push with a lease; one PR per branch with its parent as base; the stack listed in every PR body; new PRs get the `agentvc:no-restack` label. `--branch B` also restacks and pushes the branches above B that are on GitHub (see below) |
 | `stack merge [--branch B] [--method squash\|merge\|rebase] [--dry-run]` | Merge the PRs on GitHub from the bottom up to B (default: current); stops at the first that isn't ready |
 | `stack move B --onto P` | Re-parent B (and its upstack) onto P or the trunk; only B's own commits move |
 | `stack rename B NEW` | Rename B; branches on it follow (its PR is forgotten, submit opens a new one) |
@@ -239,6 +239,19 @@ comment markers so text you write outside them stays:
 Agent commits say what each turn did: the subject is that turn's ask (the
 first prompt, then each follow-up) and the body the agent's report.
 
+`submit --branch B` (the review UI's *Push update* and *Submit for review*)
+pushes B and the branches below it, and also the branches above B that are
+already on GitHub (an open PR, or pushed), like Graphite's `gt submit
+--stack`: they are restacked onto B first, so their PRs stay current, and
+their PR bases and stack lists are updated with B's. A branch above is held
+back, with the reason in `held` (and the output), when it is checked out
+here with uncommitted edits (`uncommitted`), has commits of its own its PR
+does not have yet (`unpushed_commits`; a restacked commit keeps its author,
+date and subject, so only new work counts), its restack conflicts
+(`conflict`, or `resolving` when the daemon handed it to the resolve agent),
+or it sits on a held branch (`parent_held`). `--no-above` (MCP `no_above`)
+leaves the branches above alone.
+
 `submit` pushes the branches that changed, all at once (`--atomic`), with a
 lease on what this window last pushed: if anyone else pushed to one of them
 (a teammate, or the restack Action), nothing is pushed and the command fails
@@ -246,7 +259,8 @@ with `push_rejected`. The lease is the commit recorded in the window's stack
 (`pushed`), never the shared `origin/<branch>` tracking ref, which a plain
 `git fetch` moves to anyone's push. A branch this window never pushed is
 pushed only if the remote has no branch of that name, or one the local branch
-contains; otherwise another checkout owns the name and `submit` fails with
+contains, or one whose every change the trunk already has (its PR was
+squash-merged and the name is reused); otherwise another checkout owns the name and `submit` fails with
 `remote_branch_exists` (rename yours with `stack rename`, take theirs over
 with `stack get`, or overwrite with `--force`). `stack get` and `stack track`
 record the remote copy they take over; stacks from before this field that
