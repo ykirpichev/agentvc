@@ -97,10 +97,12 @@ Install the same file (the extension is not on Open VSX yet):
 cursor --install-extension agentvc.vsix
 ```
 
-## 4. Claude Code
+## 4. Claude Code and Claude for Mac
 
-The plugin adds the agentvc MCP server, hooks, slash commands and a skill; the
-panel plugin shows your branch tree beside the chat. From a shell:
+Two plugins: `agentvc` adds the MCP server, hooks, slash commands and a skill;
+`agentvc-panel` shows your branch tree in a pane beside the chat. They work in
+the terminal and in the **Code** tab of the Claude desktop app, which reads the
+same `~/.claude` settings. From a shell:
 
 ```sh
 claude plugin marketplace add ykirpichev/agentvc
@@ -108,16 +110,47 @@ claude plugin install agentvc@agentvc          # MCP server, hooks, commands
 claude plugin install agentvc-panel@agentvc    # the branch tree pane
 ```
 
-or at the Claude Code prompt: `/plugin marketplace add ykirpichev/agentvc`,
-then `/plugin install agentvc@agentvc`. Both need `agentvc` on your `PATH` and
-the panel needs `agentvcd` running. To upgrade:
-`claude plugin marketplace update agentvc`.
+or at a Claude Code prompt: `/plugin marketplace add ykirpichev/agentvc`,
+then `/plugin install agentvc@agentvc` and `/plugin install agentvc-panel@agentvc`.
+Both need `agentvc` on your `PATH` and the panel needs `agentvcd` running in
+the repository.
+
+To check: open a session on the repository (in the desktop app, a local
+session in the Code tab; **+** next to the prompt box, then **Plugins →
+Manage plugins** lists both). `/mcp` shows the `agentvc` server and
+`/agentvc` opens the pane.
+
+To upgrade, refresh the marketplace, then each plugin, then start a new
+session (or run `/reload-plugins`):
+
+```sh
+claude plugin marketplace update agentvc
+claude plugin update agentvc@agentvc
+claude plugin update agentvc-panel@agentvc
+```
+
+Both plugins carry the release's version. Through 0.2.12 the panel stayed at
+0.3.0, so `plugin update` kept an old copy: uninstall it
+(`claude plugin uninstall agentvc-panel@agentvc`) and install it again once.
 
 The release also has the two plugins as zips
 (`agentvc-claude-code-plugin.zip`, `agentvc-claude-panel-plugin.zip`) for
 offline installs: unzip and run `claude --plugin-dir <folder>`.
 
 Just the MCP server, without the plugin: `claude mcp add agentvc -- agentvc mcp`.
+
+### The Chat tab of Claude for Mac
+
+Plugins do not load in the Chat tab, but the MCP server does. In the app,
+**Settings → Developer → Edit Config**, add this under `mcpServers` and
+restart the app. Use full paths: the app does not see your shell's `PATH`.
+
+```json
+"agentvc": {
+  "command": "/Users/YOU/.local/bin/agentvc",
+  "args": ["mcp", "--space", "/Users/YOU/path/to/repo"]
+}
+```
 
 ## Coming from Graphite
 
