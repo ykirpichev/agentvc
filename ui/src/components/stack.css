@@ -942,3 +942,68 @@
   margin-top: 4px;
   color: var(--muted);
 }
+
+/* ---- branch page: header actions, always-visible tabs ---- */
+.br-head-main {
+  min-width: 0;
+  flex: 1 1 320px;
+}
+.rv-head-acts .br-menu {
+  left: auto;
+  right: 0;
+}
+.br-tabs {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  padding: 0;
+  margin: -4px 0 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.br-tabs .ag-tab {
+  flex: none;
+}
+.br-tab-comments {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--accent-text);
+  background: var(--accent-soft);
+}
+.br-tab-comments svg {
+  width: 11px;
+  height: 11px;
+}
+.br-tab-body {
+  min-width: 0;
+}
+.br-tab-body > section + section,
+.br-tab-body > .br-comments + section {
+  margin-top: 20px;
+}
+.br-empty {
+  margin: 4px 0 14px;
+}
+.br-conv-with {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px;
+  font-size: 13px;
+}
+.br-conv-with a {
+  font-weight: 550;
+}
+.br-start-another {
+  margin-top: 16px;
+}
+.br-tab-body .ag-start,
+.br-tab-body > section[aria-label='Conversation'] + section {
+  margin-top: 18px;
+}
+@media (max-width: 760px) {
+  .br-tabs .ag-tab {
+    padding: 9px 7px 8px;
+  }
+}

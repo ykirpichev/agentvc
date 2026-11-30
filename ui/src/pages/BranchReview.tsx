@@ -23,6 +23,7 @@ import { prWords, shortSha, WORDS } from '../core/words'
 import { plural, timeAgo } from '../lib/format'
 import { agentLink, agentsOn, agentState, agentWorkingOn, resolverOf, resolvingWords, settingsLine } from '../core/agents'
 import { AgentSettingsForm, AgentsFrom, BranchConversation, StartAgent } from './Agents'
+import { ChecksPanel } from '../components/AgentPanels'
 import { branchLink, useGo } from '../core/links'
 import { joinPath } from '../core/editor'
 import { useReview } from './reviewContext'
@@ -40,6 +41,8 @@ export function BranchReview() {
   const stopped = !!w && (w.pending !== null || w.branches.some((x) => x.conflicts > 0))
   const [busy, setBusy] = useState(false)
   const [open, setOpen] = useState<string | null>(null)
+  const [picked, setPicked] = useState<{ at: string; tab: BranchTab } | null>(null)
+  const [startFor, setStartFor] = useState<string | null>(null)
   const agents = useReview().agents?.agents ?? []
   const target = `branch:${workspace}/${name}`
   // The agent whose work this branch is: its conversation stays here.
@@ -55,6 +58,13 @@ export function BranchReview() {
   useEffect(() => {
     if (hash === '#comments' && haveThreads) commentsBox.current?.scrollIntoView({ block: 'start', behavior: 'smooth' })
   }, [hash, key, haveThreads, hasBranch])
+  // A pick holds for this branch and this visit: another branch, or a
+  // `#comments` link, starts again from the default tab.
+  const here = `${workspace}/${name}#${key}`
+  const tab = picked?.at === here ? picked.tab : null
+  const setTab = (t: BranchTab) => setPicked({ at: here, tab: t })
+  const startOpen = startFor === `${workspace}/${name}`
+  const setStartOpen = () => setStartFor(`${workspace}/${name}`)
 
   const run = async (op: WsOp, done: string, keep = false) => {
     setBusy(true)
@@ -152,10 +162,15 @@ export function BranchReview() {
   const trunk = w.trunk.replace(/^origin\//, '')
   // Where it can move: the trunk or another branch of this stack, not its own upstack.
   const targets = [w.trunk, ...w.branches.map((x) => x.name)].filter((t) => canMoveBranch(w, b.name, t))
+  const openThreads = threads.filter((t) => t.state !== 'resolved').length
+  // Comment links land on Changes; otherwise the conversation when an agent worked here.
+  const shownTab: BranchTab = tab === 'checks' && !talkedTo?.tests ? 'conversation' : (tab ?? (hash === '#comments' || !talkedTo ? 'changes' : 'conversation'))
+  const fromHere = agentsOn(agents, w.id, b.name).filter((a) => a.id !== talkedTo?.id)
+  const canStart = !readOnly && !stopped
   return (
-    <div className="page rv">
+    <div className="page rv br-page">
       <div className="rv-head">
-        <div>
+        <div className="br-head-main">
           <h1 className="rv-title mono">{b.name}</h1>
           <p className="muted">
             on {b.parent === w.trunk ? trunk : b.parent.replace(/^origin\//, '')} · {plural(b.commits, 'commit')}
@@ -174,94 +189,176 @@ export function BranchReview() {
             )}
           </p>
         </div>
-        {b.conflicts > 0 && <span className="tone tone-conf">{`${b.conflicts} clash${b.conflicts === 1 ? '' : 'es'}`}</span>}
+        <div className="rv-head-acts">
+          {b.conflicts > 0 && <span className="tone tone-conf">{`${b.conflicts} clash${b.conflicts === 1 ? '' : 'es'}`}</span>}
+          {!readOnly && !stopped && !b.current && (
+            <button type="button" className="btn btn-ghost" disabled={busy} title={`Switch ${w.name} to this branch`} onClick={() => void run({ op: 'checkout', branch: b.name }, `Checked out ${b.name}.`)}>
+              {WORDS.checkout}
+            </button>
+          )}
+          {!readOnly && !stopped && (
+            <MoreMenu
+              busy={busy}
+              name={b.name}
+              targets={targets.map((t) => ({ value: t, label: t === w.trunk ? trunk : t }))}
+              onMove={(onto) => void run({ op: 'move', branch: b.name, onto }, `Moved ${b.name} onto ${onto === w.trunk ? trunk : onto}.`, true)}
+              onRename={(new_name) => void run({ op: 'rename', branch: b.name, new_name }, `Renamed ${b.name} to ${new_name}.`)}
+              onDelete={() => void run({ op: 'delete', branch: b.name }, `Deleted ${b.name}; the branches on it moved down.`, true)}
+            />
+          )}
+        </div>
       </div>
 
       {stopped && w.pending && <StackConflicts w={w} />}
       <Resolver agents={agents} w={w} branch={b.name} />
 
       {!readOnly && !stopped && <ShipBox w={w} b={b} />}
-      {!readOnly && !stopped && (
-        <div className="br-acts">
-          {!b.current && (
-            <button type="button" className="btn btn-ghost" disabled={busy} title={`Switch ${w.name} to this branch`} onClick={() => void run({ op: 'checkout', branch: b.name }, `Checked out ${b.name}.`)}>
-              {WORDS.checkout}
-            </button>
-          )}
-          <MoreMenu
-            busy={busy}
-            name={b.name}
-            targets={targets.map((t) => ({ value: t, label: t === w.trunk ? trunk : t }))}
-            onMove={(onto) => void run({ op: 'move', branch: b.name, onto }, `Moved ${b.name} onto ${onto === w.trunk ? trunk : onto}.`, true)}
-            onRename={(new_name) => void run({ op: 'rename', branch: b.name, new_name }, `Renamed ${b.name} to ${new_name}.`)}
-            onDelete={() => void run({ op: 'delete', branch: b.name }, `Deleted ${b.name}; the branches on it moved down.`, true)}
-          />
-        </div>
-      )}
 
-      {!readOnly && !stopped && <StartAgent workspace={w.id} branch={b.name} label={b.name} canRevise settings={w.agent_settings} settingsLink={`${branchLink(w.id, w.trunk)}#agent-settings`} />}
-      <AgentsFrom agents={agentsOn(agents, w.id, b.name)} workspace={w.id} branch={b.name} />
-      {talkedTo && <BranchConversation a={talkedTo} readOnly={readOnly} />}
+      <BranchTabs
+        tab={shownTab}
+        setTab={setTab}
+        conversation={talkedTo ? talkedTo.messages.length : 0}
+        files={d?.files.length ?? 0}
+        comments={openThreads}
+        checks={talkedTo?.tests ? talkedTo.tests.passed : undefined}
+      />
 
-      <div id="comments" ref={commentsBox} className="br-comments">
-        <ReviewBar target={target} threads={threads} agent={talkedTo} readOnly={readOnly} pr={prNumber} />
-        <ThreadList
-          target={target}
-          threads={threads}
-          onJump={(t) => {
-            if (t.anchor) setOpen(t.anchor.path)
-            scrollToThread(t.id)
-          }}
-          readOnly={readOnly}
-        />
-      </div>
-
-      <section>
-        <h2 className="rv-h2">Commits</h2>
-        {detail.error && <ErrorNote error={detail.error} />}
-        {!d && !detail.error && <Skeleton rows={2} />}
-        {d && d.commits.length === 0 && <p className="muted">No commits of its own yet.</p>}
-        {d && (
-          <ul className="br-commits">
-            {d.commits.map((c) => (
-              <li key={c.commit}>
-                <span className="mono muted">{shortSha(c.commit)}</span> {c.subject} <span className="muted">· {c.author} · {timeAgo(c.time)}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-
-      {d && d.files.length > 0 && (
-        <section>
-          <h2 className="rv-h2">
-            Changes <span className="muted">· {plural(d.files.length, 'file')}</span>
-          </h2>
-          <div className="rv-files">
-            {d.files.map((f) => (
-              <div key={f.path} className="rv-file">
-                <button type="button" className="rv-file-head" onClick={() => setOpen((o) => (o === f.path ? null : f.path))}>
-                  <span className={`change change-${f.kind}`}>{f.kind}</span>
-                  <span className="mono">{f.path}</span>
-                  <FileComments n={threads.filter((t) => t.anchor?.path === f.path && t.state !== 'resolved').length} />
-                  <span className="muted">{open === f.path ? '▾' : '▸'}</span>
+      <div className="br-tab-body" role="tabpanel">
+        {shownTab === 'conversation' && (
+          <>
+            {talkedTo ? (
+              <BranchConversation a={talkedTo} readOnly={readOnly} heading={false} />
+            ) : (
+              <p className="muted br-empty">No agent has worked on {b.name} yet.{canStart ? ' Ask one below: it works in its own copy and lands its result here.' : ''}</p>
+            )}
+            {fromHere.length > 0 && <AgentsFrom agents={fromHere} workspace={w.id} branch={b.name} />}
+            {canStart &&
+              (talkedTo && !startOpen ? (
+                <button type="button" className="btn btn-ghost br-start-another" onClick={setStartOpen}>
+                  <Icon name="plus" /> Start another agent from {b.name}
                 </button>
-                {open === f.path && (
-                  <DiffView
-                    base={ref.git(d.base)}
-                    head={ref.git(d.tip)}
-                    path={f.path}
-                    kind={f.kind}
-                    codeRef={readOnly ? undefined : `branch:${w.id}/${b.name}`}
-                    localFile={!readOnly && w.this_machine !== false && b.current ? joinPath(w.folder ?? w.path, f.path) : undefined}
-                    comments={{ target, threads, readOnly }}
-                  />
-                )}
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
+              ) : (
+                <StartAgent workspace={w.id} branch={b.name} label={b.name} canRevise settings={w.agent_settings} settingsLink={`${branchLink(w.id, w.trunk)}#agent-settings`} />
+              ))}
+          </>
+        )}
+
+        {shownTab === 'changes' && (
+          <>
+            <div id="comments" ref={commentsBox} className="br-comments">
+              <ReviewBar target={target} threads={threads} agent={talkedTo} readOnly={readOnly} pr={prNumber} />
+              <ThreadList
+                target={target}
+                threads={threads}
+                onJump={(t) => {
+                  if (t.anchor) setOpen(t.anchor.path)
+                  scrollToThread(t.id)
+                }}
+                readOnly={readOnly}
+              />
+            </div>
+
+            {d && d.files.length > 0 && (
+              <section>
+                <h2 className="rv-h2">
+                  Files <span className="muted">· {plural(d.files.length, 'file')}</span>
+                </h2>
+                <div className="rv-files">
+                  {d.files.map((f) => (
+                    <div key={f.path} className="rv-file">
+                      <button type="button" className="rv-file-head" onClick={() => setOpen((o) => (o === f.path ? null : f.path))}>
+                        <span className={`change change-${f.kind}`}>{f.kind}</span>
+                        <span className="mono">{f.path}</span>
+                        <FileComments n={threads.filter((t) => t.anchor?.path === f.path && t.state !== 'resolved').length} />
+                        <span className="muted">{open === f.path ? '▾' : '▸'}</span>
+                      </button>
+                      {open === f.path && (
+                        <DiffView
+                          base={ref.git(d.base)}
+                          head={ref.git(d.tip)}
+                          path={f.path}
+                          kind={f.kind}
+                          codeRef={readOnly ? undefined : `branch:${w.id}/${b.name}`}
+                          localFile={!readOnly && w.this_machine !== false && b.current ? joinPath(w.folder ?? w.path, f.path) : undefined}
+                          comments={{ target, threads, readOnly }}
+                        />
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            <section>
+              <h2 className="rv-h2">
+                Commits {d && d.commits.length > 0 && <span className="muted">· {d.commits.length}</span>}
+              </h2>
+              {detail.error && <ErrorNote error={detail.error} />}
+              {!d && !detail.error && <Skeleton rows={2} />}
+              {d && d.commits.length === 0 && <p className="muted">No commits of its own yet.</p>}
+              {d && (
+                <ul className="br-commits">
+                  {d.commits.map((c) => (
+                    <li key={c.commit}>
+                      <span className="mono muted">{shortSha(c.commit)}</span> {c.subject} <span className="muted">· {c.author} · {timeAgo(c.time)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          </>
+        )}
+
+        {shownTab === 'checks' && talkedTo && <ChecksPanel a={talkedTo} />}
+      </div>
+    </div>
+  )
+}
+
+type BranchTab = 'conversation' | 'changes' | 'checks'
+
+/** The branch page's tabs, always shown: the agent conversation, the changes (with comments), and checks when an agent ran them. */
+function BranchTabs({
+  tab,
+  setTab,
+  conversation,
+  files,
+  comments,
+  checks,
+}: {
+  tab: BranchTab
+  setTab: (t: BranchTab) => void
+  conversation: number
+  files: number
+  comments: number
+  checks: boolean | undefined
+}) {
+  const tabs: { id: BranchTab; label: string; count?: string; tone?: string; title?: string }[] = [
+    { id: 'conversation', label: 'Conversation', count: conversation ? String(conversation) : undefined },
+    { id: 'changes', label: 'Changes', count: files ? String(files) : undefined, title: comments ? `${plural(comments, 'open comment')}` : undefined },
+  ]
+  if (checks !== undefined) tabs.push({ id: 'checks', label: 'Checks', count: checks ? 'pass' : 'fail', tone: checks ? 'ok' : 'bad' })
+  return (
+    <div className="ag-tabs br-tabs" role="tablist">
+      {tabs.map((t) => (
+        <button
+          key={t.id}
+          type="button"
+          role="tab"
+          aria-selected={tab === t.id}
+          className={`ag-tab ${tab === t.id ? 'ag-tab-on' : ''}`}
+          title={t.title}
+          onClick={() => setTab(t.id)}
+        >
+          {t.label}
+          {t.count && <span className={`ag-tab-n ${t.tone ? `ag-tab-${t.tone}` : ''}`}>{t.count}</span>}
+          {t.id === 'changes' && comments > 0 && (
+            <span className="ag-tab-n br-tab-comments" aria-label={plural(comments, 'open comment')}>
+              <Icon name="comment" /> {comments}
+            </span>
+          )}
+        </button>
+      ))}
     </div>
   )
 }

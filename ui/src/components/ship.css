@@ -3,7 +3,7 @@
   border: 1px solid var(--border-strong);
   border-radius: 8px;
   background: var(--surface);
-  margin: 4px 0 14px;
+  margin: 0;
   overflow: hidden;
 }
 .ship-stages {
@@ -18,10 +18,17 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 12px;
+  padding: 6px 12px;
   font-size: 12px;
   color: var(--muted);
   white-space: nowrap;
+}
+.ship-stage {
+  min-width: 0;
+}
+.ship-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .ship-stage + .ship-stage {
   border-left: 1px solid var(--border);
@@ -29,8 +36,8 @@
 .ship-dot {
   display: inline-grid;
   place-items: center;
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
   border: 1px solid var(--border-strong);
   font-size: 11px;
@@ -50,9 +57,24 @@
   color: var(--passed);
 }
 .ship-body {
-  padding: 12px;
+  padding: 10px 12px;
 }
-.ship-line p,
+/* One row: what the step is, then its button on the right. */
+.ship-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+.ship-line p {
+  flex: 1 1 280px;
+  margin: 0;
+  line-height: 1.45;
+  font-size: 13px;
+}
+.ship-line .ship-acts {
+  flex: none;
+}
 .ship-commit p {
   margin: 0 0 10px;
   line-height: 1.45;
