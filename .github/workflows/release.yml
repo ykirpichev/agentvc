@@ -111,6 +111,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # `claude plugin update` only replaces a plugin whose version changed,
+      # so both plugins must carry the release's version.
+      - name: Check the plugin versions
+        run: |
+          v="${VERSION_IN#v}"
+          for f in integrations/claude-code/.claude-plugin/plugin.json integrations/claude-desktop/.claude-plugin/plugin.json; do
+            got=$(jq -r .version "$f")
+            if [ "$got" != "$v" ]; then
+              echo "::error file=$f::version is $got, the release is $v: bump it"
+              exit 1
+            fi
+          done
       - name: Zip the Claude Code plugins
         run: |
           mkdir -p dist
