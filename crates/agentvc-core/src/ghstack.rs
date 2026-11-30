@@ -115,6 +115,18 @@ pub(crate) fn stack_of(api: &Api, repo: &str, pr: u64) -> Result<Option<Remote>>
     Ok(list.first().and_then(Remote::of))
 }
 
+/// Whether `e` (from `stack_of`) means the repository has no Stacks API,
+/// as opposed to a failure worth retrying (offline, rate limited, 5xx).
+pub(crate) fn is_unsupported(e: &Error) -> bool {
+    matches!(
+        e,
+        Error::GitHub {
+            status: 404 | 410 | 415,
+            ..
+        }
+    )
+}
+
 fn unsupported() -> Error {
     Error::GitHub {
         status: 404,

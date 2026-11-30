@@ -3220,13 +3220,6 @@ impl Window {
         Ok(out)
     }
 
-    /// Merge the stack's PRs on GitHub from the bottom up to `opts.branch`
-    /// (default: the current branch), like Graphite's merge. Each PR must
-    /// be pushed, out of draft, mergeable, with passing checks and no
-    /// change requests. After each merge the stack is synced and the rest
-    /// re-submitted, so the next PR targets the trunk; that usually starts
-    /// its checks again, and the command stops there (`checks_pending`).
-    /// Run it again when they pass. Never waits.
     /// After `merged` landed on GitHub: drop them, put the rest on the
     /// trunk, re-push the rest of `stack` so their PRs retarget and stop
     /// carrying the merged commits, then delete the merged branches on the
@@ -3299,10 +3292,21 @@ impl Window {
             let prs: Vec<u64> = chain.iter().map(|(_, n)| *n).collect();
             if !probed {
                 probed = true;
-                if crate::ghstack::stack_of(api, repo, prs[0]).is_err() {
-                    out.mode = "unsupported".into();
-                    out.unlinked.clear();
-                    return out;
+                if let Err(e) = crate::ghstack::stack_of(api, repo, prs[0]) {
+                    if crate::ghstack::is_unsupported(&e) {
+                        out.mode = "unsupported".into();
+                        out.unlinked.clear();
+                        return out;
+                    }
+                    // Offline, rate limited: say so, link next time.
+                    out.stacks.push(crate::ghstack::StackLink {
+                        prs,
+                        action: "failed".into(),
+                        message: Some(e.to_string()),
+                        ..Default::default()
+                    });
+                    probed = false;
+                    continue;
                 }
             }
             out.stacks.push(crate::ghstack::link(api, repo, &prs));
@@ -3324,6 +3328,14 @@ impl Window {
         }
     }
 
+    /// Merge the stack's PRs on GitHub from the bottom up to `opts.branch`
+    /// (default: the current branch), like Graphite's merge. Each PR must
+    /// be pushed, out of draft, mergeable, with passing checks and no
+    /// change requests. After each merge the stack is synced and the rest
+    /// re-submitted, so the next PR targets the trunk; that usually starts
+    /// its checks again, and the command stops there (`checks_pending`).
+    /// Run it again when they pass. PRs in a GitHub stack merge up to the
+    /// highest ready one in one async merge, which it waits for.
     pub fn merge_stack(&mut self, opts: &MergeOptions) -> Result<MergeResult> {
         let api = Api::new(crate::github::token()?);
         self.merge_stack_with(opts, &api)
@@ -3381,7 +3393,19 @@ impl Window {
             Some(n) => Some(n),
             None => find_open_pr(api, &repo, &chain[0])?,
         };
-        let native = bottom_pr.and_then(|n| crate::ghstack::stack_of(api, &repo, n).ok().flatten());
+        let native = match bottom_pr.map(|n| crate::ghstack::stack_of(api, &repo, n)) {
+            Some(Ok(s)) => s,
+            Some(Err(e)) if !crate::ghstack::is_unsupported(&e) => {
+                // Guessing "not stacked" would send a stacked PR to the
+                // legacy merge, which GitHub refuses.
+                return Err(stack_err_with(
+                    "merge_failed",
+                    format!("could not ask GitHub whether the PRs are stacked: {e}"),
+                    json!({ "branch": chain[0] }),
+                ));
+            }
+            _ => None,
+        };
         result.native_stack = native.as_ref().map(|s| s.number);
         // (branch, PR, head, already merged)
         let mut ready: Vec<(String, u64, String, bool)> = Vec::new();
