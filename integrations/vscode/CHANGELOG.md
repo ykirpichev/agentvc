@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.12
+
+- Push update on a branch also restacks the branches above it that have open
+  PRs and pushes them, updating their PRs (like `gt submit --stack`). One
+  with uncommitted edits or unpushed commits of its own is left alone, and
+  the result says why; a conflict goes to the resolve agent. `stack submit
+  --branch` does the same (`--no-above` to opt out). The button shows
+  *Pushing…* while it runs instead of looking disabled (#266).
+- `stack submit` reuses a branch name whose old PR was squash-merged without
+  `--force` (#266).
+- Submitting one branch keeps the whole stack listed in every PR
+  description (#267).
+
 ## 0.2.11
 
 - Failing PR checks fix themselves: when a submitted branch's checks fail,
