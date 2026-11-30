@@ -65,6 +65,30 @@ A review sent while an agent works reaches it at its next tool call: the
 inbox`) hands it over as context, once. If the agent stops before that, the review
 starts its next turn.
 
+### The agent open in your editor
+
+When you send a review on a branch that a Claude Code session in your VS Code
+or Cursor window is working on (its folder is the workspace, with the branch
+checked out), the review goes to that session instead of to a new agent, unless
+a control-center agent is working on the branch right now (`delivery: editor`).
+The session's hooks (`agentvc hooks`, or the Claude Code plugin) hand it over:
+
+- while it works: at its next tool call, or before it stops (its `Stop` hook
+  keeps it going with the review);
+- while it is idle: `agentvc hook watch`, an `asyncRewake` hook that waits in
+  the background from `SessionStart` and after each turn, wakes it with the
+  review as its next message (Claude Code 2.1 or later);
+- otherwise with your next message to it (`UserPromptSubmit`), or when it calls
+  the MCP tool `inbox`.
+
+Failing PR checks of the branch go the same way (see
+[agents.md](agents.md#the-flow)). `agentvc agent editors` lists the
+sessions agentvc knows of and whether feedback can wake them; `agentvc agent
+inbox [--peek]` shows what waits for the session working here. An idle session
+whose watcher is not running (an older Claude Code, or hooks from an older
+agentvc: run `agentvc hooks` again) can't be woken, so reviews wait for its next
+message, and failing checks go to a new agent.
+
 ## GitHub
 
 A branch with a PR (from `agentvc pr` or `agentvc stack submit`) has its review

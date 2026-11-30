@@ -16,6 +16,7 @@ pub mod config;
 pub mod conflicts;
 pub mod cursor;
 pub mod doctor;
+pub mod editor;
 pub mod error;
 pub mod export;
 pub mod feedback;

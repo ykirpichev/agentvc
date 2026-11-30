@@ -114,6 +114,13 @@ pub struct AutoFix {
     /// used up, the checks fail on the trunk too, ...).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped: Option<String>,
+    /// The editor session (an agent open in VS Code or Cursor on the
+    /// branch) they were sent to instead of a new agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor: Option<String>,
+    /// The note that carries them there ([`crate::editor::Note`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
     pub at: i64,
 }
 

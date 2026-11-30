@@ -107,6 +107,20 @@ pub enum AgentCmd {
     },
     /// Throw the agent's work away (its worktree and branch).
     Discard { agent: String },
+    /// Feedback waiting for the agent working here (review comments sent to
+    /// it, failing PR checks of its branch) that it has not got yet, marked
+    /// as got unless --peek (the MCP tool `inbox`). Agents open in the
+    /// editor get it by themselves through their hooks; this is for
+    /// asking.
+    Inbox {
+        /// Show it without marking it as got.
+        #[arg(long)]
+        peek: bool,
+    },
+    /// The agents open in an editor (Claude Code in VS Code or Cursor) on
+    /// this space's workspaces, which review comments and failing checks
+    /// go to before a new agent is started.
+    Editors,
     /// Inside an agent: ask the person one question and wait for the answer
     /// (the MCP tool `ask_human`).
     Ask {
@@ -293,6 +307,43 @@ pub fn run(cwd: &Path, cmd: AgentCmd) -> anyhow::Result<(Value, String)> {
         AgentCmd::Stop { agent: id } => {
             let a = agent::stop(cwd, &id)?;
             (json!({ "agent": a }), format!("{id}: stopping"))
+        }
+        AgentCmd::Inbox { peek } => {
+            let text = if peek {
+                agentvc_core::editor::peek(cwd)?
+            } else {
+                agentvc_core::editor::take(cwd, "mcp")?
+            };
+            let shown = text
+                .clone()
+                .unwrap_or_else(|| "nothing waiting for you".to_string());
+            (json!({ "feedback": text }), shown)
+        }
+        AgentCmd::Editors => {
+            let w = agentvc_core::stack::Window::open(cwd)?;
+            let all = agentvc_core::editor::list(&w)?;
+            let text = if all.is_empty() {
+                "no agents open in an editor".to_string()
+            } else {
+                all.iter()
+                    .map(|e| {
+                        format!(
+                            "{}  {}  {}  {}{}",
+                            e.session,
+                            e.client,
+                            e.path.display(),
+                            e.current_branch().unwrap_or_else(|| "-".into()),
+                            match (e.state, e.reachable()) {
+                                (agentvc_core::editor::SessionState::Working, _) => "  working",
+                                (_, true) => "  idle, wakes on feedback",
+                                (_, false) => "  idle",
+                            }
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            (json!({ "editors": all }), text)
         }
         AgentCmd::FixChecks { branch, workspace } => {
             let ws = match workspace {

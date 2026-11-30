@@ -587,6 +587,9 @@ export interface AutoFix {
   head: string
   agent?: string
   skipped?: string
+  /** Sent to the agent open in the editor on the branch (its session) instead of a new agent. */
+  editor?: string
+  note?: string
   at: number
 }
 
@@ -1067,9 +1070,23 @@ export interface NewComment {
 export interface SubmittedReview {
   review: { id: string; threads: string[]; agent?: string; delivered_via?: string; github_review?: number }
   threads: CommentThread[]
-  /** `prompt`: the agent's next turn started; `queued`: it gets them at its next step. */
-  delivery: 'prompt' | 'queued' | 'waiting' | 'none'
+  /** `prompt`: the agent's next turn started; `queued`: it gets them at its next step; `editor`: the agent open in the editor on the branch gets them. */
+  delivery: 'prompt' | 'queued' | 'waiting' | 'editor' | 'none'
   agent?: Agent
+  editor?: EditorAgent
+}
+
+/** An agent open in the person's editor (Claude Code in VS Code or Cursor) on a workspace. */
+export interface EditorAgent {
+  session: string
+  client: 'claude-code' | 'cursor' | string
+  workspace: string
+  path: string
+  branch?: string
+  state: 'working' | 'idle'
+  started_at: number
+  seen_at: number
+  watcher?: number
 }
 
 // ---- code browsing (crates/agentvcd/src/code.rs) ---------------------------

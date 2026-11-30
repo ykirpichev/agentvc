@@ -41,7 +41,9 @@ separate change, instead of git checkout -b and git commit); `stack_modify` puts
 branch and restacks the ones above (instead of git commit --amend); `stack_submit` pushes and opens or \
 updates the PRs; `stack_sync` pulls the trunk, drops merged branches and restacks; `stack_restack` replays \
 branches after one below changed. Review comments reach you through `review_comments`: address each open \
-thread, `reply_comment` with what you did and `resolve_comment` it. Every result is the JSON of the matching \
+thread, `reply_comment` with what you did and `resolve_comment` it. Feedback for the branch checked out here \
+(review comments, failing PR checks) comes to you rather than to a new agent while you work on it: agentvc hands \
+it over by itself, and `inbox` shows what is waiting. Every result is the JSON of the matching \
 `agentvc --json` command; on failure error.code is a stable code such as conflict or not_found.";
 
 const AGENT_INSTRUCTIONS: &str = "You are an agent started from the agentvc control center, working in \

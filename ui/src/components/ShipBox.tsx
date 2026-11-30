@@ -261,6 +261,14 @@ function FixLine({ w, b, step, agents }: { w: WorkspaceInfo; b: WsBranch | null;
     )
   }
   const skipped = st?.auto_fix?.head === st?.head ? st?.auto_fix?.skipped : undefined
+  if (st?.auto_fix?.head === st?.head && st?.auto_fix?.editor) {
+    return (
+      <Line bad text={`PR #${step.number}${of}: ${failing} failed. Sent to the agent open in your editor on ${step.branch}, which fixes and pushes it; if it doesn't pick it up within a few minutes, a new agent does.`}>
+        {fixNow}
+        {prLink(b)}
+      </Line>
+    )
+  }
   return (
     <Line bad text={`PR #${step.number}${of}: ${failing} failed. ${skipped ? `Not fixed by itself: ${skipped}.` : st?.pending ? 'An agent fixes it once the other checks finish.' : 'An agent picks it up at the next check refresh, or start one now.'}`}>
       {fixNow}

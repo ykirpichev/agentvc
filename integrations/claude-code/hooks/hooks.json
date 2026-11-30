@@ -1,25 +1,88 @@
 {
-  "description": "Snapshot the agentvc attempt an agent works in after each editing tool call and at the end of each turn. Outside an agentvc space the hooks do nothing.",
+  "description": "Snapshot the agentvc attempt an agent works in after each editing tool call and at the end of each turn, and hand review comments and failing PR checks of the branch to the session working on it (waking it when idle). Outside an agentvc space the hooks do nothing.",
   "hooks": {
     "PostToolUse": [
       {
         "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
         "hooks": [
-          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/agentvc-plugin\" hook post-tool-use" }
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/agentvc-plugin\" hook post-tool-use"
+          }
         ]
       }
     ],
     "Stop": [
       {
         "hooks": [
-          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/agentvc-plugin\" hook stop" }
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/agentvc-plugin\" hook stop"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/agentvc-plugin\" hook watch",
+            "async": true,
+            "asyncRewake": true,
+            "timeout": 43200,
+            "rewakeSummary": "agentvc: new review feedback"
+          }
         ]
       }
     ],
     "SubagentStop": [
       {
         "hooks": [
-          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/agentvc-plugin\" hook subagent-stop" }
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/agentvc-plugin\" hook subagent-stop"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/agentvc-plugin\" hook user-prompt-submit"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/agentvc-plugin\" hook session-start"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/agentvc-plugin\" hook watch",
+            "async": true,
+            "asyncRewake": true,
+            "timeout": 43200,
+            "rewakeSummary": "agentvc: new review feedback"
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/agentvc-plugin\" hook session-end"
+          }
         ]
       }
     ]

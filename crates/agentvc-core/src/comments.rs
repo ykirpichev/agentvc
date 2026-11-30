@@ -331,6 +331,10 @@ pub struct Review {
     /// The agent it went to, when one was found.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// The editor session it went to ([`crate::editor`]): an agent open in
+    /// VS Code or Cursor on the branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor: Option<String>,
     /// When the agent got it, and how (`prompt`, `hook`, `turn_end`, `mcp`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivered_at: Option<i64>,
@@ -1012,6 +1016,9 @@ pub enum Delivery {
     Queued,
     /// No agent works on the target; one that does gets it (hook, MCP).
     Waiting,
+    /// The agent open in the person's editor on the branch gets it: now
+    /// when it waits idle (its watcher wakes it), else at its next step.
+    Editor,
     /// Not sent to an agent.
     None,
 }
@@ -1023,6 +1030,9 @@ pub struct Submitted {
     pub delivery: Delivery,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<crate::agent::Agent>,
+    /// With delivery `editor`: the session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub editor: Option<crate::editor::EditorAgent>,
 }
 
 /// The agent working on `target`, if any: the agent itself, or the newest
@@ -1053,6 +1063,17 @@ pub fn agent_for(cwd: &Path, target: &Target) -> Option<crate::agent::Agent> {
             })
         }
     }
+}
+
+/// The editor session working on branch `target` that feedback reaches
+/// ([`crate::editor::attached`]).
+pub fn editor_for(cwd: &Path, target: &Target) -> Option<crate::editor::EditorAgent> {
+    if target.kind != TargetKind::Branch {
+        return None;
+    }
+    let ws = target.workspace.as_deref()?;
+    let w = Window::open(cwd).ok()?;
+    crate::editor::attached(&w, ws, &target.name)
 }
 
 fn quote(a: &Anchor) -> String {
@@ -1150,6 +1171,7 @@ pub fn publish(cwd: &Path, target: &Target, by: &str) -> Result<Submitted> {
             to_agent: false,
             to_github: true,
             agent: None,
+            editor: None,
             delivered_at: None,
             delivered_via: None,
             github_review: None,
@@ -1174,6 +1196,7 @@ pub fn publish(cwd: &Path, target: &Target, by: &str) -> Result<Submitted> {
         threads,
         delivery: Delivery::None,
         agent: None,
+        editor: None,
     })
 }
 
@@ -1193,6 +1216,14 @@ pub fn submit(
     } else {
         None
     };
+    // An agent open in the person's editor on the branch comes before a
+    // headless one that is not working on it right now.
+    let editor = if to.agent && agent.as_ref().is_none_or(|a| !a.state.is_active()) {
+        editor_for(cwd, target)
+    } else {
+        None
+    };
+    let agent = if editor.is_some() { None } else { agent };
     // GitHub first: when it fails, nothing is sent.
     let posted = if to.github {
         let pr = github::pr_of(cwd, target)?;
@@ -1247,6 +1278,7 @@ pub fn submit(
             to_agent: to.agent,
             to_github: to.github,
             agent: agent.as_ref().map(|a| a.id.clone()),
+            editor: editor.as_ref().map(|e| e.session.clone()),
             delivered_at: None,
             delivered_via: None,
             github_review: None,
@@ -1271,6 +1303,16 @@ pub fn submit(
             threads,
             delivery: Delivery::None,
             agent: None,
+            editor: None,
+        });
+    }
+    if let Some(e) = editor {
+        return Ok(Submitted {
+            review,
+            threads,
+            delivery: Delivery::Editor,
+            agent: None,
+            editor: Some(e),
         });
     }
     // The agent may have finished its turn while the review was written:
@@ -1282,6 +1324,7 @@ pub fn submit(
             threads,
             delivery: Delivery::Waiting,
             agent: None,
+            editor: None,
         });
     };
     if a.state.is_done() || a.state == crate::agent::AgentState::Landed {
@@ -1296,6 +1339,7 @@ pub fn submit(
                 threads,
                 delivery: Delivery::Prompt,
                 agent: Some(started),
+                editor: None,
             });
         }
     }
@@ -1304,6 +1348,7 @@ pub fn submit(
         threads,
         delivery: Delivery::Queued,
         agent: Some(a),
+        editor: None,
     })
 }
 
@@ -1383,9 +1428,30 @@ pub fn inbox(cwd: &Path, via: &str) -> Result<Option<String>> {
         return Ok(None);
     }
     Ok(Some(format!(
-        "A person sent you review comments while you were working.\n{}",
+        "A person sent you review comments on what you work on.\n{}",
         format_review(&threads)
     )))
+}
+
+/// The threads of the reviews sent to the agent working in `cwd` that it
+/// has not got, without marking them (what [`inbox`] would hand over).
+pub fn waiting(cwd: &Path) -> Result<Vec<Thread>> {
+    let (agent, targets) = targets_at(cwd);
+    if targets.is_empty() {
+        return Ok(Vec::new());
+    }
+    let file = store_path(cwd)?;
+    if !file.exists() {
+        return Ok(Vec::new());
+    }
+    let pending = undelivered(&read_store(&file)?, &targets, agent.as_deref());
+    if pending.is_empty() {
+        return Ok(Vec::new());
+    }
+    let wanted: Vec<String> = pending.iter().flat_map(|r| r.threads.clone()).collect();
+    let mut threads = list(cwd, &Filter::default())?;
+    threads.retain(|t| wanted.contains(&t.id) && t.is_active());
+    Ok(threads)
 }
 
 /// When agent `id` stops: the reviews queued for it while it worked, as
@@ -1829,6 +1895,72 @@ mod tests {
             let text = inbox(&work, "hook").unwrap().expect("one review waiting");
             assert!(text.contains("a.txt:6"), "{text}");
             assert!(inbox(&work, "hook").unwrap().is_none(), "delivered once");
+        }
+
+        #[test]
+        fn reviews_go_to_the_editor_session_and_wake_it_when_idle() {
+            let (_t, work, ws) = repo();
+            let feat = Target::branch(&ws, "feat");
+            let input = serde_json::json!({ "session_id": "s1", "cwd": work });
+            let observe =
+                |ev: &str| crate::editor::observe(ev, &input, &work, "claude-code").unwrap();
+            let to_agent = Deliver {
+                agent: true,
+                github: false,
+            };
+            // Working: it gets the review at its next step.
+            observe("user-prompt-submit").expect("an editor session");
+            add_on(&work, &feat, 6, true);
+            let sent = submit(&work, &feat, to_agent, "human:t", None).unwrap();
+            assert_eq!(sent.delivery, Delivery::Editor);
+            assert_eq!(sent.review.editor.as_deref(), Some("s1"));
+            assert!(crate::editor::peek(&work).unwrap().is_some());
+            let text = crate::editor::take(&work, "hook")
+                .unwrap()
+                .expect("waiting");
+            assert!(text.contains("a.txt:6"), "{text}");
+
+            // Idle, with its watcher waiting: a new review wakes it.
+            observe("stop");
+            let (w2, i2) = (work.clone(), input.clone());
+            let watcher = std::thread::spawn(move || {
+                crate::editor::watch(
+                    &i2,
+                    &w2,
+                    std::time::Duration::from_secs(20),
+                    std::time::Duration::from_millis(20),
+                )
+                .unwrap()
+            });
+            let w = Window::open(&work).unwrap();
+            for _ in 0..200 {
+                if crate::editor::list(&w).unwrap()[0].watcher.is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            add_on(&work, &feat, 8, true);
+            let sent = submit(&work, &feat, to_agent, "human:t", None).unwrap();
+            assert_eq!(sent.delivery, Delivery::Editor);
+            match watcher.join().unwrap() {
+                crate::editor::Watched::Wake(t) => assert!(t.contains("a.txt:8"), "{t}"),
+                other => panic!("not woken: {other:?}"),
+            }
+            assert!(
+                crate::editor::take(&work, "hook").unwrap().is_none(),
+                "delivered once"
+            );
+
+            // Idle without a watcher, it can't be reached: the review waits.
+            add_on(&work, &feat, 9, true);
+            let sent = submit(&work, &feat, to_agent, "human:t", None).unwrap();
+            assert_eq!(sent.delivery, Delivery::Waiting);
+            // Its next prompt carries it.
+            observe("user-prompt-submit");
+            assert!(crate::editor::take(&work, "prompt").unwrap().is_some());
+            // Gone: forgotten.
+            observe("session-end");
+            assert!(crate::editor::list(&w).unwrap().is_empty());
         }
 
         #[test]
