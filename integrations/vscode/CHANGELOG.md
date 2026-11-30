@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.11
+
+- Failing PR checks fix themselves: when a submitted branch's checks fail,
+  an agent fixes them, and its fix lands on the branch and is pushed to the
+  PR by itself. One agent per push, at most three per PR, none when the
+  checks fail on main too. The branch page shows the agent with Watch and
+  Stop, or why none started, with Fix with an agent; turn it off with
+  Failing checks in Agent settings (#264).
+
 ## 0.2.10
 
 - The branch page has Conversation / Changes / Checks tabs that are always
