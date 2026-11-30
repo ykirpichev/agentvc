@@ -271,7 +271,9 @@ export function ReviewBar({
           ? `Sent ${n} to ${r.agent?.id ?? 'the agent'}; it started working on them.`
           : r.delivery === 'queued'
             ? `Sent ${n}. ${r.agent?.id ?? 'The agent'} is working and gets them at its next step.`
-            : r.delivery === 'waiting'
+            : r.delivery === 'editor'
+              ? `Sent ${n} to ${r.editor?.client === 'cursor' ? 'the Cursor agent' : 'the Claude Code session'} open in your editor on this branch.`
+              : r.delivery === 'waiting'
               ? `Sent ${n}. No agent works on this yet; the next one gets them.`
               : `Posted ${n}.`) + onPr,
         { undo: false },

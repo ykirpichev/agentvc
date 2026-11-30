@@ -427,6 +427,12 @@ pub fn run(cwd: &Path, cmd: CommentCmd) -> anyhow::Result<(Value, String)> {
                     "{}: {n} comments queued for {} (it gets them at its next step)",
                     s.review.id, a.id
                 ),
+                (comments::Delivery::Editor, _) => format!(
+                    "{}: {n} comments sent to {} open in the editor on {} (it gets them now if idle, else at its next step)",
+                    s.review.id,
+                    s.editor.as_ref().map(|e| e.label()).unwrap_or_else(|| "the agent".into()),
+                    target.name
+                ),
                 (comments::Delivery::Waiting, _) => format!(
                     "{}: {n} comments sent; no agent works on {} yet, the next one gets them",
                     s.review.id,

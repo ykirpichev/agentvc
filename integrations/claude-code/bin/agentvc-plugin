@@ -23,21 +23,22 @@ find_bin() {
 }
 
 # Hooks installed by `agentvc hooks` (settings files) already snapshot each
-# tool call. When they are present, the plugin's hooks stand down so a turn
-# is not recorded twice.
+# tool call. When one for the same event is present, the plugin's hook
+# stands down so a turn is not recorded twice (settings written by an older
+# agentvc may lack the newer events, which the plugin then still handles).
 settings_have_hooks() {
-  local f
+  local event=$1 f
   for f in "${CLAUDE_PROJECT_DIR:-$PWD}/.claude/settings.local.json" \
            "${CLAUDE_PROJECT_DIR:-$PWD}/.claude/settings.json" \
            "${HOME:-/nonexistent}/.claude/settings.json"; do
-    [ -f "$f" ] && grep -Eq 'agentvc[^"]* hook (post-tool-use|stop|subagent-stop)"' "$f" && return 0
+    [ -f "$f" ] && grep -Eq "agentvc[^\"]* hook ${event}\"" "$f" && return 0
   done
   return 1
 }
 
 cmd_hook() {
   local event=${1:-}
-  if [ -z "${AGENTVC_PLUGIN_FORCE_HOOKS:-}" ] && settings_have_hooks; then
+  if [ -z "${AGENTVC_PLUGIN_FORCE_HOOKS:-}" ] && settings_have_hooks "$event"; then
     cat >/dev/null
     exit 0
   fi
@@ -49,6 +50,9 @@ cmd_hook() {
     exit 0
   fi
   "$bin" hook "$event"
+  local rc=$?
+  # `watch` wakes an idle session by exiting 2; every other hook exits 0.
+  [ "$event" = watch ] && [ "$rc" = 2 ] && exit 2
   exit 0
 }
 

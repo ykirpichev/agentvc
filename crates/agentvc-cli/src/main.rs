@@ -950,6 +950,10 @@ enum Cmd {
             "post-tool-use",
             "stop",
             "subagent-stop",
+            "user-prompt-submit",
+            "session-start",
+            "session-end",
+            "watch",
             "cursor-after-file-edit",
             "cursor-stop",
         ])]
@@ -1064,6 +1068,11 @@ fn main() -> ExitCode {
 
 fn real_main() -> ExitCode {
     let cli = Cli::parse();
+    if let Cmd::Hook { event } = &cli.cmd {
+        if event == "watch" {
+            return hook_watch(cli.dir.as_deref());
+        }
+    }
     if let Cmd::Mcp { space, attempts } = &cli.cmd {
         return mcp(space.as_ref().or(cli.dir.as_ref()), *attempts);
     }
@@ -3938,16 +3947,36 @@ fn run_hook(event: &str, cwd: &std::path::Path, as_json: bool) -> Out {
         }
         _ => None,
     };
-    // Review comments sent to whoever works on this branch (#169).
+    let client = if by == "agent:cursor" {
+        "cursor"
+    } else {
+        "claude-code"
+    };
+    let editor = match agentvc_core::editor::observe(event, &input, cwd, client) {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("agentvc hook {event}: editor session: {e}");
+            None
+        }
+    };
+    let dir = input
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| cwd.to_path_buf());
+    // Review comments sent to whoever works on this branch (#169), and
+    // failing checks sent to the agent open in the editor on it.
     let review = (event == "post-tool-use")
-        .then(|| {
-            let dir = input
-                .get("cwd")
-                .and_then(Value::as_str)
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| cwd.to_path_buf());
-            agentvc_core::comments::inbox(&dir, "hook").ok().flatten()
-        })
+        .then(|| agentvc_core::editor::take(&dir, "hook").ok().flatten())
+        .flatten();
+    // The editor session gets what waits for it before it stops (it goes
+    // on working), or with the person's next message.
+    let editor_claude = editor.as_ref().is_some_and(|e| e.client == "claude-code");
+    let block = (event == "stop" && editor_claude)
+        .then(|| agentvc_core::editor::take(&dir, "stop").ok().flatten())
+        .flatten();
+    let prompt_context = (event == "user-prompt-submit" && editor.is_some())
+        .then(|| agentvc_core::editor::take(&dir, "prompt").ok().flatten())
         .flatten();
     let notice = match (overlap, review) {
         (Some(a), Some(b)) => Some(format!("{a}\n\n{b}")),
@@ -3969,20 +3998,72 @@ fn run_hook(event: &str, cwd: &std::path::Path, as_json: bool) -> Out {
     if let Some(n) = &notice {
         json["notice"] = json!(n);
     }
+    if let Some(b) = &block {
+        json["feedback"] = json!(b);
+    }
+    if let Some(p) = &prompt_context {
+        json["feedback"] = json!(p);
+    }
     Out {
         // Claude Code shows hook stdout in transcripts; stay quiet in text
         // mode, except for a note it hands to the agent as context.
-        text: match &notice {
-            Some(n) => json!({
+        text: match (&notice, &block, &prompt_context) {
+            (_, Some(b), _) => json!({ "decision": "block", "reason": b }).to_string(),
+            (_, _, Some(p)) => json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "UserPromptSubmit",
+                    "additionalContext": p,
+                }
+            })
+            .to_string(),
+            (Some(n), _, _) => json!({
                 "hookSpecificOutput": {
                     "hookEventName": "PostToolUse",
                     "additionalContext": n,
                 }
             })
             .to_string(),
-            None => String::new(),
+            _ => String::new(),
         },
         json: if as_json { json } else { Value::Null },
+    }
+}
+
+/// `agentvc hook watch`: wait in the background while the editor session
+/// is idle, and wake it (exit code 2, the feedback on stderr) when review
+/// comments or failing checks arrive for it. Any other end exits 0.
+fn hook_watch(dir: Option<&std::path::Path>) -> ExitCode {
+    use std::io::Read;
+    let mut raw = String::new();
+    let _ = std::io::stdin().read_to_string(&mut raw);
+    let input: Value = serde_json::from_str(&raw).unwrap_or(json!({}));
+    let cwd = match dir {
+        Some(d) => d.to_path_buf(),
+        None => std::env::current_dir().unwrap_or_else(|_| ".".into()),
+    };
+    let secs = std::env::var("AGENTVC_WATCH_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(agentvc_core::editor::WATCH_SECS);
+    let poll = std::env::var("AGENTVC_WATCH_POLL_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(2000);
+    match agentvc_core::editor::watch(
+        &input,
+        &cwd,
+        std::time::Duration::from_secs(secs),
+        std::time::Duration::from_millis(poll),
+    ) {
+        Ok(agentvc_core::editor::Watched::Wake(text)) => {
+            eprintln!("{text}");
+            ExitCode::from(2)
+        }
+        Ok(agentvc_core::editor::Watched::Done) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("agentvc hook watch: {e}");
+            ExitCode::SUCCESS
+        }
     }
 }
 

@@ -991,6 +991,11 @@ fn git_in(dir: &Path) -> HostRepo {
 }
 
 /// `git config <key>` in the repo of `w`, if set.
+/// `git config KEY` of the repo `w` is in, for settings kept there.
+pub fn config_value(w: &Window, key: &str) -> Option<String> {
+    config(w, key)
+}
+
 fn config(w: &Window, key: &str) -> Option<String> {
     w.repo
         .git(&["config", "--get", key], None)
@@ -1996,6 +2001,18 @@ pub(crate) fn fetch_failure(
 
 /// What a fix agent is asked to do.
 fn fix_prompt(f: &CheckFix, failure: Option<&Failure>, trunk: &str) -> String {
+    fix_text(f, failure, trunk, false)
+}
+
+/// The failing checks as told to an agent: a headless fix agent, or the
+/// agent open in the person's editor on the branch (`editor`), which
+/// commits and pushes its fix itself.
+pub(crate) fn fix_text(
+    f: &CheckFix,
+    failure: Option<&Failure>,
+    trunk: &str,
+    editor: bool,
+) -> String {
     let names = if f.failing.is_empty() {
         "some checks".to_string()
     } else {
@@ -2020,6 +2037,23 @@ fn fix_prompt(f: &CheckFix, failure: Option<&Failure>, trunk: &str) -> String {
     }
     if details.is_empty() {
         details = "\nagentvc could not fetch their output; run them here to see why.\n".into();
+    }
+    if editor {
+        return format!(
+            "agentvc: the checks of PR #{pr} ({branch}) fail\n\n\
+The checks of pull request #{pr} fail on its head {head}: {names}. You work on `{branch}` here, so they come to you \
+rather than to a new agent.\n{details}\n\
+Find out why they fail: run the failing check here the way CI runs it if you can, fix the cause, and run it again \
+until it passes. Keep the fix to what the checks need, and never skip, delete, disable or loosen a test to make it \
+pass. If the failure has nothing to do with this branch (a flaky test, CI infrastructure, a missing secret or \
+service, or it fails on {trunk} as well), change nothing and say why. If you are in the middle of other work for \
+your user, finish or pause it first and tell them about the failure. Once the checks pass, commit the fix to \
+`{branch}` and push it to PR #{pr} with agentvc (the `stack_modify` and `stack_submit` tools, or `agentvc stack \
+modify -a -m ...` and `agentvc stack submit --branch {branch}`), as you push other work here.",
+            pr = f.pr,
+            branch = f.branch,
+            head = short(&f.head),
+        );
     }
     format!(
         "Fix the failing checks of PR #{pr} ({branch})\n\n\
@@ -2078,7 +2112,10 @@ pub fn auto_fix_checks(
     exe: &Path,
     failure: &dyn Fn(&Window, &str) -> Option<Failure>,
 ) -> Result<Vec<String>> {
-    let candidates: Vec<(String, u64, String, Vec<String>)> = w
+    let at = now();
+    // (branch, PR, head, failing checks, the editor note it waited in)
+    type Candidate = (String, u64, String, Vec<String>, Option<String>);
+    let candidates: Vec<Candidate> = w
         .state
         .branches
         .iter()
@@ -2089,11 +2126,25 @@ pub fn auto_fix_checks(
                 return None;
             }
             let head = st.head.clone()?;
-            // Each head is decided once.
-            if st.auto_fix.as_ref().is_some_and(|x| x.head == head) {
-                return None;
+            // Each head is decided once, except failing checks sent to an
+            // editor session that did not take them in time (or is gone):
+            // those go to a headless agent after all.
+            let mut waited = None;
+            if let Some(x) = st.auto_fix.as_ref().filter(|x| x.head == head) {
+                let n = x
+                    .note
+                    .as_deref()
+                    .and_then(|id| crate::editor::note(w, id))?;
+                let gone = || {
+                    crate::editor::attached(w, workspace, &b.name)
+                        .is_none_or(|e| Some(&e.session) != x.editor.as_ref())
+                };
+                if !n.pending() || !(crate::editor::overdue(w, &n, at) || gone()) {
+                    return None;
+                }
+                waited = Some(n.id);
             }
-            Some((b.name.clone(), b.pr?, head, st.failing.clone()))
+            Some((b.name.clone(), b.pr?, head, st.failing.clone(), waited))
         })
         .collect();
     if candidates.is_empty() {
@@ -2103,7 +2154,13 @@ pub fn auto_fix_checks(
     let agents = if on { all_agents(w) } else { Vec::new() };
     let tries = fix_tries(w);
     let mut started = Vec::new();
-    for (branch, pr, head, failing) in candidates {
+    for (branch, pr, head, failing, waited) in candidates {
+        if let Some(id) = &waited {
+            // Taken in the meantime: the session has it.
+            if !crate::editor::withdraw(w, id).unwrap_or(false) {
+                continue;
+            }
+        }
         let tip = w.branch_tip(&branch);
         let plan = if on {
             fix_plan(
@@ -2122,6 +2179,8 @@ pub fn auto_fix_checks(
             head: head.clone(),
             agent,
             skipped,
+            editor: None,
+            note: None,
             at: now(),
         };
         let note = match plan {
@@ -2153,12 +2212,34 @@ pub fn auto_fix_checks(
                         pushed: None,
                         push_error: None,
                     };
-                    match start_fix_checks(w.path(), workspace, &fix, found.as_ref(), exe) {
-                        Ok(a) => {
-                            started.push(a.id.clone());
-                            note(Some(a.id), None)
+                    // An agent open in the person's editor on this branch
+                    // gets them, unless it already let them wait.
+                    let sent = waited
+                        .is_none()
+                        .then(|| crate::editor::attached(w, workspace, &branch))
+                        .flatten()
+                        .and_then(|e| {
+                            let text = fix_text(&fix, found.as_ref(), &trunk, true);
+                            crate::editor::queue_checks(
+                                w, workspace, &branch, pr, &head, text, &e.session,
+                            )
+                            .ok()
+                            .map(|n| (e.session, n.id))
+                        });
+                    if let Some((session, id)) = sent {
+                        crate::stack::AutoFix {
+                            editor: Some(session),
+                            note: Some(id),
+                            ..note(None, None)
                         }
-                        Err(e) => note(None, Some(format!("could not start an agent: {e}"))),
+                    } else {
+                        match start_fix_checks(w.path(), workspace, &fix, found.as_ref(), exe) {
+                            Ok(a) => {
+                                started.push(a.id.clone());
+                                note(Some(a.id), None)
+                            }
+                            Err(e) => note(None, Some(format!("could not start an agent: {e}"))),
+                        }
                     }
                 }
             }
@@ -5062,6 +5143,79 @@ mod tests {
         assert_eq!(git(&work, &["show", &format!("{new_tip}:b.txt")]), "fixed");
         let f = a.fix.unwrap();
         assert!(f.pushed.is_some() || f.push_error.is_some(), "{f:?}");
+    }
+
+    #[test]
+    fn failing_checks_go_to_the_editor_session_on_the_branch_first() {
+        let (_t, work) = repo();
+        set_settings(
+            &work,
+            None,
+            AgentSettings {
+                runner: Some("command".into()),
+                command: Some("true".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let tip = Window::open(&work).unwrap().branch_tip("feat").unwrap();
+        failing_pr(&work, &tip);
+        // A Claude Code session open in the editor, working on feat.
+        let input = json!({ "session_id": "s1", "cwd": work });
+        crate::editor::observe("user-prompt-submit", &input, &work, "claude-code")
+            .unwrap()
+            .expect("an editor session");
+        let failure = Failure {
+            checks: vec![FailedCheck {
+                name: "pytest".into(),
+                url: None,
+                summary: None,
+                log: vec!["FAILED test_b.py::test_b".into()],
+            }],
+            on_trunk: Vec::new(),
+        };
+        let (started, note) = auto_fix(&work, Some(failure));
+        assert!(started.is_empty(), "no new agent: {started:?}");
+        assert_eq!(note.editor.as_deref(), Some("s1"));
+        assert!(note.agent.is_none());
+
+        // It gets them at its next step, once.
+        let text = crate::editor::take(&work, "hook")
+            .unwrap()
+            .expect("waiting");
+        assert!(
+            text.contains("PR #7") && text.contains("FAILED test_b.py"),
+            "{text}"
+        );
+        assert!(
+            text.contains("stack_submit"),
+            "the session pushes its fix: {text}"
+        );
+        assert!(crate::editor::take(&work, "hook").unwrap().is_none());
+        // Taken: no agent comes after it.
+        let (again, _) = auto_fix(&work, None);
+        assert!(again.is_empty());
+
+        // The next failure waits for the session; when it does not take it
+        // in time, a headless agent fixes it after all.
+        failing_pr(&work, &tip);
+        let (started, note) = auto_fix(&work, None);
+        assert!(started.is_empty());
+        let waiting = note.note.unwrap();
+        git(&work, &["config", "agentvc.agent-editor-wait", "0"]);
+        let (started, note) = auto_fix(&work, None);
+        assert_eq!(started.len(), 1, "{note:?}");
+        assert_eq!(note.agent.as_deref(), Some(started[0].as_str()));
+        assert!(note.editor.is_none());
+        let w = Window::open(&work).unwrap();
+        assert!(crate::editor::note(&w, &waiting).unwrap().withdrawn);
+        assert!(crate::editor::take(&work, "hook").unwrap().is_none());
+
+        // A session that went away is not waited for at all.
+        crate::editor::observe("session-end", &input, &work, "claude-code").unwrap();
+        failing_pr(&work, &tip);
+        let (_, note) = auto_fix(&work, None);
+        assert!(note.editor.is_none(), "{note:?}");
     }
 
     #[test]

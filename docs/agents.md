@@ -63,6 +63,12 @@ losing track of them.
    `agentvc agent fix-checks BRANCH`) starts one by hand. Turn it off per
    workspace with `agentvc workspace agents --fix-checks manual` (or Failing
    checks in Agent settings, or `git config agentvc.agent-fix-checks manual`).
+   When a Claude Code session open in your editor works on the branch (see
+   [comments.md](comments.md#the-agent-open-in-your-editor)), the failure goes
+   to it instead, with the same check output, and it commits and pushes its
+   fix with agentvc; if it has not taken it after
+   `git config agentvc.agent-editor-wait` minutes (default 10), or the session
+   goes away, a fix agent starts after all.
 8. **A landed agent keeps listening.** Reply to it, or send review comments
    on the branch its work landed on, and it gets a fresh worktree at that
    branch's tip; its next result lands as a new version of the branch
@@ -269,6 +275,7 @@ Repo-wide defaults and the machine's cap:
 | `agentvc.agent-check` | none | check command run when an agent stops, e.g. `cargo test --workspace` |
 | `agentvc.agent-effort` | none | effort level: `--effort` for Claude Code, `model_reasoning_effort` for Codex |
 | `agentvc.agent-runner`, `-model`, `-permissions`, `-sandbox`, `-command`, `-auto-land`, `-fix-checks` | | defaults for the workspace settings above |
+| `agentvc.agent-editor-wait` | 10 | minutes failing checks wait for the agent open in your editor on the branch to take them before a fix agent starts |
 | `agentvc.agent-fix-checks-tries` | 3 | fix agents a PR gets by itself, over all its pushes, before failing checks wait for you |
 | `agentvc.agents-max` | 8 | safety cap: agents working at once on this machine across all workspaces and repos (slots in `$AGENTVC_HOME/agent-slots`, default `~/.agentvc`); the rest wait as `queued` |
 | `agentvc.agents-stall-after` | `15m` | a `running` agent whose runner wrote nothing for this long is marked `stalled` and shows in Needs you; `0` turns it off |

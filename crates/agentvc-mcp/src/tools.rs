@@ -1064,6 +1064,21 @@ pub static TOOLS: &[Tool] = &[
         },
     },
     Tool {
+        name: "inbox",
+        title: "Feedback waiting for you",
+        description: "Feedback for what you work on that you have not got yet: review comments a person sent you, and failing PR checks of the branch checked out here (when you are the agent open in the editor on it, they come to you instead of a new agent). agentvc also hands these over by itself through its hooks, at your next tool call, before you stop, or by waking you when you are idle. Call it when told feedback is waiting, or before you finish. Returns {feedback} (null when there is none); peek=true leaves it marked as not got.",
+        read_only: true,
+        destructive: false,
+        open_world: false,
+        group: Group::Review,
+        params: || vec![("peek", b("Show it without marking it as got."), false)],
+        argv: |a| {
+            Ok(Argv::new(&["agent", "inbox"])
+                .flag("peek", a.bool("peek")?)
+                .done())
+        },
+    },
+    Tool {
         name: "reply_comment",
         title: "Reply to a review comment",
         description: "Reply in a review thread (id cN from review_comments), as the agent working here: say what you changed, or ask what the reviewer meant. Returns {thread}.",
@@ -1179,6 +1194,7 @@ mod tests {
                 "stack_sync",
                 "stack_restack",
                 "review_comments",
+                "inbox",
                 "reply_comment",
                 "resolve_comment"
             ]
@@ -1196,6 +1212,7 @@ mod tests {
                 "commit_review",
                 "approve",
                 "review_comments",
+                "inbox",
                 "reply_comment",
                 "resolve_comment"
             ]

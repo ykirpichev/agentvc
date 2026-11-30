@@ -23,7 +23,28 @@ pub const EVENTS: &[(&str, &str, Option<&str>)] = &[
     ("Stop", "stop", None),
     ("SubagentStop", "subagent-stop", None),
     ("UserPromptSubmit", "user-prompt-submit", None),
+    ("SessionStart", "session-start", None),
+    ("SessionEnd", "session-end", None),
 ];
+
+/// The events whose `agentvc hook watch` waits in the background, while
+/// the session is idle, for feedback to wake it with ([`crate::editor`]).
+pub const WATCH_EVENTS: &[&str] = &["SessionStart", "Stop"];
+
+/// The settings entry of the watch hook: `asyncRewake` runs it in the
+/// background and wakes the session when it exits with code 2 (Claude
+/// Code 2.1 and later; older ones run it as a plain `async` hook, which
+/// never blocks).
+pub fn watch_hook(command: &str) -> Value {
+    json!({
+        "type": "command",
+        "command": command,
+        "async": true,
+        "asyncRewake": true,
+        "timeout": crate::editor::WATCH_TIMEOUT,
+        "rewakeSummary": "agentvc: new review feedback",
+    })
+}
 
 /// Keep the workspace's activity in step with the agent (#107): busy from
 /// the prompt until it stops, refreshed on each tool call; stopping applies
@@ -71,6 +92,10 @@ pub fn handle(event: &str, input: &Value, fallback_cwd: &Path) -> Result<HookOut
     if event == "user-prompt-submit" {
         // Only marks the workspace busy (`workspace_activity`); no snapshot.
         return skipped("prompt submitted");
+    }
+    if matches!(event, "session-start" | "session-end") {
+        // Only tracked for feedback ([`crate::editor::observe`]).
+        return skipped("session event");
     }
     let cwd = input
         .get("cwd")
@@ -174,9 +199,10 @@ fn edited_dir(input: &Value) -> Option<PathBuf> {
 /// Whether a hook command was written by us.
 fn is_ours(cmd: &str) -> bool {
     cmd.contains("agentvc")
-        && EVENTS
-            .iter()
-            .any(|(_, ev, _)| cmd.ends_with(&format!(" hook {ev}")))
+        && (cmd.ends_with(" hook watch")
+            || EVENTS
+                .iter()
+                .any(|(_, ev, _)| cmd.ends_with(&format!(" hook {ev}"))))
 }
 
 /// Remove our hook entries from a Claude Code settings object.
@@ -229,6 +255,12 @@ fn write_settings(path: &Path, settings: &Value) -> Result<()> {
 /// Add our hooks to the Claude Code settings file at `path`, keeping every
 /// other setting and hook. Running it again replaces our entries.
 pub fn install(path: &Path, exe: &Path) -> Result<Value> {
+    install_with(path, exe, true)
+}
+
+/// [`install`], with the watch hooks that wake an idle session or
+/// without them (`watch`; agents agentvc starts don't idle).
+fn install_with(path: &Path, exe: &Path, watch: bool) -> Result<Value> {
     let mut settings = read_settings(path)?;
     if !settings.is_object() {
         settings = json!({});
@@ -261,6 +293,19 @@ pub fn install(path: &Path, exe: &Path) -> Result<Value> {
             arr.push(group);
         }
     }
+    if watch {
+        for claude_event in WATCH_EVENTS {
+            let group = json!({ "hooks": [watch_hook(&format!("{quoted} hook watch"))] });
+            let list = hooks
+                .as_object_mut()
+                .expect("hooks is an object")
+                .entry(*claude_event)
+                .or_insert_with(|| json!([]));
+            if let Some(arr) = list.as_array_mut() {
+                arr.push(group);
+            }
+        }
+    }
     write_settings(path, &settings)?;
     Ok(settings)
 }
@@ -291,7 +336,7 @@ pub fn write_standalone(path: &Path, exe: &Path) -> Result<Value> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e).at(path),
     }
-    install(path, exe)
+    install_with(path, exe, false)
 }
 
 /// Remove our hooks from the settings file at `path`.
@@ -334,7 +379,16 @@ mod tests {
             post[1]["hooks"][0]["command"],
             "/usr/local/bin/agentvc hook post-tool-use"
         );
-        assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 1);
+        // Stop snapshots, and starts the watcher that wakes an idle session.
+        let stop = v["hooks"]["Stop"].as_array().unwrap();
+        assert_eq!(stop.len(), 2, "{v}");
+        assert_eq!(
+            stop[1]["hooks"][0]["command"],
+            "/usr/local/bin/agentvc hook watch"
+        );
+        assert_eq!(stop[1]["hooks"][0]["asyncRewake"], true);
+        assert_eq!(v["hooks"]["SessionStart"].as_array().unwrap().len(), 2);
+        assert_eq!(v["hooks"]["SessionEnd"].as_array().unwrap().len(), 1);
 
         let v = uninstall(&path).unwrap();
         assert_eq!(v["hooks"]["PostToolUse"].as_array().unwrap().len(), 1);
@@ -349,6 +403,10 @@ mod tests {
         fs::write(&path, r#"{"model":"x"}"#).unwrap();
         let v = write_standalone(&path, Path::new("/bin/agentvc")).unwrap();
         assert!(v.get("model").is_none(), "{v}");
+        assert!(
+            !v.to_string().contains("hook watch"),
+            "agents agentvc starts don't idle: {v}"
+        );
         assert!(installed_in(&path));
         uninstall(&path).unwrap();
         assert!(!installed_in(&path));
