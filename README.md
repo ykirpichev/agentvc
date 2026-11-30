@@ -1,22 +1,36 @@
 # agentvc
 
-One control room for every checkout of a repo and every coding agent working
-in it. Three ideas:
+Stacked PRs where every checkout of a repo keeps its own stack, and coding
+agents work inside the same review loop as you.
 
-- **Space**: the repository, with all its checkouts on every machine. Clones
-  of one repo in separate folders join the same space on their own (by
-  remote URL), so a monorepo checked out five times shows up once.
-- **Workspace**: one checkout folder or worktree, usually one editor window.
-  Each has its **own stack** of branches and PRs, so windows never fight over
-  a shared tree the way Graphite's worktrees do.
-- **Agent**: a coding agent started on a branch of a workspace. It works in
-  its own worktree, asks you when it needs you, and after you review its diff
-  (and send comments back) it lands on the stack as a new branch.
+If you check out one repo in several folders (a monorepo whose build can't
+run twice in one folder, one editor window per folder), each folder works
+its own stack of PRs. Graphite keeps one stack tree per repo for all of them,
+so the windows fight over it. agentvc gives each folder its own stack and
+still shows them all together. Three ideas:
 
-Stacks restack themselves when their base moves, and the usual conflicts
-resolve on their own; what is left you settle in place in the review UI.
+- **Space**: the repository, with all its checkouts. Clones of one repo in
+  separate folders join the same space on their own (by remote URL), so a
+  monorepo checked out five times shows up once.
+- **Workspace**: one checkout folder or worktree, usually one editor window,
+  with its **own stack** of branches and PRs. Hand branches between
+  workspaces with `stack give`; bring a Graphite stack over with
+  `stack adopt`.
+- **Agent**: a coding agent started on any branch of any workspace. It works
+  in its own worktree and asks you when it needs you. You read its diff,
+  send line comments back to it, and it lands on the stack as a new branch
+  (or a new version of the branch). Failing PR checks go to an agent too.
 
-Status: early, used daily on this repository.
+Ordinary git branches and GitHub PRs throughout, so nobody else on the repo
+has to change anything. The basics you would expect from a stacking tool are
+there as well: stacks restack themselves when their base moves, conflicts
+resolve deterministically or go to a resolve agent for you to accept, and
+Git LFS files are handled. Not there yet: agent worktrees start with a cold
+build (seeding them is in progress), and PRs don't use GitHub's native
+stacked PRs.
+
+Status: early, used daily on this repository; a Graphite-free week on a
+monorepo is next ([checklist](docs/graphite-free-week.md)).
 
 ## Day one
 
@@ -34,7 +48,9 @@ agentvc agent ls                           # who needs you; answer, review and l
 ```
 
 Coming from Graphite: [docs/switch-from-graphite.md](docs/switch-from-graphite.md)
-is the day-one guide, with the `gt` to `agentvc stack` table.
+is the day-one guide, with the `gt` to `agentvc stack` table, and
+[docs/graphite-free-week.md](docs/graphite-free-week.md) the checklist for a
+week without `gt`.
 
 ## Docs
 

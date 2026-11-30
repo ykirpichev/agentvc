@@ -91,16 +91,10 @@ or **Land** it onto the stack. `agentvc agent ls` shows the same list as Needs
 you. Per-folder settings (model, check command, permissions, how many at
 once): the workspace's agent settings, or `agentvc workspace agents`.
 
-## Checklist for the trial week
+## The trial week
 
-- [ ] `get.sh --vscode` (step 1) on each machine, `GITHUB_TOKEN` set
-- [ ] Each folder with a stack: `stack adopt`, `stack log --prs`, `stack submit`
-- [ ] `gt` alias removed in those folders
-- [ ] `agentvcd start` (check with `agentvcd status`); every folder shows up in the browser and in Cursor
-- [ ] First merge with `agentvc stack merge` (or Merge), then `stack sync`
-      in the other folders
-- [ ] One agent started from a branch, reviewed and landed
-- [ ] Friction noted as a GitHub issue labelled `dogfood`
+The checklist for a week without `gt` (before day one, every day, escape
+hatch, how to score it at the end) is [graphite-free-week.md](graphite-free-week.md).
 
 ## Known differences from Graphite
 
