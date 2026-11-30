@@ -1,7 +1,7 @@
 // Agents in plain words: one state each, shown as one dot and a few words,
 // and the order of the "Needs you" list. Shared by every surface.
 
-import type { Agent, AgentConflicts, AgentPermissions, AgentRunner, AgentSettings, AgentState, Resolving } from '../api/types'
+import type { Agent, AgentConflicts, PrDescriptions, AgentPermissions, AgentRunner, AgentSettings, AgentState, Resolving } from '../api/types'
 
 export type AgentTone = 'ask' | 'bad' | 'ok' | 'run' | 'mute'
 
@@ -79,6 +79,12 @@ export function resolvingWords(r: Resolving[] | undefined): { text: string; agen
   if (ok.length) parts.push(`${ok.map((x) => x.branch).join(', ')} clash${ok.length === 1 ? 'es' : ''} with ${ok.length === 1 ? 'its parent' : 'their parents'}; an agent is resolving ${ok.length === 1 ? 'it' : 'them'} for you to review.`)
   if (bad.length) parts.push(`${bad.map((x) => x.branch).join(', ')}: could not start an agent (${bad[0]!.error ?? 'unknown error'}).`)
   return { text: parts.join(' '), agent: ok.length === 1 ? ok[0]!.agent : undefined }
+}
+
+export const PR_DESCRIPTION_WORDS: Record<PrDescriptions, string> = {
+  agent: 'An agent writes them',
+  plain: 'Plain summary',
+  off: 'Leave them alone',
 }
 
 export const CONFLICT_WORDS: Record<AgentConflicts, string> = {

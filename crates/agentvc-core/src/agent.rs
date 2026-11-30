@@ -88,6 +88,10 @@ pub const DEFAULT_PERMISSIONS: &str = "auto";
 pub const DEFAULT_AUTO_LAND: bool = true;
 /// What conflicts do, the default first.
 pub const CONFLICTS: &[&str] = &["agent", "manual"];
+/// Who writes the summary of a PR on `stack submit`, the default first:
+/// an agent (the workspace's runner) from the diff, commits and
+/// conversation; agentvc's own `plain` summary; or `off` (left alone).
+pub const PR_DESCRIPTIONS: &[&str] = &["agent", "plain", "off"];
 /// Effort levels: Claude Code's (low..max) and Codex's (minimal..xhigh).
 pub const EFFORTS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "max"];
 
@@ -147,6 +151,11 @@ pub struct AgentSettings {
     /// in the workspace for you).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conflicts: Option<String>,
+    /// Who writes PR descriptions on `stack submit`: `agent` (default; the
+    /// runner above reads the diff, commits and the agent's conversation),
+    /// `plain` (agentvc's own summary, no agent) or `off`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_descriptions: Option<String>,
 }
 
 impl AgentSettings {
@@ -1057,6 +1066,9 @@ impl AgentSettings {
         if let Some(c) = &self.conflicts {
             check_choice("conflicts", c, CONFLICTS)?;
         }
+        if let Some(d) = &self.pr_descriptions {
+            check_choice("pr_descriptions", d, PR_DESCRIPTIONS)?;
+        }
         if self.max == Some(0) {
             return Err(agent_err("bad_setting", "max must be at least 1"));
         }
@@ -1079,12 +1091,16 @@ impl AgentSettings {
             max: self.max.or(under.max),
             auto_land: self.auto_land.or(under.auto_land),
             conflicts: self.conflicts.clone().or_else(|| under.conflicts.clone()),
+            pr_descriptions: self
+                .pr_descriptions
+                .clone()
+                .or_else(|| under.pr_descriptions.clone()),
         }
     }
 }
 
 /// The repo-wide defaults from `git config agentvc.agent-*`.
-fn repo_defaults(w: &Window) -> AgentSettings {
+pub(crate) fn repo_defaults(w: &Window) -> AgentSettings {
     AgentSettings {
         runner: config(w, "agentvc.agent-runner"),
         command: config(w, "agentvc.agent-command"),
@@ -1096,6 +1112,7 @@ fn repo_defaults(w: &Window) -> AgentSettings {
         max: None,
         auto_land: config(w, "agentvc.agent-auto-land").map(|v| v == "true"),
         conflicts: config(w, "agentvc.agent-conflicts"),
+        pr_descriptions: config(w, "agentvc.agent-pr-descriptions"),
     }
 }
 
@@ -1157,6 +1174,7 @@ pub fn set_settings(
         max: new.max,
         auto_land: new.auto_land,
         conflicts: blank(new.conflicts),
+        pr_descriptions: blank(new.pr_descriptions),
     };
     new.validate()?;
     if new.runner.as_deref() == Some("command") && new.command.is_none() {
@@ -1333,6 +1351,7 @@ fn start_inner(
         max: None,
         auto_land: req.auto_land,
         conflicts: None,
+        pr_descriptions: None,
     };
     asked.validate()?;
     let eff = asked.over(&w.state.agents).over(&repo_defaults(&w));
@@ -4187,6 +4206,7 @@ mod tests {
                 max: Some(2),
                 auto_land: Some(false),
                 conflicts: None,
+                pr_descriptions: None,
             },
         )
         .unwrap();

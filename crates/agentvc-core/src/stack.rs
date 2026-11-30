@@ -656,6 +656,10 @@ pub struct SubmitOptions {
     pub repo: Option<String>,
     /// Push only.
     pub no_pr: bool,
+    /// Who writes the PR descriptions this time: `agent`, `plain` or
+    /// `off`. Given, it rewrites summaries a person edited too. Default:
+    /// the workspace's `pr_descriptions` setting, then `agent`.
+    pub describe: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -666,6 +670,27 @@ pub struct SubmittedPr {
     /// The PR's base branch: the parent, or the trunk.
     pub base: String,
     pub created: bool,
+    /// What happened to its description: `agent` (an agent wrote it),
+    /// `plain` (agentvc's own summary), `unchanged` (the code did not
+    /// change), `edited` (a person edited it, kept) or `off`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Why the agent did not write it, when it was asked to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description_error: Option<String>,
+}
+
+/// What [`Window::preview_description`] would write.
+#[derive(Clone, Debug, Serialize)]
+pub struct DescriptionPreview {
+    pub branch: String,
+    /// `agent` or `plain`.
+    pub writer: String,
+    pub title: Option<String>,
+    pub body: String,
+    /// Why the agent did not write it, when it was asked to.
+    pub error: Option<String>,
+    pub fingerprint: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -986,9 +1011,9 @@ impl Window {
         out
     }
 
-    /// The summary section for `branch`'s PR (see [`crate::prdesc`]) and
-    /// its commits.
-    fn describe(&self, branch: &str) -> Option<(String, Vec<crate::prdesc::CommitText>)> {
+    /// What `branch`'s PR description is written from (see
+    /// [`crate::prdesc`] and [`crate::prwriter`]).
+    fn material(&self, branch: &str) -> Option<crate::prwriter::Material> {
         let b = &self.state.branches[self.find(branch)?];
         let tip = self.branch_tip(branch)?;
         let commits = self.commits_between(&b.parent_rev, &tip).ok()?;
@@ -1008,6 +1033,17 @@ impl Window {
             .git_raw(&["diff", "--numstat", "--no-renames", &b.parent_rev, &tip])
             .map(|o| crate::prdesc::parse_numstat(&o))
             .unwrap_or_default();
+        let diff = self
+            .repo
+            .git_raw(&[
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "-U5",
+                &b.parent_rev,
+                &tip,
+            ])
+            .unwrap_or_default();
         let mut agents = Vec::new();
         for id in ids {
             let Ok(a) = crate::agent::record(&self.repo.workdir, &id) else {
@@ -1021,12 +1057,120 @@ impl Window {
             let turns = crate::prdesc::turns_of(&a);
             agents.push((a, turns));
         }
-        let input = crate::prdesc::Input {
-            commits: texts.clone(),
+        let mut below = Vec::new();
+        let mut p = b.parent.clone();
+        while let Some(i) = self.find(&p) {
+            if below.contains(&p) {
+                break;
+            }
+            below.push(p.clone());
+            p = self.state.branches[i].parent.clone();
+        }
+        below.reverse();
+        let mut above: Vec<String> = self.upstack(branch).into_iter().collect();
+        above.retain(|n| n != branch);
+        above.sort();
+        Some(crate::prwriter::Material {
+            branch: branch.to_string(),
+            base: b.parent.clone(),
+            trunk: self.state.trunk.clone(),
+            below,
+            above,
+            commits: texts,
             files,
+            diff,
             agents,
+        })
+    }
+
+    /// The title and summary `stack submit` would write for `branch`'s PR
+    /// (default: the current branch), without pushing anything.
+    pub fn preview_description(
+        &self,
+        branch: Option<&str>,
+        describe: Option<&str>,
+    ) -> Result<DescriptionPreview> {
+        let branch = match branch {
+            Some(b) => b.to_string(),
+            None => self.require_current()?,
         };
-        Some((crate::prdesc::render(&input), texts))
+        self.require_tracked(&branch)?;
+        let opts = SubmitOptions {
+            describe: describe.map(str::to_string),
+            ..Default::default()
+        };
+        let (mode, _) = self.describe_mode(&opts)?;
+        let m = self
+            .material(&branch)
+            .ok_or_else(|| stack_err("no_commits", format!("{branch} has nothing to describe")))?;
+        let fp = m.fingerprint();
+        let mut error = None;
+        if mode == "agent" {
+            let writer = crate::prwriter::Writer::new(&self.agent_settings(), &self.repo.workdir);
+            match writer.write(&m) {
+                Ok(w) => {
+                    return Ok(DescriptionPreview {
+                        branch,
+                        writer: "agent".into(),
+                        title: w.title.clone(),
+                        body: crate::prwriter::agent_text(&w, &m),
+                        error: None,
+                        fingerprint: fp,
+                    })
+                }
+                Err(e) => error = Some(e),
+            }
+        }
+        let input = crate::prdesc::Input {
+            commits: m.commits.clone(),
+            files: m.files.clone(),
+            agents: m.agents.clone(),
+        };
+        Ok(DescriptionPreview {
+            branch,
+            writer: "plain".into(),
+            title: None,
+            body: crate::prdesc::render_text(&input),
+            error,
+            fingerprint: fp,
+        })
+    }
+
+    /// Who writes descriptions on this submit, and whether that was asked
+    /// for now (which also rewrites edited ones).
+    fn describe_mode(&self, opts: &SubmitOptions) -> Result<(String, bool)> {
+        if let Some(d) = &opts.describe {
+            if !crate::agent::PR_DESCRIPTIONS.contains(&d.as_str()) {
+                return Err(stack_err_with(
+                    "bad_setting",
+                    format!(
+                        "--describe must be one of {}, not {d}",
+                        crate::agent::PR_DESCRIPTIONS.join(", ")
+                    ),
+                    json!({ "setting": "describe", "allowed": crate::agent::PR_DESCRIPTIONS }),
+                ));
+            }
+            return Ok((d.clone(), true));
+        }
+        let eff = self.agent_settings();
+        // Tests never start a real agent unless they ask for one; other
+        // crates' tests set the environment variable.
+        let default = std::env::var(crate::prwriter::ENV_DEFAULT)
+            .ok()
+            .filter(|v| crate::agent::PR_DESCRIPTIONS.contains(&v.as_str()))
+            .unwrap_or_else(|| {
+                if cfg!(test) {
+                    "plain"
+                } else {
+                    crate::agent::PR_DESCRIPTIONS[0]
+                }
+                .to_string()
+            });
+        Ok((eff.pr_descriptions.unwrap_or(default), false))
+    }
+
+    fn agent_settings(&self) -> crate::agent::AgentSettings {
+        self.state.agents.over(&crate::agent::repo_defaults(self))
     }
 
     /// The tops of what is left of `stack` that is already on GitHub (has
@@ -3773,7 +3917,7 @@ impl Window {
         let repo = crate::github::repo_for(&self.repo.workdir, &remote, opts.repo.as_deref())?;
         let owner = repo.split('/').next().unwrap_or_default().to_string();
         result.repo = repo.clone();
-        let mut bodies: Vec<(u64, String, bool)> = Vec::new();
+        let mut bodies: Vec<(u64, String, bool, String)> = Vec::new();
         for n in &names {
             let i = self.find(n).expect("tracked");
             let b = self.state.branches[i].clone();
@@ -3846,6 +3990,7 @@ impl Window {
                 number,
                 v["body"].as_str().unwrap_or_default().to_string(),
                 created,
+                v["title"].as_str().unwrap_or_default().to_string(),
             ));
             result.prs.push(SubmittedPr {
                 branch: n.clone(),
@@ -3853,6 +3998,8 @@ impl Window {
                 url: v["html_url"].as_str().unwrap_or_default().to_string(),
                 base: base_branch,
                 created,
+                description: None,
+                description_error: None,
             });
         }
         self.save()?;
@@ -3860,7 +4007,19 @@ impl Window {
         // (kept from the list it had), and says what it changes.
         let depth: HashMap<String, usize> = self.ordered().into_iter().collect();
         let mut merged_cache: HashMap<u64, bool> = HashMap::new();
-        for (number, body, created) in bodies {
+        let (mode, forced) = self.describe_mode(opts)?;
+        struct Pending {
+            number: u64,
+            body: String,
+            created: bool,
+            title: String,
+            new_body: String,
+            material: Option<crate::prwriter::Material>,
+            /// The summary to keep as it is, and why.
+            keep: Option<&'static str>,
+        }
+        let mut pending = Vec::new();
+        for (number, body, created, title) in bodies {
             let branch = result
                 .prs
                 .iter()
@@ -3898,17 +4057,125 @@ impl Window {
                 );
             }
             section += &format!("\nOn `{}`.\n{STACK_END}", self.state.trunk);
-            let mut new_body = with_stack_section(&body, &section);
-            if let Some(d) = self.describe(&branch) {
-                if let Some(b) = crate::prdesc::with_summary(&new_body, &d.0, &d.1, created) {
-                    new_body = b;
+            let new_body = with_stack_section(&body, &section);
+            let material = (mode != "off").then(|| self.material(&branch)).flatten();
+            let keep = match (&material, crate::prwriter::section_of(&new_body)) {
+                _ if mode == "off" => Some("off"),
+                (_, Some((_, false))) if !forced => Some("edited"),
+                (Some(m), Some((meta, true)))
+                    if !forced && meta.writer == mode && meta.fingerprint == m.fingerprint() =>
+                {
+                    Some("unchanged")
+                }
+                _ => None,
+            };
+            pending.push(Pending {
+                number,
+                body,
+                created,
+                title,
+                new_body,
+                material,
+                keep,
+            });
+        }
+        // The agent writes every description that needs one at once.
+        let writer = crate::prwriter::Writer::new(&self.agent_settings(), &self.repo.workdir);
+        let jobs: Vec<(usize, &crate::prwriter::Material)> = pending
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.keep.is_none() && mode == "agent")
+            .filter_map(|(i, p)| p.material.as_ref().map(|m| (i, m)))
+            .collect();
+        let mut written: HashMap<usize, std::result::Result<crate::prwriter::Written, String>> =
+            HashMap::new();
+        for chunk in jobs.chunks(4) {
+            std::thread::scope(|sc| {
+                let hs: Vec<_> = chunk
+                    .iter()
+                    .map(|(i, m)| (*i, sc.spawn(|| writer.write(m))))
+                    .collect();
+                for (i, h) in hs {
+                    written.insert(
+                        i,
+                        h.join()
+                            .unwrap_or_else(|_| Err("the writer panicked".into())),
+                    );
+                }
+            });
+        }
+        for (i, p) in pending.into_iter().enumerate() {
+            let mut new_body = p.new_body;
+            let mut new_title: Option<String> = None;
+            let mut how = p.keep.map(str::to_string);
+            let mut error = None;
+            if let (None, Some(m)) = (p.keep, &p.material) {
+                let fp = m.fingerprint();
+                let section = match written.remove(&i) {
+                    Some(Ok(w)) => {
+                        how = Some("agent".into());
+                        let old_title =
+                            crate::prwriter::section_of(&new_body).and_then(|(meta, _)| meta.title);
+                        let default_title = m
+                            .commits
+                            .first()
+                            .map(|c| c.subject.clone())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| m.branch.clone());
+                        // A title a person chose stays.
+                        if let Some(t) = &w.title {
+                            let ours = p.created
+                                || p.title == default_title
+                                || old_title.as_deref()
+                                    == Some(&crate::prwriter::title_hash(&p.title));
+                            if ours && *t != p.title {
+                                new_title = Some(t.clone());
+                            }
+                        }
+                        crate::prwriter::section(
+                            &crate::prwriter::agent_text(&w, m),
+                            "agent",
+                            &fp,
+                            w.title.as_deref(),
+                        )
+                    }
+                    other => {
+                        if let Some(Err(e)) = other {
+                            error = Some(e);
+                        }
+                        how = Some("plain".into());
+                        let input = crate::prdesc::Input {
+                            commits: m.commits.clone(),
+                            files: m.files.clone(),
+                            agents: m.agents.clone(),
+                        };
+                        crate::prwriter::section(
+                            &crate::prdesc::render_text(&input),
+                            "plain",
+                            &fp,
+                            None,
+                        )
+                    }
+                };
+                match crate::prdesc::with_summary(&new_body, &section, &m.commits, p.created) {
+                    Some(b) => new_body = b,
+                    // A body a person wrote with no summary in it.
+                    None => how = Some("edited".into()),
                 }
             }
-            if new_body != body {
+            if let Some(r) = result.prs.iter_mut().find(|r| r.number == p.number) {
+                r.description = how;
+                r.description_error = error;
+            }
+            if new_body != p.body || new_title.is_some() {
+                let mut patch = json!({ "body": new_body });
+                if let Some(t) = new_title {
+                    patch["title"] = json!(t);
+                }
                 api.call(
                     "PATCH",
-                    &format!("/repos/{repo}/pulls/{number}"),
-                    Some(json!({ "body": new_body })),
+                    &format!("/repos/{repo}/pulls/{}", p.number),
+                    Some(patch),
                 )?;
             }
         }
@@ -4704,6 +4971,9 @@ mod tests {
                         if let Some(b) = req["body"].as_str() {
                             prs[i]["body"] = json!(b);
                         }
+                        if let Some(t) = req["title"].as_str() {
+                            prs[i]["title"] = json!(t);
+                        }
                     }
                     prs[i].clone()
                 } else if path.contains("/labels") {
@@ -5399,6 +5669,96 @@ mod tests {
             main,
             "b2 sits on the new main"
         );
+    }
+
+    #[test]
+    fn an_agent_writes_descriptions_once_per_change_and_keeps_edits() {
+        let f = setup();
+        let mut w = Window::open(&f.w1).unwrap();
+        fs::write(f.w1.join("k.py"), "fast\n").unwrap();
+        w.create(Some("k"), Some("how is it compared to triton?"), true)
+            .unwrap();
+        // The writer: counts its runs, reads the prompt from stdin.
+        let runs = f.w1.join("../writer-runs");
+        let script = format!(
+            "echo run >> '{}'; grep -q 'k.py' && printf 'TITLE: Speed up the kernel\\n---\\n## Summary\\n\\nMakes the kernel fast.\\n'",
+            runs.display()
+        );
+        w.state.agents = crate::agent::AgentSettings {
+            runner: Some("command".into()),
+            command: Some(script),
+            pr_descriptions: Some("agent".into()),
+            ..Default::default()
+        };
+        w.save().unwrap();
+        let (api, prs) = fake_github_on(Some(f.origin.clone()));
+        let sub = SubmitOptions {
+            repo: Some("o/r".into()),
+            ..Default::default()
+        };
+        let r = w.submit_with(&sub, Some(&api)).unwrap();
+        assert_eq!(
+            r.prs[0].description.as_deref(),
+            Some("agent"),
+            "{:?}",
+            r.prs[0].description_error
+        );
+        let pr = prs.lock().unwrap()[0].clone();
+        assert_eq!(
+            pr["title"], "Speed up the kernel",
+            "the default title is replaced"
+        );
+        let body = pr["body"].as_str().unwrap().to_string();
+        assert!(body.contains("Makes the kernel fast."), "{body}");
+        assert!(body.contains("| `k.py` | 1 | 0 |"), "{body}");
+        assert!(body.find(STACK_END).unwrap() < body.find("## Summary").unwrap());
+        let count = || fs::read_to_string(&runs).unwrap().lines().count();
+        assert_eq!(count(), 1);
+
+        // Same code: no agent runs, nothing changes.
+        let r = w.submit_with(&sub, Some(&api)).unwrap();
+        assert_eq!(r.prs[0].description.as_deref(), Some("unchanged"));
+        assert_eq!(count(), 1);
+
+        // A person edits the text and the title: both stay, even after the
+        // code changes.
+        {
+            let mut p = prs.lock().unwrap();
+            p[0]["body"] = json!(body.replace("Makes the kernel fast.", "Mine."));
+            p[0]["title"] = json!("My title");
+        }
+        fs::write(f.w1.join("k.py"), "faster\n").unwrap();
+        w.modify(None, true, false, false).unwrap();
+        let r = w.submit_with(&sub, Some(&api)).unwrap();
+        assert_eq!(r.prs[0].description.as_deref(), Some("edited"));
+        assert!(prs.lock().unwrap()[0]["body"]
+            .as_str()
+            .unwrap()
+            .contains("Mine."));
+        assert_eq!(count(), 1);
+
+        // Asked for, it is rewritten; the title a person chose stays.
+        let again = SubmitOptions {
+            describe: Some("agent".into()),
+            ..sub.clone()
+        };
+        w.submit_with(&again, Some(&api)).unwrap();
+        let pr = prs.lock().unwrap()[0].clone();
+        assert!(!pr["body"].as_str().unwrap().contains("Mine."));
+        assert_eq!(pr["title"], "My title");
+        assert_eq!(count(), 2);
+
+        // A runner that fails: agentvc's own summary, and the reason.
+        w.state.agents.command = Some("exit 7".into());
+        w.save().unwrap();
+        fs::write(f.w1.join("k.py"), "fastest\n").unwrap();
+        w.modify(None, true, false, false).unwrap();
+        let r = w.submit_with(&sub, Some(&api)).unwrap();
+        assert_eq!(r.prs[0].description.as_deref(), Some("plain"));
+        assert!(r.prs[0].description_error.is_some());
+        let body = prs.lock().unwrap()[0]["body"].as_str().unwrap().to_string();
+        assert!(body.contains("writer=plain"), "{body}");
+        assert!(body.contains("`k.py` +1 −0"), "{body}");
     }
 
     #[test]

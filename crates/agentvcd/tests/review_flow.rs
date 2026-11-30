@@ -302,6 +302,8 @@ async fn commit_submit_merge_one_then_the_rest() {
     unsafe {
         std::env::set_var("AGENTVC_GITHUB_API", &api);
         std::env::set_var("GITHUB_TOKEN", "fake");
+        // No real agent writes the descriptions here.
+        std::env::set_var("AGENTVC_PR_DESCRIPTIONS", "plain");
     }
     let mut config = Config::new(&repo).with_token(TOKEN);
     config.poll_interval = Duration::from_secs(3600);

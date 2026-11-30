@@ -146,9 +146,16 @@ pub struct Input {
 
 /// The summary section, markers included.
 pub fn render(input: &Input) -> String {
-    let mut s = format!(
-        "{SUMMARY_BEGIN}\n<!-- Written by agentvc on each `stack submit`; text outside these markers is kept. -->\n"
-    );
+    format!(
+        "{SUMMARY_BEGIN}\n<!-- Written by agentvc on each `stack submit`; text outside these markers is kept. -->\n{}\n{SUMMARY_END}",
+        render_text(input)
+    )
+}
+
+/// The summary agentvc writes by itself (no agent): the text of the
+/// section, without its markers.
+pub fn render_text(input: &Input) -> String {
+    let mut s = String::new();
     // Turns of agents that did the work, in order.
     let turns: Vec<&Turn> = input.agents.iter().flat_map(|(_, t)| t.iter()).collect();
     let reported: Vec<&Turn> = turns
@@ -254,8 +261,7 @@ pub fn render(input: &Input) -> String {
             s += &format!("- {sub}\n");
         }
     }
-    s += SUMMARY_END;
-    s
+    s.trim_end().to_string()
 }
 
 /// `body` with its summary replaced by `section`. A body without one gets

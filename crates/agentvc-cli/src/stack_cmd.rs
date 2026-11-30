@@ -141,6 +141,16 @@ pub enum StackCmd {
         #[arg(long)]
         no_fetch: bool,
     },
+    /// Print the title and description `submit` would write for a branch's
+    /// PR (an agent writes it, as the workspace's settings say), without
+    /// pushing or touching GitHub.
+    Describe {
+        /// The branch (default: the current one).
+        branch: Option<String>,
+        /// agent or plain (default: the workspace's setting).
+        #[arg(long, value_name = "WHO")]
+        describe: Option<String>,
+    },
     /// Push this window's stack and open or update one PR per branch, with
     /// the parent branch as base and the whole stack listed in each body.
     /// Pushes with a lease, so others' pushes are never overwritten.
@@ -164,6 +174,13 @@ pub enum StackCmd {
         /// Push only, no PRs.
         #[arg(long)]
         no_pr: bool,
+        /// Who writes the PR descriptions this time: agent (the workspace's
+        /// agent runner reads the diff, commits and conversation), plain
+        /// (agentvc's own summary) or off. Given, it also rewrites a summary
+        /// you edited. Default: `workspace agents --pr-descriptions`, then
+        /// agent; without an agent runner, plain.
+        #[arg(long, value_name = "WHO")]
+        describe: Option<String>,
         /// Don't publish this workspace's stack as
         /// refs/agentvc/workspaces/<id> (see `agentvc workspace publish`).
         #[arg(long)]
@@ -844,6 +861,18 @@ fn dispatch(cwd: &Path, cmd: StackCmd) -> anyhow::Result<(Value, String)> {
             }
             (json!({ "adopted": added }), text)
         }
+        StackCmd::Describe { branch, describe } => {
+            let p = w.preview_description(branch.as_deref(), describe.as_deref())?;
+            let mut text = String::new();
+            if let Some(t) = &p.title {
+                text += &format!("# {t}\n\n");
+            }
+            text += &p.body;
+            if let Some(e) = &p.error {
+                text += &format!("\n\n(agentvc's own summary: {e})");
+            }
+            (json!(p), text)
+        }
         StackCmd::Submit {
             branch,
             all,
@@ -851,6 +880,7 @@ fn dispatch(cwd: &Path, cmd: StackCmd) -> anyhow::Result<(Value, String)> {
             force,
             repo,
             no_pr,
+            describe,
             no_publish,
         } => {
             let r = w.submit(&SubmitOptions {
@@ -860,6 +890,7 @@ fn dispatch(cwd: &Path, cmd: StackCmd) -> anyhow::Result<(Value, String)> {
                 force,
                 repo,
                 no_pr,
+                describe,
             })?;
             let mut text = String::new();
             if r.pushed.is_empty() {
@@ -875,6 +906,14 @@ fn dispatch(cwd: &Path, cmd: StackCmd) -> anyhow::Result<(Value, String)> {
                     p.url,
                     p.base
                 );
+                match (p.description.as_deref(), &p.description_error) {
+                    (Some("agent"), _) => text += "  description written by an agent\n",
+                    (Some("plain"), Some(e)) => {
+                        text += &format!("  description: agentvc's summary ({e})\n")
+                    }
+                    (Some("edited"), _) => text += "  description: kept your edits\n",
+                    _ => {}
+                }
             }
             let mut v = json!(r);
             if !no_publish {
