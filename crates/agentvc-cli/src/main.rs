@@ -4265,6 +4265,12 @@ fn hooks_cmd(cwd: &std::path::Path, user: bool, uninstall: bool) -> anyhow::Resu
         agentvc_core::hooks::uninstall(&path)?;
     } else {
         agentvc_core::hooks::install(&path, &exe)?;
+        // Machine-local: keep it out of `git add -A` and the PR (#279).
+        if !user {
+            if let Some(root) = path.parent().and_then(|p| p.parent()) {
+                agentvc_core::hooks::exclude_locally(root, ".claude/settings.local.json")?;
+            }
+        }
     }
     // Claude Code cloud sessions read .claude/settings.json only, so the hooks
     // in settings.local.json never fire there (#57).

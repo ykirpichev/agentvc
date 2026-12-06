@@ -310,6 +310,44 @@ fn install_with(path: &Path, exe: &Path, watch: bool) -> Result<Value> {
     Ok(settings)
 }
 
+/// Keep `rel` (a path relative to the checkout `workdir`) out of git
+/// without touching the repository: append it to `info/exclude` of the
+/// checkout's git dir unless a line there already names it. For the
+/// `.claude/settings.local.json` that [`install`] writes, so `git add -A`
+/// never picks it up (#279). Returns whether a line was added; outside a
+/// git checkout it does nothing.
+pub fn exclude_locally(workdir: &Path, rel: &str) -> Result<bool> {
+    let out = std::process::Command::new("git")
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .current_dir(workdir)
+        .output();
+    let Ok(out) = out else { return Ok(false) };
+    if !out.status.success() {
+        return Ok(false);
+    }
+    let dir = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+    let path = dir.join("info").join("exclude");
+    let line = format!("/{}", rel.trim_start_matches('/'));
+    let old = fs::read_to_string(&path).unwrap_or_default();
+    if old
+        .lines()
+        .any(|l| l.trim() == line || l.trim() == rel.trim_start_matches('/'))
+    {
+        return Ok(false);
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).at(parent)?;
+    }
+    let mut text = old;
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(&line);
+    text.push('\n');
+    fs::write(&path, text).at(&path)?;
+    Ok(true)
+}
+
 /// Whether the Claude Code settings file at `path` has our hooks.
 pub fn installed_in(path: &Path) -> bool {
     let Ok(settings) = read_settings(path) else {
@@ -393,6 +431,23 @@ mod tests {
         let v = uninstall(&path).unwrap();
         assert_eq!(v["hooks"]["PostToolUse"].as_array().unwrap().len(), 1);
         assert!(v["hooks"].get("Stop").is_none());
+    }
+
+    #[test]
+    fn exclude_locally_adds_once() {
+        let d = tempfile::tempdir().unwrap();
+        let ok = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(d.path())
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        assert!(exclude_locally(d.path(), ".claude/settings.local.json").unwrap());
+        assert!(!exclude_locally(d.path(), ".claude/settings.local.json").unwrap());
+        let ex = fs::read_to_string(d.path().join(".git/info/exclude")).unwrap();
+        assert_eq!(ex.matches("/.claude/settings.local.json").count(), 1);
+        let nogit = tempfile::tempdir().unwrap();
+        assert!(!exclude_locally(nogit.path(), "x").unwrap());
     }
 
     #[test]

@@ -2324,12 +2324,34 @@ impl Window {
         Ok(name)
     }
 
+    /// `-a`: stage every change except agentvc's own machine-local files
+    /// (`.claude/settings.local.json` written by `agentvc hooks`, `.agentvc/`),
+    /// which must never ride along into a branch and its PR (#279).
+    fn stage_all(&self) -> Result<()> {
+        self.repo.git(&["add", "-A"], None)?;
+        // Unstage them again rather than excluding them from `add`: a
+        // pathspec naming an ignored path makes `git add` fail.
+        let mut args: Vec<String> = vec!["reset".into(), "-q".into(), "--".into()];
+        for d in crate::snapshot::ALWAYS_SKIPPED
+            .iter()
+            .filter(|d| **d != ".git")
+        {
+            args.push(format!(":(top){d}"));
+        }
+        for f in crate::snapshot::ALWAYS_SKIPPED_FILES {
+            args.push(format!(":(top){f}"));
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.repo.git(&args, None)?;
+        Ok(())
+    }
+
     /// Commit the staged changes (all changes with `all`) when `message`
     /// is given and something is staged.
     fn commit_staged(&self, message: Option<&str>, all: bool) -> Result<Option<String>> {
         let Some(m) = message else { return Ok(None) };
         if all {
-            self.repo.git(&["add", "-A"], None)?;
+            self.stage_all()?;
         }
         if self
             .repo
@@ -2445,7 +2467,7 @@ impl Window {
         self.settle()?;
         let cur = self.require_current()?;
         if all {
-            self.repo.git(&["add", "-A"], None)?;
+            self.stage_all()?;
         }
         let i = self.find(&cur).expect("tracked");
         let tip = self.branch_tip(&cur).expect("checked out");
@@ -3034,7 +3056,7 @@ impl Window {
         self.settle()?;
         let cur = self.require_current()?;
         if all {
-            self.repo.git(&["add", "-A"], None)?;
+            self.stage_all()?;
         }
         let staged: Vec<String> = self
             .repo
@@ -5339,6 +5361,28 @@ mod tests {
         // A clean tree still makes an empty branch to commit on later.
         let (_, commit) = w.create(Some("next"), Some("msg2"), false).unwrap();
         assert!(commit.is_none());
+    }
+
+    #[test]
+    fn create_all_leaves_local_claude_settings_out() {
+        let f = setup();
+        let mut w = Window::open(&f.w1).unwrap();
+        fs::create_dir_all(f.w1.join(".claude")).unwrap();
+        fs::write(f.w1.join(".claude/settings.local.json"), "{}").unwrap();
+        fs::write(f.w1.join("a.txt"), "changed\n").unwrap();
+        let (_, commit) = w.create(Some("feat"), Some("msg"), true).unwrap();
+        let commit = commit.unwrap();
+        let files = w
+            .repo
+            .git(&["show", "--name-only", "--format=", &commit], None)
+            .unwrap();
+        assert!(files.contains("a.txt"), "{files}");
+        assert!(!files.contains("settings.local.json"), "{files}");
+        // Once ignored (as `agentvc hooks` now does), -a still works.
+        crate::hooks::exclude_locally(&f.w1, ".claude/settings.local.json").unwrap();
+        fs::write(f.w1.join("a.txt"), "again\n").unwrap();
+        let (_, commit) = w.create(Some("next"), Some("msg2"), true).unwrap();
+        assert!(commit.is_some());
     }
 
     #[test]
