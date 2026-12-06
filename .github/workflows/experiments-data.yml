@@ -1,0 +1,74 @@
+name: Experiments data
+
+# Builds the data behind the "agentvc Experiments" artifact: every PR's attempt
+# tree, imported from the PR backups (`agentvc import --all-prs`) and written as
+# `agentvc overview` JSON. The file is published as the asset `overview.json` of
+# the prerelease `experiments-data`:
+#
+#   https://github.com/ykirpichev/agentvc/releases/download/experiments-data/overview.json
+#
+# A scheduled Claude task copies it into the artifact's database. It runs here,
+# not in that task, because unattended cloud sessions are not allowed to build
+# or run a freshly downloaded binary. The prerelease never becomes "latest", so
+# scripts/get.sh and the installers are not affected.
+on:
+  schedule:
+    # 20 minutes before the artifact refresh (every 4 h at :01 UTC).
+    - cron: "40 3,7,11,15,19,23 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: read
+  issues: read
+
+concurrency:
+  group: experiments-data
+  cancel-in-progress: false
+
+jobs:
+  overview:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Download the latest agentvc release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/avc" && cd "$RUNNER_TEMP/avc"
+          gh release download --repo "$GITHUB_REPOSITORY" \
+            --pattern 'agentvc-*-x86_64-unknown-linux-gnu.tar.gz' --pattern SHA256SUMS
+          name=$(ls agentvc-*-x86_64-unknown-linux-gnu.tar.gz)
+          grep " $name\$" SHA256SUMS | sha256sum -c -
+          tar xzf "$name"
+          echo "AVC=$RUNNER_TEMP/avc/${name%.tar.gz}/agentvc" >> "$GITHUB_ENV"
+      - name: Import every PR's space and write the overview
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          "$AVC" --version
+          "$AVC" import --all-prs
+          "$AVC" overview --out "$RUNNER_TEMP/raw.json"
+          python3 - "$RUNNER_TEMP/raw.json" "$RUNNER_TEMP/overview.json" <<'EOF'
+          import json, sys
+          d = json.load(open(sys.argv[1]))
+          d.setdefault("space", {})["name"] = "All PRs"
+          json.dump(d, open(sys.argv[2], "w"))
+          print(len(d.get("tasks", [])), "tasks")
+          EOF
+      - name: Publish overview.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          if ! gh release view experiments-data --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create experiments-data --repo "$GITHUB_REPOSITORY" --prerelease \
+              --latest=false --target "$GITHUB_SHA" --title "Experiments data" \
+              --notes "Data for the agentvc Experiments artifact, refreshed by .github/workflows/experiments-data.yml. Not a release."
+          fi
+          gh release upload experiments-data "$RUNNER_TEMP/overview.json" \
+            --repo "$GITHUB_REPOSITORY" --clobber
