@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.2.13
+
+- Stacks become GitHub native stacked PRs where the repository has the
+  Stacks API: `stack submit` links each chain, `stack merge` lands the ready
+  part of a stack in one asynchronous merge (merge queue when the trunk has
+  one). Other repositories keep base-chained PRs and merge PR by PR (#270).
+- Review comments and failing checks go to the Claude Code session open in
+  your VS Code or Cursor window on that branch; a headless agent is the
+  fallback (#272).
+- Agent worktrees start with the workspace's build and dependency folders
+  (copy-on-write where possible), and a per-space build lock lets agents'
+  checks take turns (`agentvc build-lock`) (#271).
+- Trial-week stack fixes: a window left on an old trunk commit after a merge
+  moves to the current trunk on `sync` and `create`; one fix-checks agent per
+  failing PR head; a 403 from the Stacks API falls back to the plain merge;
+  conflict messages and `stack log` say what to do next (#278).
+- `stack create -a` / `modify -a` / `absorb -a` never commit
+  `.claude/settings.local.json` or `.agentvc/`, and `agentvc hooks` adds the
+  settings file to `.git/info/exclude` (#279).
+- Install steps for Claude for Mac; the panel plugin now carries the release
+  version so `claude plugin update` refreshes it (#273).
+
 ## 0.2.12
 
 - Push update on a branch also restacks the branches above it that have open
