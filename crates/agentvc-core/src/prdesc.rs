@@ -166,7 +166,10 @@ pub fn render_text(input: &Input) -> String {
 
     s += "## Summary\n\n";
     if let Some(last) = reported.last() {
-        s += &clip(last.report.as_deref().unwrap_or_default(), REPORT_MAX);
+        s += &clip(
+            &unwrap(last.report.as_deref().unwrap_or_default()),
+            REPORT_MAX,
+        );
         s += "\n";
     } else {
         let mut seen = HashSet::new();
@@ -181,7 +184,7 @@ pub fn render_text(input: &Input) -> String {
                 s += &format!("- {sub}\n");
             }
         } else {
-            s += &clip(&bodies.join("\n\n"), REPORT_MAX);
+            s += &clip(&unwrap(&bodies.join("\n\n")), REPORT_MAX);
             s += "\n";
         }
     }
@@ -194,9 +197,9 @@ pub fn render_text(input: &Input) -> String {
             .filter(|a| !a.is_empty() && seen.insert(a.to_string()))
             .collect();
         if !asked.is_empty() {
-            s += "\n**Asked**\n\n";
+            s += "\n## Asked\n\n";
             for a in asked {
-                s += &quote(&clip(a, ASKED_MAX));
+                s += &quote(&clip(&unwrap(a), ASKED_MAX));
                 s += "\n";
             }
         }
@@ -208,9 +211,12 @@ pub fn render_text(input: &Input) -> String {
             reported.len() - 1
         );
         for t in &reported[..reported.len() - 1] {
-            s += &quote(&clip(&t.asked, ASKED_MAX));
+            s += &quote(&clip(&unwrap(&t.asked), ASKED_MAX));
             s += "\n\n";
-            s += &clip(t.report.as_deref().unwrap_or_default(), EARLIER_MAX);
+            s += &clip(
+                &unwrap(t.report.as_deref().unwrap_or_default()),
+                EARLIER_MAX,
+            );
             s += "\n\n";
         }
         s += "</details>\n";
@@ -221,7 +227,7 @@ pub fn render_text(input: &Input) -> String {
         let del: usize = input.files.iter().filter_map(|f| f.deletions).sum();
         let n = input.files.len();
         s += &format!(
-            "\n### Changes\n\n{n} file{} changed, +{ins} −{del}\n\n",
+            "\n## Changes\n\n{n} file{} changed, +{ins} −{del}\n\n",
             if n == 1 { "" } else { "s" }
         );
         for f in input.files.iter().take(FILES_MAX) {
@@ -242,7 +248,7 @@ pub fn render_text(input: &Input) -> String {
         .filter_map(|(a, _)| a.tests.as_ref())
         .collect();
     if !checks.is_empty() {
-        s += "\n### Checks\n\n";
+        s += "\n## Testing\n\n";
         for c in checks {
             s += &format!(
                 "- {} `{}` {} ({})\n",
@@ -256,7 +262,7 @@ pub fn render_text(input: &Input) -> String {
 
     let subjects = distinct_subjects(&input.commits);
     if subjects.len() > 1 && !reported.is_empty() {
-        s += "\n### Commits\n\n";
+        s += "\n## Commits\n\n";
         for sub in subjects {
             s += &format!("- {sub}\n");
         }
@@ -372,6 +378,113 @@ pub fn listed_in(body: &str) -> Vec<Listed> {
     out
 }
 
+/// `text` with hard-wrapped lines joined. GitHub renders every newline in
+/// a PR body as a line break, so a commit message or report wrapped at 72
+/// columns breaks mid-sentence there. Lines of one paragraph or one list
+/// item become one line; blank lines, headings, list items, quotes,
+/// tables, HTML, rules, code (fenced or indented) and explicit breaks (two
+/// trailing spaces or `\`) stay as they are.
+pub fn unwrap(text: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    // Whether the last line out is prose that a next line may continue,
+    // and the column its text starts at (2 for `- item`).
+    let mut open: Option<usize> = None;
+    let mut fence: Option<&str> = None;
+    for line in text.lines() {
+        let t = line.trim_start();
+        let indent = line.len() - t.len();
+        if let Some(f) = fence {
+            if t.starts_with(f) && indent < 4 {
+                fence = None;
+            }
+            out.push(line.to_string());
+            continue;
+        }
+        if t.is_empty() {
+            open = None;
+            out.push(String::new());
+            continue;
+        }
+        let fence_mark = ["```", "~~~"].into_iter().find(|f| t.starts_with(f));
+        let block = fence_mark.is_some()
+            || is_heading(t)
+            || t.starts_with('>')
+            || t.starts_with('|')
+            || is_html(t)
+            || is_rule(t)
+            || list_marker(t).is_some();
+        if let (Some(col), false) = (open, block) {
+            // Deeper than the text it would continue: indented code.
+            if indent < col + 4 {
+                let last = out.last_mut().expect("an open line");
+                last.push(' ');
+                last.push_str(t.trim_end());
+                if hard_break(line) {
+                    open = None;
+                }
+                continue;
+            }
+        }
+        if let Some(f) = fence_mark {
+            fence = Some(f);
+            open = None;
+            out.push(line.to_string());
+            continue;
+        }
+        open = if hard_break(line) || (block && list_marker(t).is_none()) {
+            None
+        } else if open.is_none() && indent >= 4 {
+            // Indented code after a blank line or a block.
+            None
+        } else {
+            Some(indent + list_marker(t).unwrap_or(0))
+        };
+        out.push(if open.is_some() {
+            line.trim_end().to_string()
+        } else {
+            line.to_string()
+        });
+    }
+    out.join("\n")
+}
+
+/// The width of a list marker that starts `t` (`- `, `* `, `+ `, `1. `,
+/// `2) `), with its space.
+fn list_marker(t: &str) -> Option<usize> {
+    if ["- ", "* ", "+ "].iter().any(|m| t.starts_with(m)) {
+        return Some(2);
+    }
+    let digits = t.chars().take_while(|c| c.is_ascii_digit()).count();
+    let rest = &t[digits..];
+    (digits > 0 && digits < 10 && (rest.starts_with(". ") || rest.starts_with(") ")))
+        .then_some(digits + 2)
+}
+
+fn is_heading(t: &str) -> bool {
+    let n = t.chars().take_while(|c| *c == '#').count();
+    (1..=6).contains(&n) && t[n..].chars().next().is_none_or(char::is_whitespace)
+}
+
+/// `<details>`, `</sub>`, `<!-- ... -->`; not `<2>` or `<= 5`.
+fn is_html(t: &str) -> bool {
+    let mut c = t.chars();
+    c.next() == Some('<')
+        && c.next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '/' || c == '!')
+}
+
+fn is_rule(t: &str) -> bool {
+    let t: String = t.chars().filter(|c| !c.is_whitespace()).collect();
+    t.len() >= 3
+        && ["-", "*", "_"]
+            .iter()
+            .any(|c| t.chars().all(|x| x.to_string() == *c))
+}
+
+fn hard_break(line: &str) -> bool {
+    line.ends_with("  ") || line.ends_with('\\')
+}
+
 fn distinct_subjects(commits: &[CommitText]) -> Vec<&str> {
     let mut seen = HashSet::new();
     commits
@@ -481,7 +594,7 @@ mod tests {
         };
         let s = render(&input);
         let summary = s.find("Within 5% of triton.").unwrap();
-        assert!(summary < s.find("**Asked**").unwrap(), "{s}");
+        assert!(summary < s.find("## Asked").unwrap(), "{s}");
         assert!(s.contains("> Make it faster\n> Compare with triton"), "{s}");
         assert!(s.contains("Earlier turns (1)"), "{s}");
         assert!(s.contains("Tiled the kernel"), "{s}");
@@ -489,7 +602,7 @@ mod tests {
         assert!(s.contains("- `img.png` binary"), "{s}");
         assert!(s.contains("✅ `cargo test` passed (1m 23s)"), "{s}");
         assert!(
-            s.contains("### Commits\n\n- Make it faster\n- Compare\n"),
+            s.contains("## Commits\n\n- Make it faster\n- Compare\n"),
             "{s}"
         );
         assert!(!s.contains("Looking."), "{s}");
@@ -519,6 +632,36 @@ mod tests {
         );
         let footer = with_summary(&format!("{stack}\n\n---\nfooter"), "SUM", &commits, true);
         assert_eq!(footer.unwrap(), format!("{stack}\n\nSUM\n\n---\nfooter"));
+    }
+
+    #[test]
+    fn hard_wrapped_text_is_unwrapped() {
+        let wrapped = "No behavior change: the policy is the same.\nB200 A/B: 23/23 PASS.\n\n- Drop dead code: the legacy split-K <2>/<4>/<8> versions (pick_split_G only\n  ever returned 1 or 16), unused helpers\n  and fallbacks.\n- Fold MIN_BLOCKS into constants; rename\nfoo to bar.\n  - nested item\n    wrapped\n\n## Testing\n\nRan it:\n\n    cargo test\n    cargo clippy\n\n```\nkeep\nthis\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n> quoted\n> lines\n\nhard  \nbreak\n1. one\n   more\n2) two";
+        let want = "No behavior change: the policy is the same. B200 A/B: 23/23 PASS.\n\n- Drop dead code: the legacy split-K <2>/<4>/<8> versions (pick_split_G only ever returned 1 or 16), unused helpers and fallbacks.\n- Fold MIN_BLOCKS into constants; rename foo to bar.\n  - nested item wrapped\n\n## Testing\n\nRan it:\n\n    cargo test\n    cargo clippy\n\n```\nkeep\nthis\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n> quoted\n> lines\n\nhard  \nbreak\n1. one more\n2) two";
+        assert_eq!(unwrap(wrapped), want);
+        assert_eq!(unwrap(want), want, "unwrapping twice changes nothing");
+        assert_eq!(
+            unwrap("Text\n<details><summary>x</summary>\n#12 is fixed\n# Title"),
+            "Text\n<details><summary>x</summary>\n#12 is fixed\n# Title"
+        );
+    }
+
+    #[test]
+    fn plain_summaries_are_unwrapped_with_one_heading_level() {
+        let input = Input {
+            commits: vec![commit(
+                "Trim kernel\n\nNo behavior change: same kernels.\nB200 A/B: equal.\n\n- Drop dead code (pick_split_G only\n  ever returned 1 or 16).",
+            )],
+            files: parse_numstat("10\t2\tsrc/k.cu\n"),
+            agents: vec![],
+        };
+        let s = render_text(&input);
+        assert!(
+            s.starts_with("## Summary\n\nNo behavior change: same kernels. B200 A/B: equal.\n\n- Drop dead code (pick_split_G only ever returned 1 or 16).\n"),
+            "{s}"
+        );
+        assert!(s.contains("\n## Changes\n"), "{s}");
+        assert!(!s.contains("###"), "{s}");
     }
 
     #[test]
