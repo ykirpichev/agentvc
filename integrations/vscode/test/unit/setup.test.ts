@@ -1,5 +1,5 @@
 import * as assert from 'node:assert/strict'
-import { machineLabel, remoteHost, resolveBinary, resolveDaemon } from '../../src/setup'
+import { machineLabel, remoteHost, resolveBinary, resolveDaemon, parseVersion, staleDaemon } from '../../src/setup'
 
 const fs = (...files: string[]) => (f: string) => files.includes(f)
 
@@ -41,5 +41,20 @@ describe('setup', () => {
     assert.equal(machineLabel(undefined, 'mac'), 'this computer')
     assert.equal(machineLabel('ssh-remote', 'spark'), 'spark')
     assert.equal(machineLabel('dev-container', 'abc123'), 'this container')
+  })
+
+  it('reads the version out of --version', () => {
+    assert.equal(parseVersion('agentvcd 0.2.13\n'), '0.2.13')
+    assert.equal(parseVersion('agentvcd 1.0.0-rc.1'), '1.0.0-rc.1')
+    assert.equal(parseVersion('agentvcd'), undefined)
+  })
+
+  it('calls a daemon stale only when it is older than the installed one', () => {
+    assert.equal(staleDaemon('0.2.9', '0.2.13'), true)
+    assert.equal(staleDaemon(undefined, '0.2.13'), true)
+    assert.equal(staleDaemon('0.2.13', '0.2.13'), false)
+    assert.equal(staleDaemon('0.3.0', '0.2.13'), false)
+    assert.equal(staleDaemon('0.2.9', undefined), false)
+    assert.equal(staleDaemon('cli', '0.2.13'), false)
   })
 })

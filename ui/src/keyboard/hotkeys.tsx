@@ -135,8 +135,10 @@ export function HotkeyProvider({ children }: { children: ReactNode }) {
         pending.current = { prefix: combo, at: now }
       }
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
+    // On the document, so it runs before the window's listener that hands
+    // unused shortcuts to the editor (core/keys.ts).
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
   }, [active])
 
   const value = useMemo(

@@ -175,6 +175,7 @@ fn a_stale_pidfile_counts_as_not_running() {
             url: "http://localhost:1".into(),
             workdir: paths.root.clone(),
             started_at: 0,
+            version: String::new(),
         },
     )
     .unwrap();

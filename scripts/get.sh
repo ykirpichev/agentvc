@@ -89,6 +89,6 @@ which comes before $dir/$b. Remove it, or put $dir earlier on your PATH."
   fi
 done
 echo "
-$("$dir/agentvc" --version 2>/dev/null || echo agentvc) is ready. Restart agentvcd if it is running.
+$("$dir/agentvc" --version 2>/dev/null || echo agentvc) is ready. A running older agentvcd keeps its old UI: 'agentvcd start' in that repository replaces it (VS Code/Cursor do this on their own).
 In a repository: agentvcd   (review UI on http://localhost:7420)
 Editors and Claude Code: https://github.com/$repo/blob/main/docs/install.md"

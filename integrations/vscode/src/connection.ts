@@ -9,7 +9,7 @@ import * as path from 'node:path'
 import * as vscode from 'vscode'
 import WebSocket from 'ws'
 import { AgentvcError, CliBackend, DaemonBackend, cliRunner, type Backend } from './client'
-import { INSTALL_COMMAND, INSTALL_WITH_EXTENSION_COMMAND, machineLabel, remoteHost, resolveBinary, resolveDaemon } from './setup'
+import { INSTALL_COMMAND, INSTALL_WITH_EXTENSION_COMMAND, machineLabel, parseVersion, remoteHost, resolveBinary, resolveDaemon, staleDaemon } from './setup'
 import type { DaemonEvent } from './types'
 
 /**
@@ -152,7 +152,8 @@ export class Connection implements vscode.Disposable {
       const info = await configured.space()
       if (!this._root || samePath(info.workdir, this._root)) {
         this._root = info.workdir
-        return this.useDaemon(new DaemonBackend(cfg.daemonUrl))
+        const fresh = await this.replaceStale(info.daemon_version, cfg.daemonUrl, cfg.daemon, info.workdir)
+        return this.useDaemon(new DaemonBackend(fresh ?? cfg.daemonUrl))
       }
       this.log.appendLine(`agentvcd at ${cfg.daemonUrl} serves ${info.workdir}, not ${this._root}`)
     } catch (e) {
@@ -204,6 +205,54 @@ export class Connection implements vscode.Disposable {
       this.setState(e instanceof AgentvcError && e.code === 'no_space' ? 'nospace' : 'offline')
     }
     return this._state
+  }
+
+  /** Running daemons already checked against the installed version (url@version). */
+  private readonly staleChecked = new Set<string>()
+
+  /**
+   * After an upgrade, a daemon left running from before keeps serving its
+   * old review UI: the panel then lacks screens the release added (the
+   * branch page's tabs went missing that way). Replace it with the installed
+   * agentvcd (`agentvcd start` restarts an older background daemon on the
+   * same port; agents run in their own processes and carry on). Returns the
+   * new daemon's URL, or undefined to keep the running one.
+   */
+  private async replaceStale(running: string | undefined, url: string, daemon: string | undefined, root: string): Promise<string | undefined> {
+    const key = `${url}@${running ?? '?'}`
+    if (!daemon || this.staleChecked.has(key)) return undefined
+    this.staleChecked.add(key)
+    const installed = await run(daemon, ['--version'], root)
+      .then((o) => parseVersion(o.stdout))
+      .catch(() => undefined)
+    if (!staleDaemon(running, installed)) return undefined
+    const old = running ? `agentvcd ${running}` : 'An older agentvcd'
+    this.log.appendLine(`${old} at ${url} is older than the installed ${installed}; restarting it`)
+    const port = new URL(url).port || '7420'
+    const out = await run(daemon, ['start', '-C', root, '--port', port, '--json'], root, 90_000).catch((e: { stdout?: string }) => ({ stdout: e.stdout ?? '' }))
+    let res: { ok?: boolean; url?: string; error?: { message?: string } } = {}
+    try {
+      res = JSON.parse(out.stdout.trim().split('\n').pop() ?? '{}') as typeof res
+    } catch {
+      /* not JSON: reported below */
+    }
+    if (res.ok && res.url) {
+      this.log.appendLine(`restarted agentvcd ${installed} at ${res.url}`)
+      void vscode.window.showInformationMessage(`agentvc: restarted agentvcd to the installed ${installed} (it was ${running ?? 'older'}).`)
+      return res.url
+    }
+    this.log.appendLine(`could not restart agentvcd: ${res.error?.message ?? out.stdout}`)
+    void vscode.window
+      .showWarningMessage(
+        `agentvc: ${old} is still running at ${url}, but ${installed} is installed, so the panel shows the old version. Stop it (Ctrl+C in its terminal, or \`agentvcd stop\`), then reconnect.`,
+        'Reconnect',
+      )
+      .then((pick) => {
+        if (!pick) return
+        this.staleChecked.delete(key)
+        void this.connect()
+      })
+    return undefined
   }
 
   /**
@@ -450,4 +499,14 @@ function samePath(a: string, b: string): boolean {
 export function errorText(e: unknown): string {
   if (e instanceof AgentvcError) return `${e.message} [${e.code}]`
   return e instanceof Error ? e.message : String(e)
+}
+
+/** Run a binary; resolves with its output, rejects (with `stdout` on the error) when it fails. */
+function run(bin: string, args: string[], cwd: string, timeout = 10_000): Promise<{ stdout: string }> {
+  return new Promise((resolve, reject) => {
+    execFile(bin, args, { cwd, timeout }, (err, stdout) => {
+      if (err) reject(Object.assign(err, { stdout: String(stdout ?? '') }))
+      else resolve({ stdout: String(stdout) })
+    })
+  })
 }

@@ -156,6 +156,19 @@ export function frameHtml(o: { base: string; path: string; surface: Surface; fol
     }
     return out;
   };
+  // A shortcut pressed in the frame: replay it on this page, where the editor
+  // listens for keys (VS Code's way for webviews that hold a frame), so
+  // Cmd+P, Cmd+Shift+P, Ctrl+\` and friends work while the frame has focus.
+  const replayKey = (d) => {
+    if (d.event !== 'keydown' && d.event !== 'keyup') return;
+    if (typeof d.key !== 'string' || typeof d.code !== 'string' || typeof d.keyCode !== 'number') return;
+    const flag = (k) => d[k] === true;
+    window.dispatchEvent(new KeyboardEvent(d.event, {
+      key: d.key, code: d.code, keyCode: d.keyCode, which: d.keyCode,
+      shiftKey: flag('shiftKey'), altKey: flag('altKey'), ctrlKey: flag('ctrlKey'), metaKey: flag('metaKey'), repeat: flag('repeat'),
+      bubbles: true, cancelable: true,
+    }));
+  };
   const sendTheme = () => toFrame({ type: 'agentvc.theme', theme: theme(), bg: bg(), vars: vars() });
   frame.addEventListener('load', sendTheme);
   // VS Code swaps the body class and the html style's color variables on a theme change.
@@ -169,6 +182,7 @@ export function frameHtml(o: { base: string; path: string; surface: Surface; fol
       if (e.origin !== cfg.origin) return;
       // The page listens once it has rendered: send the theme then too.
       if (d.type === 'agentvc.ready') sendTheme();
+      if (d.type === 'agentvc.key') return replayKey(d);
       vscode.postMessage(d);
       return;
     }

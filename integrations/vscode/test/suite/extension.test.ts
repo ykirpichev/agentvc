@@ -174,7 +174,7 @@ describe('agentvc extension', function () {
       api.review.opener = async (uri) => (opened.push(uri.toString(true)), true)
       // The page says hello: the host says it can open links.
       api.review.onMessage({ type: 'agentvc.ready' }, webview)
-      assert.deepEqual(sent.shift(), { type: 'agentvc.host', features: ['openExternal'], version: (vscode.extensions.getExtension('avc.agentvc')!.packageJSON as { version: string }).version })
+      assert.deepEqual(sent.shift(), { type: 'agentvc.host', features: ['openExternal', 'keys'], version: (vscode.extensions.getExtension('avc.agentvc')!.packageJSON as { version: string }).version })
       api.review.onMessage({ type: 'agentvc.openExternal', url: 'https://github.com/acme/widget/pull/7' }, webview)
       await until('opened', () => opened.length > 0 && sent.length > 0)
       assert.deepEqual(opened, ['https://github.com/acme/widget/pull/7'])

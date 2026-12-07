@@ -168,7 +168,15 @@ export function Conversation({ a, from, steps }: { a: Agent; from?: number; step
   if (a.state === 'running' && a.pending_reply) while (waitingFrom > 0 && msgs[waitingFrom - 1]!.from === 'you') waitingFrom--
   // With its steps, what it did between messages folds in between, like
   // "Worked for 21s" in Codex.
-  const items: TimelineItem[] = steps && !from ? timeline(msgs, steps, working) : msgs.map((m, index) => ({ kind: 'message', m, index }))
+  // Built over the whole conversation, then cut to the messages shown (from
+  // `from` on, with the work that led to the first of them); indexes are of
+  // a.messages throughout.
+  const start = from ?? 0
+  let items: TimelineItem[] = steps ? timeline(a.messages, steps, working) : msgs.map((m, index) => ({ kind: 'message', m, index: index + start }))
+  if (steps && start > 0) {
+    const at = items.findIndex((it) => it.kind === 'message' && it.index >= start)
+    items = at < 0 ? [] : items.slice(at > 0 && items[at - 1]!.kind === 'work' ? at - 1 : at)
+  }
   const lastWork = items.length - 1 - [...items].reverse().findIndex((x) => x.kind === 'work')
   // Working, with its steps showing at the end: "Working for 12s" says so; a
   // line under it repeating the last step would say it twice.
@@ -183,7 +191,7 @@ export function Conversation({ a, from, steps }: { a: Agent; from?: number; step
             <span className="ag-msg-who">
               {it.m.from === 'you' ? 'You' : 'Agent'}
               <span className="ag-msg-at">{new Date(it.m.at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-              {it.index >= waitingFrom && <span className="ag-msg-at">{a.steer ? '· interrupting…' : '· after this turn'}</span>}
+              {it.index >= waitingFrom + start && <span className="ag-msg-at">{a.steer ? '· interrupting…' : '· after this turn'}</span>}
               {it.m.from === 'agent' && <CopyButton text={it.m.text} />}
             </span>
             {it.m.from === 'you' ? <span className="ag-msg-text">{it.m.text}</span> : <Markdown className="ag-msg-text" text={it.m.text} />}
@@ -273,6 +281,9 @@ export function BranchConversation({ a, readOnly, heading = true }: { a: Agent; 
   const SHOWN = 6
   const hidden = all ? 0 : Math.max(0, a.messages.length - SHOWN)
   const busy = WORKING_STATES.includes(a.state)
+  // Its steps too, folded between replies ("Worked for 21s · 5 steps"), so
+  // what it did is one click away here as on its own page.
+  const detail = useResource(`agent:${a.id}`, () => api.agent(a.id))
   return (
     <section aria-label="Conversation">
       {heading ? (
@@ -294,7 +305,7 @@ export function BranchConversation({ a, readOnly, heading = true }: { a: Agent; 
           Show {plural(hidden, 'earlier message')}
         </button>
       )}
-      <Conversation a={a} from={hidden} />
+      <Conversation a={a} from={hidden} steps={detail.data?.steps} />
       {!readOnly && a.question?.kind !== 'approve' && (busy || canFollowUp(a) || a.state === 'ready' || a.state === 'stopped' || a.state === 'tests_failing' || a.state === 'failed' || a.question?.kind === 'ask') && (
         <ReplyBox a={a} placeholder={a.question?.kind === 'ask' ? 'Answer the agent…' : `Continue: what should it change on this branch?`} />
       )}
