@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.15
+
+- Agents asked to squash, fold or reword now edit the stack in place instead
+  of landing a new branch; Start agent's result follows the prompt by
+  default (#288).
+- Also in 0.2.14 but missing from its notes: standard editor shortcuts
+  (Cmd+P, Cmd+Shift+P, Cmd+B, Ctrl+`...) work while the agentvc panel has
+  focus; the extension restarts an agentvcd left running from an older
+  version (it kept serving the old UI, so new screens such as the branch
+  page tabs never showed), and `agentvcd start` replaces one; the branch
+  page's conversation shows the agent's steps (#286).
+
 ## 0.2.14
 
 - PR descriptions render cleanly on GitHub: hard-wrapped commit messages and
