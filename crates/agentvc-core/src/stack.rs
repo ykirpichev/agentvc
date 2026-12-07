@@ -4676,7 +4676,8 @@ impl Window {
                 .map(|p| p.branch.clone())
                 .unwrap_or_default();
             let mut section = format!(
-                "{STACK_BEGIN}\n**Stack** (bottom first, kept up to date by `agentvc stack submit`)\n\n"
+                "{STACK_BEGIN}\n**Stack** on `{}`, bottom first <sub>(kept up to date by `agentvc stack submit`)</sub>\n\n",
+                self.state.trunk
             );
             // The whole stack this PR is in, not only what this submit
             // pushed: a `--branch` submit (a fix pushed by an agent, a
@@ -4727,7 +4728,7 @@ impl Window {
                     if *n == number { " 👈 this PR" } else { "" }
                 );
             }
-            section += &format!("\nOn `{}`.\n{STACK_END}", self.state.trunk);
+            section += &format!("\n{STACK_END}");
             let new_body = with_stack_section(&body, &section);
             let material = (mode != "off").then(|| self.material(&branch)).flatten();
             let keep = match (&material, crate::prwriter::section_of(&new_body)) {

@@ -230,6 +230,12 @@ comment markers so text you write outside them stays:
   the agent's last report, what it was asked, files, checks and commit
   subjects. The next submit tries the agent again.
 
+  GitHub shows every newline in a PR body as a line break, so text taken
+  from commit messages and reports is unwrapped: the lines of one paragraph
+  or list item are joined (code, tables, quotes and lists stay as they are).
+  A new layout version rewrites summaries agentvc wrote, not edited ones,
+  on the next submit.
+
   `agentvc workspace agents --pr-descriptions agent|plain|off` (or the
   agent settings page, or `git config agentvc.agent-pr-descriptions`) picks
   per workspace; `off` leaves descriptions alone. With no setting,

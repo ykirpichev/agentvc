@@ -29,6 +29,8 @@ use crate::prdesc::{CommitText, FileStat, Turn, SUMMARY_BEGIN, SUMMARY_END};
 
 /// The meta comment's prefix inside a summary section.
 const META: &str = "<!-- agentvc:summary ";
+/// Bumped when the layout of written descriptions changes.
+const FORMAT_VERSION: &[u8] = b"layout 2\x1e";
 /// Most diff text sent to the agent; the rest is listed by file.
 const DIFF_MAX: usize = 200_000;
 /// Most of one file's diff, so one big file can't crowd out the others.
@@ -69,6 +71,9 @@ impl Material {
     /// What the description depends on: when it changes, it is rewritten.
     pub fn fingerprint(&self) -> String {
         let mut h = Sha256::new();
+        // The layout's version: a new one rewrites descriptions agentvc
+        // wrote (not ones a person edited) on the next submit.
+        h.update(FORMAT_VERSION);
         h.update(self.diff.as_bytes());
         for c in &self.commits {
             h.update(b"\x1ec");
@@ -355,7 +360,7 @@ TITLE: <the PR title: imperative, specific, at most 72 characters, no trailing p
 
 - <Behaviour changes, compatibility, data or migration concerns, performance, anything left undone, and where a reviewer should look first. If the risk is low, say why in one line.>
 
-Rules: be specific and accurate to the diff; no filler, no marketing words, no emoji; keep it as long as the change needs and no longer (a one-line fix gets a short description); GitHub Markdown only; do not list every file (a file table is added for you); write about the change, not about yourself (never "I"); do not mention agentvc's process, the agent's turns, or that you are an AI; no attribution, signature or "Generated with" lines.
+Rules: be specific and accurate to the diff; no filler, no marketing words, no emoji; keep it as long as the change needs and no longer (a one-line fix gets a short description); GitHub Markdown only; never hard-wrap: GitHub shows every newline as a line break, so write each paragraph and each bullet on one line; do not list every file (a file table is added for you); write about the change, not about yourself (never "I"); do not mention agentvc's process, the agent's turns, or that you are an AI; no attribution, signature or "Generated with" lines.
 "#;
 
 /// The diff, each file's part capped, the whole capped, and what was cut
@@ -453,7 +458,8 @@ pub fn parse(out: &str, by: &str) -> Option<Written> {
             body = rest.strip_prefix("---").unwrap_or(rest).trim();
         }
     }
-    let body = strip_attribution(body);
+    // GitHub shows every newline as a line break: no hard wraps.
+    let body = crate::prdesc::unwrap(&strip_attribution(body));
     let body = body.as_str();
     if body.len() < 20 || !body.contains('#') {
         return None;
