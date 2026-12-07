@@ -1,7 +1,7 @@
 // Agents in plain words: one state each, shown as one dot and a few words,
 // and the order of the "Needs you" list. Shared by every surface.
 
-import type { Agent, AgentConflicts, AgentFixChecks, AgentSeed, PrDescriptions, AgentPermissions, AgentRunner, AgentSettings, AgentState, Resolving } from '../api/types'
+import type { Agent, AgentModels, AgentConflicts, AgentFixChecks, AgentSeed, PrDescriptions, AgentPermissions, AgentRunner, AgentSettings, AgentState, Resolving } from '../api/types'
 
 export type AgentTone = 'ask' | 'bad' | 'ok' | 'run' | 'mute'
 
@@ -148,15 +148,13 @@ const PERMISSION_SHORT: Record<AgentPermissions, string> = {
 
 /**
  * Claude Code's model aliases (`claude --model`, `/model`). Aliases, not
- * versions, so they keep meaning the latest model of each kind.
+ * versions, so they keep meaning the latest model of each kind. Only a
+ * fallback: the installed `claude` is asked for its own list.
  */
 export const CLAUDE_MODELS: { id: string; label: string }[] = [
   { id: 'opus', label: 'Opus · complex work' },
-  { id: 'sonnet', label: 'Sonnet · everyday coding' },
+  { id: 'sonnet', label: 'Sonnet · routine tasks' },
   { id: 'haiku', label: 'Haiku · fast, simple tasks' },
-  { id: 'opusplan', label: 'Opus plan, Sonnet builds' },
-  { id: 'opus[1m]', label: 'Opus · 1M context' },
-  { id: 'sonnet[1m]', label: 'Sonnet · 1M context' },
   { id: 'fable', label: 'Fable · hardest, longest tasks' },
 ]
 
@@ -165,35 +163,35 @@ export interface ModelChoice {
   id: string
   label: string
   detail?: string
+  /** Effort levels it takes, when its tool says. */
+  efforts?: string[]
+  /** What its tool runs when given no model. */
+  default?: boolean
 }
 
 /**
- * The models each runner's menu lists. Claude Code takes aliases (they keep
- * meaning the latest of each kind); Codex and the Cursor agent CLI take
- * names, so their lists are the common ones and "Other model…" takes any.
+ * What each runner's menu lists when its tool can't be asked (not installed
+ * here, or too old to say). The daemon asks the installed tools themselves
+ * (`agentvc agent models`), and their lists win: see `runnerModels`.
+ * Claude Code takes aliases, which keep meaning the latest of each kind;
+ * Codex and Cursor model names change too often to list, so "Other model…"
+ * takes any name there.
  */
 export const RUNNER_MODELS: Partial<Record<AgentRunner, ModelChoice[]>> = {
   claude: [
     { id: 'opus', label: 'Opus', detail: 'Complex work' },
-    { id: 'sonnet', label: 'Sonnet', detail: 'Everyday coding' },
+    { id: 'sonnet', label: 'Sonnet', detail: 'Routine tasks' },
     { id: 'haiku', label: 'Haiku', detail: 'Fast, simple tasks' },
     { id: 'fable', label: 'Fable', detail: 'Hardest, longest tasks' },
-    { id: 'opus[1m]', label: 'Opus 1M', detail: '1M token context' },
-    { id: 'sonnet[1m]', label: 'Sonnet 1M', detail: '1M token context' },
-    { id: 'opusplan', label: 'Opus Plan', detail: 'Opus plans, Sonnet builds' },
   ],
-  codex: [
-    { id: 'gpt-5.1-codex-max', label: 'GPT-5.1-Codex-Max', detail: 'Long, hard tasks' },
-    { id: 'gpt-5.1-codex', label: 'GPT-5.1-Codex', detail: 'Everyday coding' },
-    { id: 'gpt-5.1-codex-mini', label: 'GPT-5.1-Codex-Mini', detail: 'Fast, cheaper' },
-    { id: 'gpt-5.1', label: 'GPT-5.1', detail: 'General reasoning' },
-  ],
-  cursor: [
-    { id: 'auto', label: 'Auto', detail: 'Cursor picks' },
-    { id: 'composer-1', label: 'Composer 1', detail: "Cursor's own model" },
-    { id: 'sonnet-4.5', label: 'Sonnet 4.5' },
-    { id: 'gpt-5', label: 'GPT-5' },
-  ],
+  codex: [],
+  cursor: [{ id: 'auto', label: 'Auto', detail: 'Cursor picks' }],
+}
+
+/** The models a runner's menu lists: what its installed tool said, else the fallback. */
+export function runnerModels(runner: AgentRunner, catalogs?: AgentModels['tools']): ModelChoice[] {
+  const found = catalogs?.[runner]?.models
+  return found && found.length ? found : (RUNNER_MODELS[runner] ?? [])
 }
 
 /**
@@ -219,12 +217,22 @@ export const RUNNER_EFFORTS: Partial<Record<AgentRunner, ModelChoice[]>> = {
 
 /** An effort level as its menu names it: `xhigh` -> Extra high. */
 export function effortLabel(runner: AgentRunner, id: string): string {
-  return RUNNER_EFFORTS[runner]?.find((e) => e.id === id)?.label ?? id
+  return RUNNER_EFFORTS[runner]?.find((e) => e.id === id)?.label ?? id.charAt(0).toUpperCase() + id.slice(1)
+}
+
+/**
+ * The effort levels to offer for a runner's model: the ones its tool says
+ * that model takes, else the runner's usual levels.
+ */
+export function modelEfforts(runner: AgentRunner, model: ModelChoice | undefined): ModelChoice[] {
+  const usual = RUNNER_EFFORTS[runner] ?? []
+  if (!model?.efforts?.length) return usual
+  return model.efforts.map((id) => usual.find((e) => e.id === id) ?? { id, label: effortLabel(runner, id) })
 }
 
 /** A model id as its menu names it: `opus` -> Opus; unknown names stay as they are. */
-export function modelLabel(runner: AgentRunner, id: string): string {
-  return RUNNER_MODELS[runner]?.find((m) => m.id === id)?.label ?? id
+export function modelLabel(runner: AgentRunner, id: string, catalogs?: AgentModels['tools']): string {
+  return runnerModels(runner, catalogs).find((m) => m.id === id)?.label ?? RUNNER_MODELS[runner]?.find((m) => m.id === id)?.label ?? id
 }
 
 /** Short names for the permission chip. */

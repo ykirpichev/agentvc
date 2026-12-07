@@ -121,6 +121,14 @@ pub enum AgentCmd {
     /// this space's workspaces, which review comments and failing checks
     /// go to before a new agent is started.
     Editors,
+    /// The models each installed tool offers (Claude Code, Codex, Cursor),
+    /// asked from the tool itself and cached for a few hours. These fill the
+    /// model menu of the start composer.
+    Models {
+        /// Ask the tools again instead of using the cached lists.
+        #[arg(long)]
+        refresh: bool,
+    },
     /// Inside an agent: ask the person one question and wait for the answer
     /// (the MCP tool `ask_human`).
     Ask {
@@ -344,6 +352,36 @@ pub fn run(cwd: &Path, cmd: AgentCmd) -> anyhow::Result<(Value, String)> {
                     .join("\n")
             };
             (json!({ "editors": all }), text)
+        }
+        AgentCmd::Models { refresh } => {
+            let all = agentvc_core::model_catalog::catalogs(refresh);
+            let text = if all.is_empty() {
+                "no claude, codex or cursor-agent found that lists its models".to_string()
+            } else {
+                all.iter()
+                    .map(|(runner, c)| {
+                        let mut lines = vec![format!("{runner}  ({})", c.source)];
+                        if let Some(d) = &c.default_detail {
+                            lines.push(format!("  default  {d}"));
+                        }
+                        for m in &c.models {
+                            lines.push(format!(
+                                "  {}{}  {}{}",
+                                m.id,
+                                if m.default { " (default)" } else { "" },
+                                m.label,
+                                m.detail
+                                    .as_deref()
+                                    .map(|d| format!(" · {d}"))
+                                    .unwrap_or_default()
+                            ));
+                        }
+                        lines.join("\n")
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            (json!({ "tools": all }), text)
         }
         AgentCmd::FixChecks { branch, workspace } => {
             let ws = match workspace {

@@ -940,6 +940,33 @@ export interface WorkspaceAgentSettings {
   tool_efforts?: Partial<Record<AgentRunner, ToolEffort>>
 }
 
+/** One model an installed tool's own menu offers (`agentvc agent models`). */
+export interface ToolModelChoice {
+  /** What --model takes: opus, gpt-6-astra. */
+  id: string
+  label: string
+  detail?: string
+  /** Effort levels it takes, when the tool says. */
+  efforts?: string[]
+  /** The one the tool runs when given no --model. */
+  default?: boolean
+}
+
+/** What one installed tool offers, asked from the tool and cached for a few hours. */
+export interface ToolCatalog {
+  models: ToolModelChoice[]
+  /** The tool's own default when no entry is it, e.g. "Opus 5.5". */
+  default_detail?: string
+  source: string
+  /** Seconds since the epoch. */
+  fetched_at: number
+}
+
+/** GET /api/agent-models: the catalogs of the installed tools, by runner. */
+export interface AgentModels {
+  tools: Partial<Record<AgentRunner, ToolCatalog>>
+}
+
 /** A tool's own effort setting, e.g. effortLevel in ~/.claude/settings.json. */
 export interface ToolEffort {
   effort: string
