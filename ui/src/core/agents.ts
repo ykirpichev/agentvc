@@ -272,3 +272,23 @@ export function settingsLine(s: AgentSettings | undefined): string {
   if (s?.build_lock) parts.push('one build at a time')
   return parts.join(' · ')
 }
+
+// Mirrors `guess_mode` in crates/agentvc-core/src/agent.rs: keep the two in step.
+const EDITS_BRANCH = new RegExp(
+  [
+    String.raw`\b(squash\w*|fold\w*|reword\w*|amend\w*|fixup|rebase\w*|restack\w*)\b`,
+    String.raw`\b(commit|pr|pull request)\s+(message|description|title|body)s?\b`,
+    String.raw`\b(description|title|body)\s+of\s+(the\s+|this\s+|my\s+)?(pr|pull request|commit|branch)\b`,
+    String.raw`\b(this|the\s+current|current|same)\s+(branch|pr|pull request|commit)\b`,
+    String.raw`\b(in|into)\s+(place|one\s+(commit|pr|branch))\b`,
+    String.raw`\b(combine|merge|collapse|join)\s+(the\s+|these\s+|all\s+)?(\w+\s+)?(commits|branches|prs|changes)\b`,
+    String.raw`\b(address|fix|resolve|apply)\s+(the\s+|all\s+)?(review|comments|feedback)\b`,
+    String.raw`\brewrite\s+(the\s+)?history\b`,
+  ].join('|'),
+  'i',
+)
+
+/** Where an agent's work goes when the person leaves it to the prompt: asking to change the branch itself (squash, reword, fix its review, update its PR) revises it; anything else is a new branch on top. */
+export function guessMode(prompt: string): 'new' | 'revise' {
+  return EDITS_BRANCH.test(prompt) ? 'revise' : 'new'
+}

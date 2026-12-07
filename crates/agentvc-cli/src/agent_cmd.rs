@@ -24,8 +24,14 @@ pub enum AgentCmd {
         #[arg(long)]
         at: Option<String>,
         /// Land as a new version of --from instead of a new branch on top.
-        #[arg(long)]
+        /// Without --revise or --new, the prompt decides: asking to change
+        /// the branch itself (squash, reword, fix its review, update its
+        /// PR) revises it, anything else is a new branch on top.
+        #[arg(long, conflicts_with = "new")]
         revise: bool,
+        /// Land as a new branch on top of --from.
+        #[arg(long)]
+        new: bool,
         #[arg(long)]
         model: Option<String>,
         /// How hard the model thinks: low, medium, high, xhigh or max
@@ -145,6 +151,19 @@ pub enum AgentCmd {
         #[arg(short, long)]
         message: String,
     },
+    /// Inside an agent: squash a branch of the workspace's stack into one
+    /// commit right away, or reword it with -m (the MCP tool
+    /// `squash_branch`). Defaults to the branch the agent started from.
+    Squash {
+        branch: Option<String>,
+        /// The commit message of the squashed commit.
+        #[arg(short, long)]
+        message: Option<String>,
+    },
+    /// Inside an agent: fold a branch of the workspace's stack into its
+    /// parent right away, so their PRs become one (the MCP tool
+    /// `fold_branch`). Defaults to the branch the agent started from.
+    Fold { branch: Option<String> },
     /// What agents may do: each workspace's permission level, the Claude
     /// Code setup its agents inherit (settings, allowlists, MCP servers),
     /// the guard rails agentvc adds, and each open agent's mode.
@@ -190,7 +209,7 @@ fn line(a: &Agent) -> String {
         a.workspace_name,
         a.start.branch,
         match a.mode {
-            Mode::New => "",
+            Mode::New | Mode::Auto => "",
             Mode::Revise => ", revise",
             Mode::Resolve => ", resolve clash",
         }
@@ -210,6 +229,22 @@ fn line(a: &Agent) -> String {
     t
 }
 
+fn edit_text(r: &Value) -> String {
+    let edit = r["edit"].as_str().unwrap_or_default();
+    let mut t = if r["outcome"]["outcome"] == "queued" {
+        format!(
+            "{edit}: waits for the workspace ({})",
+            r["outcome"]["reason"].as_str().unwrap_or_default()
+        )
+    } else {
+        format!("{edit}: done")
+    };
+    if let Some(n) = r["note"].as_str() {
+        t.push_str(&format!("\nnote: {n}"));
+    }
+    t
+}
+
 fn exe() -> anyhow::Result<PathBuf> {
     Ok(std::env::current_exe()?)
 }
@@ -221,6 +256,7 @@ pub fn run(cwd: &Path, cmd: AgentCmd) -> anyhow::Result<(Value, String)> {
             from,
             at,
             revise,
+            new,
             model,
             effort,
             check,
@@ -238,7 +274,11 @@ pub fn run(cwd: &Path, cmd: AgentCmd) -> anyhow::Result<(Value, String)> {
                     from,
                     at,
                     prompt: prompt.join(" "),
-                    mode: if revise { Mode::Revise } else { Mode::New },
+                    mode: match (revise, new) {
+                        (true, _) => Mode::Revise,
+                        (_, true) => Mode::New,
+                        _ => Mode::Auto,
+                    },
                     model,
                     effort,
                     check,
@@ -425,6 +465,16 @@ pub fn run(cwd: &Path, cmd: AgentCmd) -> anyhow::Result<(Value, String)> {
                 &r.commit[..r.commit.len().min(10)]
             );
             (json!(r), text)
+        }
+        AgentCmd::Squash { branch, message } => {
+            let r = agent::edit_stack(agent::StackEdit::Squash { branch, message })?;
+            let text = edit_text(&r);
+            (r, text)
+        }
+        AgentCmd::Fold { branch } => {
+            let r = agent::edit_stack(agent::StackEdit::Fold { branch })?;
+            let text = edit_text(&r);
+            (r, text)
         }
         AgentCmd::Permissions => {
             let r = agent::permissions(cwd)?;

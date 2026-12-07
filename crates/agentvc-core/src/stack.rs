@@ -2795,18 +2795,50 @@ impl Window {
     ) -> Result<(String, RestackResult)> {
         self.settle()?;
         let cur = self.require_current()?;
-        let b = self.state.branches[self.find(&cur).expect("tracked")].clone();
-        let tip = self.branch_tip(&cur).expect("checked out");
+        self.squash_branch(&cur, message, keep_conflicts)
+    }
+
+    /// Squash `branch`'s commits into one (the first commit's message, or
+    /// `message`: with one commit, that rewords it), then restack the
+    /// branches above it. `branch` need not be checked out; when it is,
+    /// local changes stay.
+    pub fn squash_branch(
+        &mut self,
+        branch: &str,
+        message: Option<&str>,
+        keep_conflicts: bool,
+    ) -> Result<(String, RestackResult)> {
+        self.settle()?;
+        self.require_tracked(branch)?;
+        let b = self.state.branches[self.find(branch).expect("tracked")].clone();
+        let tip = self.branch_tip(branch).ok_or_else(|| {
+            stack_err_with(
+                "no_branch",
+                format!("branch {branch} is gone"),
+                json!({ "branch": branch }),
+            )
+        })?;
         let commits = self.commits_between(&b.parent_rev, &tip)?;
+        let message = message.map(str::trim).filter(|m| !m.is_empty());
         if commits.len() <= 1 && message.is_none() {
             return Ok((tip, RestackResult::default()));
         }
         let first = commits.first().ok_or_else(|| {
             stack_err(
                 "message_required",
-                format!("{cur} has no commits to squash"),
+                format!("{branch} has no commits to squash"),
             )
         })?;
+        let checked_out = self.current_branch().as_deref() == Some(branch);
+        if !checked_out {
+            if let Some(p) = self.checkouts_elsewhere().get(branch) {
+                return Err(stack_err_with(
+                    "checked_out_elsewhere",
+                    format!("branch {branch} is checked out in {}", p.display()),
+                    json!({ "branch": branch, "worktree": p }),
+                ));
+            }
+        }
         let tree = self.tree_of(&tip)?;
         let msg = message
             .map(str::to_string)
@@ -2820,9 +2852,23 @@ impl Window {
                 ("GIT_AUTHOR_DATE", first.author_date.as_str()),
             ],
         )?;
-        self.repo.git(&["reset", "--keep", &new], None)?;
-        let mut scope = self.upstack(&cur);
-        scope.remove(&cur);
+        if checked_out {
+            self.repo.git(&["reset", "--keep", &new], None)?;
+        } else {
+            self.repo.git(
+                &[
+                    "update-ref",
+                    "-m",
+                    "agentvc stack squash",
+                    &format!("refs/heads/{branch}"),
+                    &new,
+                    &tip,
+                ],
+                None,
+            )?;
+        }
+        let mut scope = self.upstack(branch);
+        scope.remove(branch);
         let r = self.restack(Some(&scope), keep_conflicts)?;
         Ok((new, r))
     }
@@ -2866,6 +2912,17 @@ impl Window {
     pub fn fold(&mut self, keep_conflicts: bool) -> Result<FoldResult> {
         self.settle()?;
         let cur = self.require_current()?;
+        self.fold_branch(&cur, keep_conflicts)
+    }
+
+    /// Fold `branch` into its parent: the parent's ref moves to `branch`'s
+    /// tip, branches on `branch` move to the parent and `branch` is
+    /// deleted. When `branch` is checked out the parent is checked out
+    /// instead; when the parent is, it fast-forwards.
+    pub fn fold_branch(&mut self, branch: &str, keep_conflicts: bool) -> Result<FoldResult> {
+        self.settle()?;
+        self.require_tracked(branch)?;
+        let cur = branch.to_string();
         let b = self.state.branches[self.find(&cur).expect("tracked")].clone();
         if !self.tracks(&b.parent) {
             return Err(stack_err_with(
@@ -2878,7 +2935,13 @@ impl Window {
             ));
         }
         let parent_tip = self.parent_tip(&b.parent)?;
-        let tip = self.branch_tip(&cur).expect("checked out");
+        let tip = self.branch_tip(&cur).ok_or_else(|| {
+            stack_err_with(
+                "no_branch",
+                format!("branch {cur} is gone"),
+                json!({ "branch": cur }),
+            )
+        })?;
         if b.parent_rev != parent_tip || !self.repo.is_ancestor(&parent_tip, &tip) {
             return Err(stack_err_with(
                 "needs_restack",
@@ -2889,25 +2952,48 @@ impl Window {
                 json!({ "branch": cur, "parent": b.parent }),
             ));
         }
-        if let Some(p) = self.checkouts_elsewhere().get(&b.parent) {
-            return Err(stack_err_with(
-                "checked_out_elsewhere",
-                format!("branch {} is checked out in {}", b.parent, p.display()),
-                json!({ "branch": b.parent, "worktree": p }),
-            ));
+        let elsewhere = self.checkouts_elsewhere();
+        for name in [&b.parent, &cur] {
+            if let Some(p) = elsewhere.get(name.as_str()) {
+                return Err(stack_err_with(
+                    "checked_out_elsewhere",
+                    format!("branch {name} is checked out in {}", p.display()),
+                    json!({ "branch": name, "worktree": p }),
+                ));
+            }
         }
-        self.repo.git(
-            &[
-                "update-ref",
-                "-m",
-                "agentvc stack fold",
-                &format!("refs/heads/{}", b.parent),
-                &tip,
-                &parent_tip,
-            ],
-            None,
-        )?;
-        self.repo.git(&["switch", "--quiet", &b.parent], None)?;
+        let here = self.current_branch();
+        if here.as_deref() == Some(b.parent.as_str()) {
+            // The parent is checked out: fast-forward it, keeping local
+            // changes (refused, with nothing changed, when they're in the way).
+            self.repo
+                .git(&["merge", "--ff-only", "--quiet", &tip], None)
+                .map_err(|_| {
+                    stack_err_with(
+                        "dirty_worktree",
+                        format!(
+                            "{} is checked out with local changes in the way of {cur}'s; commit or stash them first",
+                            b.parent
+                        ),
+                        json!({ "branch": b.parent }),
+                    )
+                })?;
+        } else {
+            self.repo.git(
+                &[
+                    "update-ref",
+                    "-m",
+                    "agentvc stack fold",
+                    &format!("refs/heads/{}", b.parent),
+                    &tip,
+                    &parent_tip,
+                ],
+                None,
+            )?;
+            if here.as_deref() == Some(cur.as_str()) {
+                self.repo.git(&["switch", "--quiet", &b.parent], None)?;
+            }
+        }
         self.repo.git(&["branch", "-D", &cur], None)?;
         for c in self.state.branches.iter_mut() {
             if c.parent == cur {

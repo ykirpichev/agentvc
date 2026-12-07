@@ -224,10 +224,30 @@ When the person wants several reviews (several PRs, or a stack of PRs), do them 
 change, then call the commit_review tool with a short branch name and a commit message. It commits that \
 change as its own review and you continue on a new branch stacked on top; the last review is committed for \
 you when you stop. This needs no permission and replaces git branches, commits and pushes. \
+Follow what the person asks about the history too, whatever the result mode below says: to squash a \
+branch, combine commits or PRs, or reword a commit message, call squash_branch (one commit per branch; \
+its message rewords) and fold_branch (merge a branch into the one below it, so two PRs become one). They \
+change the person's stack right away, in place; don't make a new branch, a new commit or file changes \
+for these. If that is all the person asked, stop after them: nothing new lands. \
 When you need a decision from the person, call the ask_human tool with one short question instead of guessing; \
 they answer in the control center. When the person sends review comments, address each one, reply in its \
 thread with reply_comment and mark it done with resolve_comment; before you finish, call review_comments to check \
 none is left open. Finish with a short summary of what you changed.";
+
+/// The system prompt for `a`: [`SYSTEM_PROMPT`] and where its work goes.
+fn system_prompt(a: &Agent) -> String {
+    let at = &a.start.branch;
+    let where_ = match a.mode {
+        Mode::Revise => format!(
+            "You started on branch {at} of the person's stack; what you change becomes the new version of {at} (the branches above it restack)."
+        ),
+        Mode::Resolve => format!("You resolve a conflict on branch {at}; change nothing else."),
+        Mode::New | Mode::Auto => format!(
+            "You started on branch {at} of the person's stack; what you change lands as a new branch on top of {at}."
+        ),
+    };
+    format!("{SYSTEM_PROMPT} {where_}")
+}
 
 fn agent_err(code: &'static str, message: impl Into<String>) -> Error {
     Error::Stack {
@@ -258,6 +278,84 @@ pub enum Mode {
     /// The resolution of the start branch's conflicting restack
     /// ([`Agent::conflict`]); landing finishes that restack.
     Resolve,
+    /// Only in a [`StartRequest`]: [`Mode::Revise`] when the prompt asks to
+    /// change the start branch itself (squash it, reword it, fix its
+    /// review, update its PR; see [`guess_mode`]), else [`Mode::New`]. An
+    /// agent's own mode is never `auto`.
+    Auto,
+}
+
+/// What a prompt asks for, when the person left the result to agentvc:
+/// changing the branch it starts from ([`Mode::Revise`]: squash, fold,
+/// reword, amend, address its review, update its PR) or new work on top
+/// of it ([`Mode::New`]). The trunk is never revised.
+pub fn guess_mode(prompt: &str) -> Mode {
+    static EDIT: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = EDIT.get_or_init(|| {
+        regex::Regex::new(
+            r"(?ix)
+            \b(squash\w*|fold\w*|reword\w*|amend\w*|fixup|rebase\w*|restack\w*)\b
+            | \b(commit|pr|pull\ request)\s+(message|description|title|body)s?\b
+            | \b(description|title|body)\s+of\s+(the\s+|this\s+|my\s+)?(pr|pull\ request|commit|branch)\b
+            | \b(this|the\s+current|current|same)\s+(branch|pr|pull\ request|commit)\b
+            | \b(in|into)\s+(place|one\s+(commit|pr|branch))\b
+            | \b(combine|merge|collapse|join)\s+(the\s+|these\s+|all\s+)?(\w+\s+)?(commits|branches|prs|changes)\b
+            | \b(address|fix|resolve|apply)\s+(the\s+|all\s+)?(review|comments|feedback)\b
+            | \brewrite\s+(the\s+)?history\b",
+        )
+        .expect("valid regex")
+    });
+    if re.is_match(prompt) {
+        Mode::Revise
+    } else {
+        Mode::New
+    }
+}
+
+/// Words that say little in a branch name made from a prompt.
+const FILLER: &[&str] = &[
+    "a", "about", "actually", "after", "all", "also", "an", "and", "any", "are", "as", "at", "be",
+    "been", "but", "by", "can", "could", "do", "does", "for", "from", "go", "good", "great", "has",
+    "have", "here", "hey", "hi", "how", "i", "i'd", "i'm", "if", "im", "in", "into", "is", "it",
+    "it's", "its", "just", "kindly", "let", "lets", "let's", "like", "looks", "look", "make", "me",
+    "my", "need", "needs", "now", "of", "ok", "okay", "on", "or", "our", "pls", "please", "plz",
+    "really", "seems", "should", "so", "some", "sure", "than", "that", "the", "them", "then",
+    "there", "these", "they", "think", "this", "those", "to", "too", "us", "very", "want", "was",
+    "we", "well", "what", "when", "which", "will", "with", "would", "you", "your",
+];
+
+/// A short branch name for a prompt: its first few words that say
+/// something ("I think changes looks small enough, please squash" ->
+/// `changes-small-enough-squash`), at most 4 words and about 32 characters.
+pub fn branch_name(prompt: &str) -> String {
+    let line = prompt
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or_default();
+    let words: Vec<String> = line
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '\''))
+        .map(|w| w.trim_matches('\'').to_ascii_lowercase())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let mut keep: Vec<String> = words
+        .iter()
+        .filter(|w| !FILLER.contains(&w.as_str()))
+        .map(|w| w.replace('\'', ""))
+        .collect();
+    if keep.is_empty() {
+        keep = words.iter().map(|w| w.replace('\'', "")).collect();
+    }
+    let mut out = String::new();
+    for w in keep.iter().take(4) {
+        if !out.is_empty() && out.len() + 1 + w.len() > 32 {
+            break;
+        }
+        if !out.is_empty() {
+            out.push('-');
+        }
+        out.push_str(&w[..w.len().min(32)]);
+    }
+    slug(&out)
 }
 
 /// One state per agent; the UI shows it as one dot.
@@ -549,6 +647,10 @@ pub struct Agent {
     /// stopped.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markers_left: Vec<String>,
+    /// History edits it made right on its workspace's stack with
+    /// [`edit_stack`] (`squash cleanup`, `fold docs`), oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stack_edits: Vec<String>,
     /// Started by itself to fix the failing checks of a PR: which PR head,
     /// and which checks. Its work lands as a new version of the branch and
     /// is pushed to the PR.
@@ -1491,6 +1593,11 @@ fn start_inner(
             .unwrap_or_else(|| trunk.clone()),
     };
     let is_trunk = from == trunk && conflict.is_none();
+    let mode = match req.mode {
+        Mode::Auto if is_trunk || !w.tracks(&from) => Mode::New,
+        Mode::Auto => guess_mode(&req.prompt),
+        m => m,
+    };
     let tip = if is_trunk {
         w.base()
     } else {
@@ -1520,13 +1627,13 @@ fn start_inner(
         }
         (None, None) => tip,
     };
-    if req.mode == Mode::Revise && is_trunk {
+    if mode == Mode::Revise && is_trunk {
         return Err(agent_err(
             "bad_mode",
             format!("{trunk} cannot be revised; start a new branch on it instead"),
         ));
     }
-    if req.mode == Mode::Revise && !w.tracks(&from) {
+    if mode == Mode::Revise && !w.tracks(&from) {
         return Err(agent_err_with(
             "not_in_stack",
             format!(
@@ -1540,10 +1647,10 @@ fn start_inner(
     let root = agents_root(&w.common_dir);
     let (id, dir) = new_agent_dir(&root, &space_roots(&here))?;
     let title = title_of(prompt);
-    let branch = match req.mode {
-        Mode::Revise | Mode::Resolve => format!("agentvc/{id}"),
+    let branch = match mode {
+        Mode::Revise | Mode::Resolve | Mode::Auto => format!("agentvc/{id}"),
         Mode::New => {
-            let base = match slug(&title) {
+            let base = match branch_name(prompt) {
                 s if s.is_empty() => id.clone(),
                 s => s,
             };
@@ -1607,7 +1714,7 @@ fn start_inner(
             commit,
             trunk: is_trunk,
         },
-        mode: req.mode,
+        mode,
         branch,
         stack: Vec::new(),
         // Not there yet: its parent stands in for the canonical path.
@@ -1670,6 +1777,7 @@ fn start_inner(
         }],
         conflict: conflict.cloned(),
         markers_left: Vec::new(),
+        stack_edits: Vec::new(),
         fix: fix.cloned(),
         stale: false,
         stalled: false,
@@ -3287,6 +3395,19 @@ fn land_as(cwd: &Path, id: &str, automatic: bool) -> Result<(Agent, EditOutcome)
         );
     }
     if tips.last() == Some(&a.start.commit) {
+        // A failed or stopped turn that changed nothing stays for a look.
+        if a.mode != Mode::Resolve && a.state == AgentState::Ready {
+            if let Some(done) = close_unchanged(&w, &dir, &a, automatic)? {
+                let out = EditOutcome {
+                    outcome: RequestStatus::Applied,
+                    request_id: String::new(),
+                    workspace: a.workspace.clone(),
+                    reason: Some("nothing to land".into()),
+                    result: None,
+                };
+                return Ok((done, out));
+            }
+        }
         return Err(agent_err(
             "nothing_to_land",
             format!("{id} changed nothing"),
@@ -3440,6 +3561,48 @@ fn land_as(cwd: &Path, id: &str, automatic: bool) -> Result<(Agent, EditOutcome)
     let a = complete_landing(&w, &dir, &a, &parts, landing)?;
     let a = push_fix(cwd, &dir, &a, false);
     Ok((a, out))
+}
+
+/// An agent that changed no files (it answered, reviewed, or edited the
+/// stack itself with [`edit_stack`]) has nothing to land: close it on the
+/// branch it started from, without a branch of its own on the stack, so a
+/// follow-up revises that branch. `None` when it started on the trunk (or
+/// a branch that left the stack): it stays ready, with nothing to land.
+fn close_unchanged(w: &Window, dir: &Path, a: &Agent, automatic: bool) -> Result<Option<Agent>> {
+    if a.start.trunk || !w.tracks(&a.start.branch) {
+        return Ok(None);
+    }
+    remove_worktree(w, a);
+    for b in std::iter::once(&a.branch).chain(a.stack.iter()) {
+        if w.branch_tip(b).as_deref() == Some(a.start.commit.as_str()) && !w.tracks(b) {
+            let _ = w.repo.git(&["branch", "-D", b], None);
+        }
+    }
+    let on = a.start.branch.clone();
+    let done = update(dir, |r| {
+        r.state = AgentState::Landed;
+        r.landed = Some(Landing {
+            outcome: RequestStatus::Applied,
+            request_id: String::new(),
+            branch: on.clone(),
+            at: now(),
+            automatic,
+            from: None,
+            head: None,
+        });
+        r.land_error = None;
+        Ok(())
+    })?;
+    let text = if a.stack_edits.is_empty() {
+        format!("Changed no files: nothing to land, {on} stays as it is")
+    } else {
+        format!(
+            "Edited the stack in place ({}); no new branch",
+            a.stack_edits.join(", ")
+        )
+    };
+    add_step(dir, "result", &text);
+    Ok(Some(done))
 }
 
 /// The work is on the stack: let go of the agent's worktree and of the
@@ -4075,10 +4238,10 @@ fn turn_command(a: &Agent, dir: &Path, exe: &Path, prompt: &str) -> Command {
                 .args(["--permission-prompt-tool", "mcp__agentvc__approve"])
                 .args([
                     "--allowedTools",
-                    "mcp__agentvc__ask_human,mcp__agentvc__commit_review",
+                    "mcp__agentvc__ask_human,mcp__agentvc__commit_review,mcp__agentvc__squash_branch,mcp__agentvc__fold_branch",
                 ])
                 .arg("--append-system-prompt")
-                .arg(SYSTEM_PROMPT);
+                .arg(system_prompt(a));
             if let Some(s) = &a.session_id {
                 c.arg("--resume").arg(s);
             }
@@ -4421,6 +4584,158 @@ fn commit_review_in(dir: &Path, name: &str, message: &str) -> Result<Review> {
         commit,
         stack,
     })
+}
+
+/// A history edit an agent makes right on its workspace's stack.
+#[derive(Clone, Debug)]
+pub enum StackEdit {
+    /// Squash a branch's commits into one; with `message`, that is its
+    /// message (on a one-commit branch: reword it).
+    Squash {
+        branch: Option<String>,
+        message: Option<String>,
+    },
+    /// Fold a branch into its parent: their two PRs become one.
+    Fold { branch: Option<String> },
+}
+
+/// Inside an agent: squash, reword or fold branches of its workspace's
+/// stack right away (`agentvc agent squash` / `agentvc agent fold`, the MCP
+/// tools `squash_branch` and `fold_branch`), the way `agentvc stack squash`
+/// and `stack fold` would in the workspace. The branch defaults to the one
+/// the agent started from. When that branch moved and the agent has
+/// committed nothing yet, its worktree follows, so what it changes next
+/// sits on the new history and nothing is left to land when it changes
+/// nothing else.
+pub fn edit_stack(edit: StackEdit) -> Result<Value> {
+    edit_stack_in(&own_dir()?, edit)
+}
+
+fn edit_stack_in(dir: &Path, edit: StackEdit) -> Result<Value> {
+    let a = read_agent(dir)?;
+    if a.mode == Mode::Resolve {
+        return Err(agent_err(
+            "bad_mode",
+            "a conflict resolution can't edit the stack; resolve the conflict only",
+        ));
+    }
+    let named = match &edit {
+        StackEdit::Squash { branch, .. } | StackEdit::Fold { branch } => branch.clone(),
+    };
+    let branch = match named
+        .map(|b| b.trim().to_string())
+        .filter(|b| !b.is_empty())
+    {
+        Some(b) => b,
+        None if a.start.trunk => {
+            return Err(agent_err(
+                "branch_required",
+                format!(
+                    "you started on the trunk ({}); name the branch of the stack to edit",
+                    a.start.branch
+                ),
+            ))
+        }
+        None => a.start.branch.clone(),
+    };
+    let op = match &edit {
+        StackEdit::Squash { message, .. } => Op::Squash {
+            branch: branch.clone(),
+            message: message
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .map(str::to_string),
+        },
+        StackEdit::Fold { .. } => Op::Fold {
+            branch: branch.clone(),
+        },
+    };
+    let label = op.label();
+    let cwd = home_of(&a, &a.worktree);
+    let out = workspace::edit_full(
+        &cwd,
+        &a.workspace,
+        op,
+        Some(&format!("agent:{}", a.id)),
+        false,
+        workspace::OnConflict::Resolve,
+    )?;
+    if out.outcome == RequestStatus::Queued {
+        add_step(
+            dir,
+            "line",
+            &format!(
+                "Stack edit waits: {label} ({})",
+                out.reason.clone().unwrap_or_default()
+            ),
+        );
+        return Ok(json!({ "edit": label, "outcome": out }));
+    }
+    // Where the agent stands now: a folded start branch went into its parent.
+    let w = agent_window(&cwd, &a)?;
+    let mut start_branch = a.start.branch.clone();
+    if let (StackEdit::Fold { .. }, Some(r)) = (&edit, &out.result) {
+        if branch == start_branch {
+            if let Some(into) = r.get("into").and_then(Value::as_str) {
+                start_branch = into.to_string();
+            }
+        }
+    }
+    let new_tip = if a.start.trunk {
+        Some(a.start.commit.clone())
+    } else {
+        w.branch_tip(&start_branch)
+    };
+    let mut followed = false;
+    let mut note = None;
+    if let Some(tip) = new_tip.as_ref().filter(|t| **t != a.start.commit) {
+        let g = git_in(&a.worktree);
+        let head = a.worktree.is_dir().then(|| g.rev("HEAD")).flatten();
+        match head {
+            // Nothing committed yet: follow the new history, keeping edits.
+            Some(h) if h == a.start.commit => {
+                if g.git(&["reset", "--keep", "--quiet", tip], None).is_ok() {
+                    followed = true;
+                } else {
+                    note = Some(format!(
+                        "your uncommitted changes clash with the new {start_branch}; your worktree stays on the old one"
+                    ));
+                }
+            }
+            // Not checked out yet (the worker makes it): move the branch.
+            None if w.branch_tip(&a.branch).as_deref() == Some(a.start.commit.as_str()) => {
+                followed = w
+                    .repo
+                    .git(&["branch", "-f", "--no-track", &a.branch, tip], None)
+                    .is_ok();
+            }
+            _ => {
+                note = Some(format!(
+                    "you already committed on top of the old {start_branch}; your commits stay there"
+                ));
+            }
+        }
+    }
+    let a = update(dir, |r| {
+        r.stack_edits.push(label.clone());
+        // Its start branch was folded away: it starts from the parent now.
+        r.start.branch = start_branch.clone();
+        if followed {
+            if let Some(t) = &new_tip {
+                r.start.commit = t.clone();
+            }
+        }
+        Ok(())
+    })?;
+    add_step(dir, "result", &format!("Edited the stack: {label}"));
+    Ok(json!({
+        "edit": label,
+        "outcome": out,
+        "start": a.start,
+        "worktree_followed": followed,
+        "note": note,
+    }))
 }
 
 /// Run the check in its own process group, recorded as the agent's
@@ -4938,6 +5253,19 @@ pub fn work(dir: &Path, exe: &Path) -> Result<Agent> {
     if done.state == AgentState::Ready && done.auto_land && done.mode != Mode::Resolve {
         return auto_land(dir, &done, &common);
     }
+    // Without auto-land, an agent that only edited the stack in place has
+    // nothing to review or land: it is done.
+    if done.state == AgentState::Ready && done.mode != Mode::Resolve && !done.stack_edits.is_empty()
+    {
+        if let Ok(w) = agent_window(&home_of(&done, &common), &done) {
+            let tip = w.branch_tip(&done.branch);
+            if tip.as_deref() == Some(done.start.commit.as_str()) && stack_of(&done).len() <= 1 {
+                if let Ok(Some(closed)) = close_unchanged(&w, dir, &done, true) {
+                    return Ok(closed);
+                }
+            }
+        }
+    }
     Ok(done)
 }
 
@@ -5162,7 +5490,7 @@ mod tests {
             },
         );
         assert_eq!(a.state, AgentState::Ready, "{a:?}");
-        assert_eq!(a.branch, "add-a-greeting-file");
+        assert_eq!(a.branch, "add-greeting-file");
         assert_eq!(a.result.as_ref().unwrap().paths, vec!["c.txt"]);
         assert_eq!(a.result.as_ref().unwrap().changes[0].kind, "added");
         assert!(a.tests.as_ref().unwrap().passed);
@@ -5280,6 +5608,170 @@ mod tests {
         assert_eq!(c, "c\nmore");
         // Its working branch went away with the revise.
         assert!(w.branch_tip(&b.branch).is_none());
+    }
+
+    #[test]
+    fn the_prompt_picks_new_branch_or_revise_and_a_short_name() {
+        for p in [
+            "I think changes looks small enough, please squash",
+            "Also, update description of PR, it needs to be well formatted",
+            "fold the docs branch into this one",
+            "Reword the commit message",
+            "address the review comments",
+            "combine these two commits",
+            "Fix the typo on this branch",
+        ] {
+            assert_eq!(guess_mode(p), Mode::Revise, "{p}");
+        }
+        for p in [
+            "Add a --json flag to agentvc log",
+            "please review stack of changes, make sure that cleanup is complete",
+            "Write tests for the parser",
+        ] {
+            assert_eq!(guess_mode(p), Mode::New, "{p}");
+        }
+        assert_eq!(
+            branch_name("I think changes looks small enough, please squash"),
+            "changes-small-enough-squash"
+        );
+        assert_eq!(
+            branch_name("please review stack of changes make sure that cleanup is complete"),
+            "review-stack-changes-cleanup"
+        );
+        assert_eq!(
+            branch_name("Add a --json flag to agentvc log"),
+            "add-json-flag-agentvc"
+        );
+        assert_eq!(branch_name("please do it"), "please-do-it");
+        assert!(branch_name(&"x".repeat(100)).len() <= 32);
+    }
+
+    /// `feat` with two commits and `docs` on top of it, `docs` checked out.
+    fn two_commit_stack(work: &Path) {
+        fs::write(work.join("b.txt"), "feat 2\n").unwrap();
+        git(work, &["commit", "--quiet", "-am", "feat 2"]);
+        let mut w = Window::open(work).unwrap();
+        fs::write(work.join("d.txt"), "docs\n").unwrap();
+        git(work, &["add", "."]);
+        w.create(Some("docs"), Some("docs"), false).unwrap();
+    }
+
+    fn count(work: &Path, range: &str) -> usize {
+        git(work, &["rev-list", "--count", range])
+            .trim()
+            .parse()
+            .unwrap()
+    }
+
+    #[test]
+    fn asked_to_squash_an_agent_edits_the_stack_in_place_and_lands_nothing_new() {
+        let (_t, work) = repo();
+        two_commit_stack(&work);
+        assert_eq!(count(&work, "main..feat"), 2);
+        let a = start(
+            &work,
+            &StartRequest {
+                mode: Mode::Auto,
+                auto_land: None,
+                exe: PathBuf::from("true"),
+                ..req("I think changes looks small enough, please squash", "true")
+            },
+        )
+        .unwrap();
+        // The prompt asks to change feat itself: a revise, no new branch name.
+        assert_eq!(a.mode, Mode::Revise);
+        let dir = agent_dir(&work, &a.id).unwrap();
+        let r = edit_stack_in(
+            &dir,
+            StackEdit::Squash {
+                branch: None,
+                message: Some("Feat, squashed".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(r["edit"], "squash feat -m");
+        let w = Window::open(&work).unwrap();
+        assert_eq!(count(&work, "main..feat"), 1);
+        assert_eq!(
+            git(&work, &["log", "-1", "--format=%s", "feat"]).trim(),
+            "Feat, squashed"
+        );
+        assert_eq!(git(&work, &["show", "feat:b.txt"]).trim(), "feat 2");
+        // docs restacked on the squashed feat; its checkout kept up.
+        let feat = w.branch_tip("feat").unwrap();
+        assert_eq!(git(&work, &["rev-parse", "docs~1"]).trim(), feat);
+        assert_eq!(w.current_branch().as_deref(), Some("docs"));
+        // The agent follows the new feat.
+        let a = read_agent(&dir).unwrap();
+        assert_eq!(a.start.commit, feat);
+        assert_eq!(w.branch_tip(&a.branch).as_deref(), Some(feat.as_str()));
+
+        // It changed no files: it closes on feat, no branch of its own left.
+        let done = work_inline(&dir);
+        assert_eq!(done.state, AgentState::Landed, "{done:?}");
+        assert_eq!(done.landed.as_ref().unwrap().branch, "feat");
+        let w = Window::open(&work).unwrap();
+        assert!(w.branch_tip(&a.branch).is_none());
+        assert!(!w.tracks(&a.branch));
+        assert_eq!(w.state.branches.len(), 2);
+        assert!(!done.worktree.exists());
+    }
+
+    #[test]
+    fn an_agent_folds_a_branch_into_its_parent_even_without_auto_land() {
+        let (_t, work) = repo();
+        two_commit_stack(&work);
+        let docs = Window::open(&work).unwrap().branch_tip("docs").unwrap();
+        let a = start(
+            &work,
+            &StartRequest {
+                from: Some("docs".into()),
+                mode: Mode::New,
+                exe: PathBuf::from("true"),
+                ..req("Make feat and docs one PR", "true")
+            },
+        )
+        .unwrap();
+        assert_eq!(a.mode, Mode::New);
+        let dir = agent_dir(&work, &a.id).unwrap();
+        let r = edit_stack_in(&dir, StackEdit::Fold { branch: None }).unwrap();
+        assert_eq!(r["edit"], "fold docs");
+        let w = Window::open(&work).unwrap();
+        assert!(!w.tracks("docs"));
+        assert_eq!(w.branch_tip("feat").as_deref(), Some(docs.as_str()));
+        // docs was checked out: feat is now.
+        assert_eq!(w.current_branch().as_deref(), Some("feat"));
+        let a = read_agent(&dir).unwrap();
+        assert_eq!(a.start.branch, "feat");
+        // Auto-land is off, yet nothing waits for a Land click.
+        let done = work_inline(&dir);
+        assert_eq!(done.state, AgentState::Landed, "{done:?}");
+        assert_eq!(done.landed.as_ref().unwrap().branch, "feat");
+        assert!(Window::open(&work).unwrap().branch_tip(&a.branch).is_none());
+
+        // The trunk is no branch to squash by default.
+        let (_t2, work2) = repo();
+        let b = start(
+            &work2,
+            &StartRequest {
+                from: Some("main".into()),
+                mode: Mode::Auto,
+                exe: PathBuf::from("true"),
+                ..req("squash everything", "true")
+            },
+        )
+        .unwrap();
+        assert_eq!(b.mode, Mode::New);
+        let dir2 = agent_dir(&work2, &b.id).unwrap();
+        let e = edit_stack_in(
+            &dir2,
+            StackEdit::Squash {
+                branch: None,
+                message: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(e.code(), "branch_required");
     }
 
     fn failing_pr(work: &Path, head: &str) {

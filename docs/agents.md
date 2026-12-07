@@ -23,10 +23,23 @@ losing track of them.
    and sets its state. `agentvc agent ls` shows what needs you.
 5. Review it (`agentvc agent show agN`, or the diff of its branch). Then
    either **land** it or **discard** it:
-   - by default the agent's branch joins the stack as a new branch on top
-     of the start branch;
-   - with `--revise` on `start`, landing makes the agent's commit the start
-     branch's new version and restacks the branches above it.
+   - as a new branch: the agent's branch joins the stack on top of the
+     start branch (`--new` on `start`; its name is a few words of the
+     prompt, e.g. `changes-small-enough-squash`);
+   - as a revision (`--revise`): landing makes the agent's commit the start
+     branch's new version and restacks the branches above it;
+   - left to the prompt (the default, "Follow the prompt" in Start agent): a
+     prompt that asks to change the start branch itself (squash, fold,
+     reword, amend, fix its review, update its PR or commit message, "this
+     branch") revises it; anything else is a new branch on top. The trunk
+     always gets a new branch.
+
+   - an agent asked to squash, fold or reword does that to your stack in
+     place with `squash_branch` / `fold_branch` (below), whatever its mode.
+     An agent that changed no files (it only edited the stack, reviewed, or
+     answered) has nothing to land: it closes on its start branch with no
+     branch of its own, even with auto-land off, and a reply to it revises
+     that branch.
 
    - an agent asked for several reviews (a stack of PRs) commits each one
      on its own branch with `commit_review` (below), stacked on the one
@@ -198,12 +211,20 @@ you) is stopped like `stop` would and ends `failed`, saying why.
   the worktree with agentvc's MCP server attached. Its steps, cost and turns
   are recorded as they stream; while it works, its time and its changes so
   far (uncommitted files included) are live, and its cost arrives when the
-  turn ends. Two MCP tools reach you:
+  turn ends. Its own MCP tools:
   - `ask_human`: the agent asks one question and waits for your reply;
   - `commit_review`: commits what changed since its last review as one
     review on a new branch stacked on the last, and the agent goes on on
     top of it (`agentvc agent commit <branch> -m <message>` from a
     command runner);
+  - `squash_branch` / `fold_branch`: squash a branch of your stack into
+    one commit (with a message: reword it), or fold it into the branch
+    below so two PRs become one, right away through the workspace's edit
+    queue (`agentvc agent squash [BRANCH] [-m MSG]`, `agentvc agent fold
+    [BRANCH]`). They default to the branch the agent started from; the
+    branches above restack, and `agentvc stack undo` reverses them. When
+    the start branch moved and the agent had committed nothing, its
+    worktree follows it;
   - `approve`: the permission prompt tool. A command the agent may not run
     on its own becomes an Approve / Deny request instead of a failure.
 
@@ -378,7 +399,7 @@ web page can start agents or set their commands.
 
 - `GET /api/agents[?all=1]`: agents newest first, plus `needs_you`,
   `working`, `limit`, `machine` and `can_steer`.
-- `POST /api/agents` with `{workspace, from, at?, prompt, mode: "new"|"revise", runner?, model?, check?, permissions?, command?}`.
+- `POST /api/agents` with `{workspace, from, at?, prompt, mode?: "new"|"revise" (left out: the prompt decides), runner?, model?, check?, permissions?, command?}`.
 - `GET /api/agent-models[?refresh=1]`: `{tools: {runner: {models: [{id, label, detail?, efforts?, default?}], default_detail?, source, fetched_at}}}`, the models each installed tool offers (`agentvc agent models --json`).
 - `GET /api/workspaces/{id}/agent-settings`: `{settings, defaults, machine_limit}`; `PUT` (or `POST`) the settings to replace them. `/api/workspaces` also carries each workspace's `agent_settings`.
 - `GET /api/agents/{id}`: `{agent, steps}`.

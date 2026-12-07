@@ -94,7 +94,8 @@ steps and options.
 `stack_create`, `stack_modify`, `stack_submit`, `stack_sync`, `stack_restack`,
 `review_comments`, `reply_comment`, `resolve_comment`. Inside an agent started
 from the control center it offers that agent's own tools instead of the stack
-edits (`ask_human`, `approve`, `commit_review`, plus `stack_log` and the review
+edits (`ask_human`, `approve`, `commit_review`, `squash_branch`, `fold_branch`,
+plus `stack_log` and the review
 tools), since agentvc commits and lands its work. `agentvc mcp --attempts` adds
 the attempt-tree tools (`task_new`, `fork`, `snapshot`, `mark`, `promote`,
 `log`, `show`, `diff`, `run`, `pr`, `rebase`, `take`, ...) and the resources

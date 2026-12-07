@@ -430,6 +430,38 @@ pub static TOOLS: &[Tool] = &[
         },
     },
     Tool {
+        name: "squash_branch",
+        title: "Squash a branch",
+        description: "Only for agents started from the agentvc control center: squash a branch of the person's stack into one commit right now, on the stack itself (no new branch), and restack the branches above it. With message, that becomes the commit message, which also rewords a one-commit branch. Use it when the person asks to squash, combine commits or reword a commit; don't do it with git. Defaults to the branch you started from. Returns {edit, outcome, start}.",
+        read_only: false,
+        destructive: true,
+        open_world: false,
+        group: Group::Agent,
+        params: || {
+            vec![
+                ("branch", s("The branch to squash. Defaults to the one you started from."), false),
+                ("message", s("The squashed commit's message. Defaults to the first commit's."), false),
+            ]
+        },
+        argv: |a| {
+            Ok(Argv::new(&["agent", "squash"])
+                .opt("message", a.str("message")?)
+                .pos(a.str("branch")?)
+                .done())
+        },
+    },
+    Tool {
+        name: "fold_branch",
+        title: "Fold a branch into its parent",
+        description: "Only for agents started from the agentvc control center: fold a branch of the person's stack into the branch below it right now, so their two PRs become one; the branches above it restack. Call it once per branch to merge several PRs into one, then squash_branch for a single commit. Use it when the person asks to combine or squash PRs or branches; don't do it with git. Defaults to the branch you started from. Returns {edit, outcome, start}.",
+        read_only: false,
+        destructive: true,
+        open_world: false,
+        group: Group::Agent,
+        params: || vec![("branch", s("The branch to fold into its parent. Defaults to the one you started from."), false)],
+        argv: |a| Ok(Argv::new(&["agent", "fold"]).pos(a.str("branch")?).done()),
+    },
+    Tool {
         name: "approve",
         title: "Approve tool call",
         description: "Claude Code's permission prompt tool for agents started from the agentvc control center: asks the person to approve a tool call and waits. Returns {decision}.",
@@ -1210,6 +1242,8 @@ mod tests {
                 "stack_log",
                 "ask_human",
                 "commit_review",
+                "squash_branch",
+                "fold_branch",
                 "approve",
                 "review_comments",
                 "inbox",
@@ -1223,7 +1257,7 @@ mod tests {
         });
         assert!(all.contains(&"fork") && all.contains(&"stack_create"));
         assert!(!all.contains(&"ask_human"));
-        assert_eq!(all.len(), TOOLS.len() - 3);
+        assert_eq!(all.len(), TOOLS.len() - 5);
     }
 
     #[test]
