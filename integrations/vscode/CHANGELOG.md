@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.16
+
+- The model menu opens at once: the installed tools are asked in the background, and a tool that hangs or fails no longer makes every page wait. A failed tool is asked again after 10 minutes or with Retry.
+- The model chip names the model that will run ("Opus 5.5") instead of "Default". Each tool shows its state: Not installed, Asking, Didn't answer, Not signed in.
+- Your last model and effort pick is remembered per workspace. Effort is one compact row, and the menu fits the window.
+- Agents and PR descriptions find `claude`, `codex` and `cursor-agent` in the same folders as the menu; starting a tool that is not installed fails right away with a clear message.
+- `stack submit` after a merge on GitHub no longer opens a second PR (#274). A fix agent that changed nothing no longer waits for review, finished agents drop stale status lines, and piping output to `head` no longer panics (#276).
+
 ## 0.2.15
 
 - Agents asked to squash, fold or reword now edit the stack in place instead

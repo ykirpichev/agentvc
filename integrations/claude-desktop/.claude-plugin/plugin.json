@@ -1,6 +1,6 @@
 {
   "name": "agentvc-panel",
-  "version": "0.2.15",
+  "version": "0.2.16",
   "description": "Your window's stack in a pane beside the chat, like gt log: Sync, Submit, Undo, clashes, diffs, and agent tries",
   "author": {
     "name": "agentvc"
