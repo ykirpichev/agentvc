@@ -7,6 +7,7 @@
 // tab instead of navigating the narrow frame.
 
 import type { WorkspaceInfo, WorkspaceList } from '../api/types'
+import { forwardKeys, type KeyInfo } from './keys'
 
 export type EmbedMode = 'sidebar' | 'panel' | null
 
@@ -65,6 +66,8 @@ export type ToHost =
   | { type: 'agentvc.browse'; ref: string; folder?: string }
   /** Open a web page (a PR on GitHub) in the system browser: a frame in an editor can't. */
   | { type: 'agentvc.openExternal'; url: string }
+  /** A shortcut the page does not use, for the editor (hosts with the `keys` feature replay it). */
+  | ({ type: 'agentvc.key'; event: 'keydown' | 'keyup' } & KeyInfo)
 
 /** Messages a host sends to the page. */
 export type FromHost =
@@ -157,6 +160,7 @@ export type LinkFailure = { url: string; reason: string }
 
 /** What the host said it can do; null until it says (an older extension never does). */
 let hostFeatures: string[] | null = null
+let stopKeys: (() => void) | null = null
 const pendingLinks = new Map<string, number>()
 const linkFailed = new Set<(f: LinkFailure) => void>()
 
@@ -198,8 +202,11 @@ if (embedMode !== null && typeof window !== 'undefined') {
     if (e.source !== window.parent) return
     const d = e.data as FromHost | undefined
     if (!d || typeof d !== 'object') return
-    if (d.type === 'agentvc.host') hostFeatures = Array.isArray(d.features) ? d.features.filter((f) => typeof f === 'string') : []
-    else if (d.type === 'agentvc.opened' && typeof d.url === 'string') {
+    if (d.type === 'agentvc.host') {
+      hostFeatures = Array.isArray(d.features) ? d.features.filter((f) => typeof f === 'string') : []
+      // The editor's shortcuts work while this frame has focus.
+      if (hostFeatures.includes('keys') && !stopKeys) stopKeys = forwardKeys((event, k) => toHost({ type: 'agentvc.key', event, ...k }))
+    }    else if (d.type === 'agentvc.opened' && typeof d.url === 'string') {
       window.clearTimeout(pendingLinks.get(d.url))
       pendingLinks.delete(d.url)
       if (!d.ok) failLink(d.url, d.reason || 'the editor did not open it')

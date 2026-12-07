@@ -99,4 +99,11 @@ describe('reviewHtml', () => {
     assert.equal(safeFolder('C:\\code\\repo'), 'C:\\code\\repo')
     for (const f of ['', 'repo', '../x', 'vscode://x', 7, null, '/a\0b']) assert.equal(safeFolder(f), null)
   })
+
+  it('replays the frame\'s shortcuts where the editor listens, and does not pass them to the extension', () => {
+    const html = frameHtml({ base: 'http://localhost:1', path: '/review', surface: 'panel', cspSource: 'c', nonce: 'n' })
+    assert.ok(html.includes("if (d.type === 'agentvc.key') return replayKey(d);"))
+    assert.ok(html.indexOf("return replayKey(d)") < html.indexOf('vscode.postMessage(d)'))
+    assert.match(html, /window\.dispatchEvent\(new KeyboardEvent\(d\.event/)
+  })
 })

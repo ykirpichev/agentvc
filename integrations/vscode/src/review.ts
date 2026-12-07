@@ -8,8 +8,12 @@ import { WEBVIEW_COMMANDS, frameHtml, webUrl, nonce, offlineHtml, refLabel, safe
 import { fileUri } from './content'
 import type { Ref } from './types'
 
-/** What the review UI may ask this host for, beyond navigation (sent on `agentvc.ready`). */
-export const HOST_FEATURES = ['openExternal'] as const
+/**
+ * What the review UI may ask this host for, beyond navigation (sent on
+ * `agentvc.ready`). `keys`: the frame page replays shortcuts the UI hands it
+ * (reviewHtml.ts), so the editor's own keys work in the panel.
+ */
+export const HOST_FEATURES = ['openExternal', 'keys'] as const
 
 const EXTENSION_VERSION: string = (vscode.extensions.getExtension('avc.agentvc')?.packageJSON as { version?: string } | undefined)?.version ?? ''
 

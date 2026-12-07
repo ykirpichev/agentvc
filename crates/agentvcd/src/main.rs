@@ -281,6 +281,7 @@ async fn serve(cli: Serve) -> ExitCode {
             url: url.clone(),
             workdir: state.workdir().to_path_buf(),
             started_at: agentvc_core::space::now(),
+            version: env!("CARGO_PKG_VERSION").into(),
         };
         if let Err(e) = daemon::write_pidfile(p, &info) {
             return fail(
@@ -335,6 +336,7 @@ fn running_json(info: &PidInfo, paths: &Paths) -> Value {
         "port": info.port,
         "workdir": info.workdir,
         "started_at": info.started_at,
+        "version": info.version,
         "log": paths.log,
         "pidfile": paths.pidfile,
     })
@@ -434,6 +436,33 @@ fn start(a: &StartArgs) -> ExitCode {
         }
         Err(e) => return fail_with(json, "start_failed", e.to_string(), where_),
     };
+    // After an upgrade, replace a daemon of an older version: it would keep
+    // serving its own, older review UI (and API) to every page and editor.
+    let mut replaced = None;
+    if let Some(info) = daemon::running(&paths).filter(|i| daemon::older_than_this(&i.version)) {
+        match daemon::terminate(info.pid, Duration::from_secs(10)) {
+            Ok(_) => {
+                daemon::remove_pidfile_if(&paths.pidfile, info.pid);
+                let old = if info.version.is_empty() {
+                    "an older version".to_string()
+                } else {
+                    info.version.clone()
+                };
+                replaced = Some(old);
+            }
+            Err(e) => {
+                return fail_with(
+                    json,
+                    "stop_failed",
+                    format!(
+                        "agentvcd {} (pid {}) is older than this one; cannot stop it: {e}",
+                        info.version, info.pid
+                    ),
+                    running_json(&info, &paths),
+                )
+            }
+        }
+    }
     if let Some(info) = daemon::running(&paths) {
         return fail_with(
             json,
@@ -512,14 +541,22 @@ fn start(a: &StartArgs) -> ExitCode {
     loop {
         if let Some(info) = daemon::read_pidfile(&paths.pidfile).filter(|i| i.pid == pid) {
             if daemon::port_answers(info.port) {
+                let mut body = running_json(&info, &paths);
+                if let Some(old) = &replaced {
+                    body["replaced"] = json!(old);
+                }
                 return print_ok(
                     json,
-                    running_json(&info, &paths),
+                    body,
                     format!(
-                        "agentvcd serving {} at {} (pid {pid}, log {})",
+                        "agentvcd serving {} at {} (pid {pid}, log {}){}",
                         info.workdir.display(),
                         info.url,
-                        paths.log.display()
+                        paths.log.display(),
+                        replaced
+                            .as_deref()
+                            .map(|o| format!("; replaced agentvcd {o}"))
+                            .unwrap_or_default()
                     ),
                 );
             }

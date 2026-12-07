@@ -108,3 +108,24 @@ export function machineLabel(remoteName: string | undefined, hostname: string): 
   if (remoteName === 'codespaces') return 'this codespace'
   return hostname || 'the remote host'
 }
+
+/** The version in a binary's `--version` output (`agentvcd 0.2.13` -> `0.2.13`). */
+export function parseVersion(out: string): string | undefined {
+  return /(\d+\.\d+\.\d+(?:[-+][\w.]+)?)/.exec(out)?.[1]
+}
+
+/**
+ * Whether a running agentvcd is an older build than the one installed: after
+ * an upgrade a daemon left running (from a terminal or `agentvcd start`)
+ * keeps serving its own, older review UI, so the panel misses new screens.
+ * A daemon from before versions were reported counts as old.
+ */
+export function staleDaemon(running: string | undefined, installed: string | undefined): boolean {
+  if (!installed) return false
+  if (!running) return true
+  if (running === 'cli' || running === installed) return false
+  const parts = (v: string) => v.split(/[-+]/)[0].split('.').map((n) => Number(n) || 0)
+  const [a, b] = [parts(running), parts(installed)]
+  for (let i = 0; i < 3; i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) < (b[i] ?? 0)
+  return false
+}

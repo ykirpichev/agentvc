@@ -36,6 +36,27 @@ pub struct PidInfo {
     pub workdir: PathBuf,
     /// Unix seconds.
     pub started_at: i64,
+    /// The agentvcd version serving; empty in pidfiles from before 0.2.14.
+    #[serde(default)]
+    pub version: String,
+}
+
+/// Whether a running daemon of `version` is older than this agentvcd, so
+/// `agentvcd start` should replace it: after an upgrade it would otherwise
+/// keep serving its own, older review UI. Unknown (empty) counts as older.
+pub fn older_than_this(version: &str) -> bool {
+    let parse = |v: &str| -> Vec<u64> {
+        v.split(['-', '+'])
+            .next()
+            .unwrap_or("")
+            .split('.')
+            .map(|n| n.parse().unwrap_or(0))
+            .collect()
+    };
+    if version.is_empty() {
+        return true;
+    }
+    parse(version) < parse(env!("CARGO_PKG_VERSION"))
 }
 
 /// The folder a daemon started in `dir` serves: the enclosing agentvc space,
@@ -309,6 +330,30 @@ mod tests {
     }
 
     #[test]
+    fn older_daemons_are_replaced_newer_ones_kept() {
+        assert!(
+            older_than_this(""),
+            "pidfiles from before versions were recorded"
+        );
+        assert!(older_than_this("0.0.1"));
+        assert!(older_than_this("0.1.99-dev"));
+        assert!(!older_than_this(env!("CARGO_PKG_VERSION")));
+        assert!(!older_than_this("99.0.0"));
+    }
+
+    #[test]
+    fn old_pidfiles_without_a_version_still_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(PIDFILE);
+        fs::write(
+            &path,
+            r#"{"pid":1,"port":2,"url":"http://127.0.0.1:2","workdir":"/w","started_at":3}"#,
+        )
+        .unwrap();
+        assert_eq!(read_pidfile(&path).unwrap().version, "");
+    }
+
+    #[test]
     fn pidfile_round_trips_and_is_only_removed_by_its_owner() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("d").join(PIDFILE);
@@ -318,6 +363,7 @@ mod tests {
             url: "http://localhost:1".into(),
             workdir: tmp.path().into(),
             started_at: 7,
+            version: "0.2.14".into(),
         };
         write_pidfile(&path, &info).unwrap();
         assert_eq!(read_pidfile(&path), Some(info));
