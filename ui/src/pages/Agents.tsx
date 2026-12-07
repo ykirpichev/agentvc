@@ -14,7 +14,7 @@ import { Markdown } from '../components/Markdown'
 import { AgentSteps } from '../components/AgentSteps'
 import { useThreads } from '../core/comments'
 import { useToast } from '../components/Toaster'
-import { agentLink, agentState, agentsOn, canFollowUp, CONFLICT_WORDS, DEFAULT_BUILD_COMMANDS, DEFAULT_SEED_PATHS, FIX_CHECKS_WORDS, SEED_WORDS, PR_DESCRIPTION_WORDS, DEFAULT_PERMISSIONS, effortLabel, modelEfforts, modelLabel, needsYou, runnerModels, PERMISSION_CHIP, PERMISSION_HELP, PERMISSION_WORDS, PERMISSIONS_LINK, resultWords, RUNNER_EFFORTS, RUNNER_WORDS, settingsLine, TOOL_MODEL_HOME, working } from '../core/agents'
+import { agentLink, agentState, agentsOn, canFollowUp, CONFLICT_WORDS, DEFAULT_BUILD_COMMANDS, DEFAULT_SEED_PATHS, FIX_CHECKS_WORDS, SEED_WORDS, PR_DESCRIPTION_WORDS, DEFAULT_PERMISSIONS, effortLabel, guessMode, modelEfforts, modelLabel, needsYou, runnerModels, PERMISSION_CHIP, PERMISSION_HELP, PERMISSION_WORDS, PERMISSIONS_LINK, resultWords, RUNNER_EFFORTS, RUNNER_WORDS, settingsLine, TOOL_MODEL_HOME, working } from '../core/agents'
 import { ChipMenu, type MenuEntry } from '../components/ChipMenu'
 import { Icon } from '../components/Icon'
 import { branchLink } from '../core/links'
@@ -573,7 +573,9 @@ export function StartAgent({
 }) {
   const steer = useCanSteer()
   const [prompt, setPrompt] = useState('')
-  const [mode, setMode] = useState<'new' | 'revise'>('new')
+  // '' follows the prompt: asking to squash or reword the branch revises it.
+  const [modePick, setMode] = useState<'' | 'new' | 'revise'>('')
+  const mode: 'new' | 'revise' = modePick || (canRevise ? guessMode(prompt) : 'new')
   const [runnerPick, setRunner] = useState<AgentRunner | ''>('')
   const [model, setModel] = useState('')
   const [otherModel, setOtherModel] = useState(false)
@@ -602,7 +604,7 @@ export function StartAgent({
         workspace,
         from: branch,
         prompt: prompt.trim(),
-        mode,
+        mode: canRevise ? modePick || undefined : 'new',
         runner: runnerPick || undefined,
         model: model.trim() || undefined,
         effort: effort && efforts.some((e) => e.id === effort) ? effort : undefined,
@@ -741,8 +743,16 @@ export function StartAgent({
     ...(canRevise
       ? ([
           { kind: 'header', text: 'Result' },
-          { key: 'new', label: 'New branch on top', checked: mode === 'new', onSelect: () => setMode('new') },
-          { key: 'revise', label: `Revise ${label}`, detail: 'new version', checked: mode === 'revise', onSelect: () => setMode('revise') },
+          {
+            key: 'auto',
+            label: 'Follow the prompt',
+            detail: modePick ? undefined : mode === 'revise' ? `revise ${label}` : 'new branch',
+            title: 'Asking to squash, reword or fix this branch revises it; anything else lands as a new branch on top',
+            checked: modePick === '',
+            onSelect: () => setMode(''),
+          },
+          { key: 'new', label: 'New branch on top', checked: modePick === 'new', onSelect: () => setMode('new') },
+          { key: 'revise', label: `Revise ${label}`, detail: 'new version', checked: modePick === 'revise', onSelect: () => setMode('revise') },
           { kind: 'sep' },
         ] as MenuEntry[])
       : []),
@@ -764,6 +774,7 @@ export function StartAgent({
     },
   ]
   const resultLabel = (mode === 'new' ? 'New branch' : `Revise ${label}`) + (autoLand ? '' : ' · wait for Land')
+  const agentRule = canRevise ? ' Asked to squash, fold or reword, it does that to the stack itself.' : ''
 
   const where =
     mode === 'new'
@@ -773,6 +784,7 @@ export function StartAgent({
       : autoLand
         ? `Works in its own copy, then becomes the new version of ${label} when its checks pass.`
         : `Works in its own copy. After you review it, it becomes the new version of ${label}.`
+  const whereText = where + agentRule
 
   return (
     <form className="ag-start ag-composer-wrap" onSubmit={(e) => void start(e)} aria-label={`Start agent from ${label}`}>
@@ -819,7 +831,7 @@ export function StartAgent({
           {runner === 'claude' && (
             <ChipMenu icon="shield" ariaLabel="Permissions" label={PERMISSION_CHIP[permNow]} title={PERMISSION_HELP[permNow]} entries={permEntries} />
           )}
-          <ChipMenu icon="branch" ariaLabel="Result" label={resultLabel} title={where} entries={resultEntries} />
+          <ChipMenu icon="branch" ariaLabel="Result" label={resultLabel} title={whereText} entries={resultEntries} />
           <span className="ag-spacer" />
           <button type="submit" className="ag-send" disabled={busy || !prompt.trim()} aria-label="Start agent" title="Start agent (Enter)">
             <Icon name="send" size={15} />
@@ -827,7 +839,7 @@ export function StartAgent({
         </div>
       </div>
       <div className="ag-composer-foot muted">
-        <span>{where}</span>
+        <span>{whereText}</span>
         <span className="ag-spacer" />
         <span className="ag-keys">
           <kbd>↵</kbd> start · <kbd>⇧↵</kbd> new line

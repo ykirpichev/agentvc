@@ -463,6 +463,18 @@ pub enum Op {
         commit: String,
         base: String,
     },
+    /// Squash `branch`'s commits into one (`agentvc stack squash`), with
+    /// `message` or its first commit's; with one commit, `message`
+    /// rewords it. The branches above restack.
+    Squash {
+        branch: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
+    /// Fold `branch` into its parent (`agentvc stack fold`): one PR fewer.
+    Fold {
+        branch: String,
+    },
     /// Put an agent's resolution of a conflicting restack on the stack:
     /// `tree` resolves `conflict` (see [`crate::stack::Window::finish_hand_off`]).
     Resolve {
@@ -483,6 +495,8 @@ impl Op {
             | Op::Merge { branch }
             | Op::Adopt { branch, .. }
             | Op::Revise { branch, .. }
+            | Op::Squash { branch, .. }
+            | Op::Fold { branch }
             | Op::Resolve { branch, .. } => Some(branch),
             Op::Restack { branch } | Op::Submit { branch } => branch.as_deref(),
             Op::Commit { new_branch, .. } => new_branch.as_deref(),
@@ -523,6 +537,15 @@ impl Op {
             Op::Revise { branch, commit, .. } => {
                 format!("revise {branch} --to {}", &commit[..commit.len().min(10)])
             }
+            Op::Squash {
+                branch,
+                message: Some(_),
+            } => format!("squash {branch} -m"),
+            Op::Squash {
+                branch,
+                message: None,
+            } => format!("squash {branch}"),
+            Op::Fold { branch } => format!("fold {branch}"),
             Op::Resolve { branch, .. } => format!("resolve {branch}"),
         }
     }
@@ -858,6 +881,18 @@ fn run_op(w: &mut Window, op: &Op, keep: bool) -> Result<Value> {
                     Err(e)
                 }
             }
+        }
+        Op::Squash { branch, message } => {
+            let (commit, r) = w.squash_branch(branch, message.as_deref(), keep)?;
+            let mut v = restacked(r)?;
+            v["branch"] = json!(branch);
+            v["commit"] = json!(commit);
+            Ok(v)
+        }
+        Op::Fold { branch } => {
+            let f = w.fold_branch(branch, keep)?;
+            restacked(f.restack.clone())?;
+            Ok(json!(f))
         }
         Op::Resolve {
             branch,

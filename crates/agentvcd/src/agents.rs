@@ -4,7 +4,7 @@
 //!
 //! - `GET /api/agents[?all=1]`: `agentvc agent ls --json`.
 //! - `GET /api/agent-models[?refresh=1]`: `agentvc agent models --json`.
-//! - `POST /api/agents` `{workspace, from, at?, prompt, mode: "new"|"revise",
+//! - `POST /api/agents` `{workspace, from, at?, prompt, mode?: "new"|"revise" (left out: the prompt decides),
 //!   model?, check?, command?}`: `{agent}`.
 //! - `GET /api/agents/{id}`: `{agent, steps}` (long tool input and output
 //!   shortened, `cut`); `GET /api/agents/{id}/tools/{tool_id}`: `{call, output}`
@@ -246,7 +246,7 @@ async fn start(
         from: b.from,
         at: b.at,
         prompt: b.prompt,
-        mode: b.mode.unwrap_or(Mode::New),
+        mode: b.mode.unwrap_or(Mode::Auto),
         model: b.model,
         effort: b.effort,
         check: b.check,

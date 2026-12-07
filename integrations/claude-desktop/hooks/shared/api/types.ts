@@ -882,7 +882,8 @@ export interface StartAgent {
   from: string
   at?: string
   prompt: string
-  mode: 'new' | 'revise'
+  /** Left out: the prompt decides (see guessMode). */
+  mode?: 'new' | 'revise'
   model?: string
   effort?: string
   check?: string
