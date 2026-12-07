@@ -3,6 +3,7 @@
 //! `agentvc_core::agent`.
 //!
 //! - `GET /api/agents[?all=1]`: `agentvc agent ls --json`.
+//! - `GET /api/agent-models[?refresh=1]`: `agentvc agent models --json`.
 //! - `POST /api/agents` `{workspace, from, at?, prompt, mode: "new"|"revise",
 //!   model?, check?, command?}`: `{agent}`.
 //! - `GET /api/agents/{id}`: `{agent, steps}` (long tool input and output
@@ -57,6 +58,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/agents/{id}/discard", post(discard))
         .route("/agents/fix-checks", post(fix_checks))
         .route("/agent-permissions", get(permissions))
+        .route("/agent-models", get(models))
         .route(
             "/workspaces/{id}/agent-settings",
             get(get_settings).put(put_settings).post(put_settings),
@@ -72,6 +74,20 @@ async fn permissions(
     local_or_allowed(&headers)?;
     let dir = st.workdir().to_path_buf();
     Ok(Json(blocking(move || agent::permissions(&dir)).await?))
+}
+
+#[derive(Deserialize)]
+struct ModelsQuery {
+    #[serde(default)]
+    refresh: Option<String>,
+}
+
+/// `GET /api/agent-models[?refresh=1]`: `{tools: {runner: catalog}}`, the
+/// models each installed tool offers (`agentvc agent models --json`).
+async fn models(Query(q): Query<ModelsQuery>) -> ApiResult<serde_json::Value> {
+    let refresh = q.refresh.is_some_and(|v| v != "0" && v != "false");
+    let all = blocking(move || Ok(agentvc_core::model_catalog::catalogs(refresh))).await?;
+    Ok(Json(serde_json::json!({ "tools": all })))
 }
 
 async fn get_settings(

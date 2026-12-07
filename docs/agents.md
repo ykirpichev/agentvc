@@ -98,6 +98,18 @@ losing track of them.
   itself when checks pass, a check command). The workspace's defaults are
   under **Agent settings**, folded at the bottom of the main page. The page
   also lists the agents started from there.
+
+  The models in that menu come from the tools installed on the machine, not
+  from a list in agentvc: Claude Code's own `/model` list (asked with the
+  `initialize` request of `claude -p --input-format stream-json`, which
+  sends no prompt), Codex's picker (`model/list` of `codex app-server`) and
+  `cursor-agent --list-models`. Effort levels follow what the tool says the
+  picked model takes. The lists are cached in
+  `~/.cache/agentvc/models.json` for six hours and asked again when a tool is
+  upgraded; **Refresh model list** at the bottom of the menu, or
+  `agentvc agent models --refresh`, asks again now. A tool that is missing or
+  does not answer gets a short built-in list (Claude Code's aliases) and
+  "Other model…" for any name.
 - **Agent page** (`/review/a/agN`): its conversation, time, cost, checks, its
   changes as diffs and its recent steps, with the same actions.
 
@@ -367,6 +379,7 @@ web page can start agents or set their commands.
 - `GET /api/agents[?all=1]`: agents newest first, plus `needs_you`,
   `working`, `limit`, `machine` and `can_steer`.
 - `POST /api/agents` with `{workspace, from, at?, prompt, mode: "new"|"revise", runner?, model?, check?, permissions?, command?}`.
+- `GET /api/agent-models[?refresh=1]`: `{tools: {runner: {models: [{id, label, detail?, efforts?, default?}], default_detail?, source, fetched_at}}}`, the models each installed tool offers (`agentvc agent models --json`).
 - `GET /api/workspaces/{id}/agent-settings`: `{settings, defaults, machine_limit}`; `PUT` (or `POST`) the settings to replace them. `/api/workspaces` also carries each workspace's `agent_settings`.
 - `GET /api/agents/{id}`: `{agent, steps}`.
 - `POST /api/agents/{id}/reply {text}`, `/approve`, `/deny {reason?}`,

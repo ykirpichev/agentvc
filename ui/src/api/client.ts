@@ -44,6 +44,7 @@ import type {
   StartAgent,
   AgentSettings,
   WorkspaceAgentSettings,
+  AgentModels,
   PermissionsReport,
   CommentThread,
   CommentSync,
@@ -191,6 +192,8 @@ export const api = {
   agentDiscard: (id: string) => post<{ agent: Agent }>(`/agents/${encodeURIComponent(id)}/discard`),
   /** What agents may do: per workspace, per open agent, and agentvc's guard rails. */
   agentPermissions: () => get<PermissionsReport>('/agent-permissions'),
+  /** The models each installed tool offers (Claude Code, Codex, Cursor); `refresh` asks the tools again. */
+  agentModels: (refresh = false) => get<AgentModels>('/agent-models', { refresh: refresh ? '1' : undefined }),
   agentSettings: (workspace: string) => get<WorkspaceAgentSettings>(`/workspaces/${encodeURIComponent(workspace)}/agent-settings`),
   setAgentSettings: (workspace: string, s: AgentSettings) =>
     post<WorkspaceAgentSettings>(`/workspaces/${encodeURIComponent(workspace)}/agent-settings`, s),
