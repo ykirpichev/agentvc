@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.14
+
+- PR descriptions render cleanly on GitHub: hard-wrapped commit messages and
+  reports are unwrapped so bullets no longer break mid-sentence, the plain
+  summary uses one heading level, and the stack list says which trunk it is
+  on. Descriptions agentvc wrote get the new layout on the next submit;
+  edited ones are kept (#284).
+- The model menu lists the models your installed Claude Code, Codex and
+  Cursor CLIs offer (cached 6 h, Refresh model list), and effort levels
+  follow the picked model (`agentvc agent models`) (#285).
+
 ## 0.2.13
 
 - Stacks become GitHub native stacked PRs where the repository has the
