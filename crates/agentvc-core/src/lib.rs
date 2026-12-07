@@ -55,6 +55,7 @@ pub mod sync;
 pub mod syncmerge;
 pub mod tags;
 pub mod tool_model;
+pub mod tool_path;
 pub mod undo;
 pub mod view;
 pub mod viewgit;
@@ -72,6 +73,7 @@ pub use space::{
     Attempt, ForkRequest, ForkResult, Ref, Snapshot, SnapshotResult, Space, Status, Task,
 };
 pub use sync::{CloneOptions, CloneResult, RemoteSpace, SyncOptions, SyncResult};
+pub use tool_path::resolve_tool;
 pub use undo::{Operation, UndoResult};
 pub use viewgit::ViewGit;
 

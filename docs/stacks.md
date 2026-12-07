@@ -134,7 +134,7 @@ fetched with `git lfs smudge`; if that fails the file stays a conflict.
 | `stack undo [ID] [--list]` | Reverse the latest stack command (repeat to walk back); undoing an undo redoes it |
 | `stack up / down / top / bottom` | Move along this window's stack |
 
-Every command takes `--json`. Error codes: `needs_restack`, `push_rejected`,
+Every command takes `--json`. Error codes: `needs_restack`, `push_rejected`, `pr_merged`,
 `remote_branch_exists`, `parent_not_pushed`, `no_remote`, `not_github`, `same_window`, `other_repository`, `branch_exists`, `not_in_stack`,
 `owned_by_other_window`, `checked_out_elsewhere`, `conflict`,
 `rebase_in_progress`, `merge_commit`, `at_top`, `at_bottom`, `ambiguous`,
@@ -280,6 +280,14 @@ body from its commits; base = the parent branch, or the trunk), retargets
 existing ones whose parent changed, and keeps a list of the stack between
 `<!-- agentvc:stack:begin -->` markers in every body; the rest of the body is
 left alone.
+
+A branch whose recorded PR was merged on GitHub (say from the web UI) with no
+`stack sync` since is never proposed again: with nothing beyond the merged
+PR's head, `submit` refuses with `pr_merged` (run `agentvc stack sync`);
+with new commits on top of it, it moves just those onto the freshly fetched
+trunk and opens a new PR for them (#274). `stack create --reset` fetches the
+trunk before it decides the branch has `unmerged_commits`, so a squash merge
+done on GitHub counts.
 
 New PRs get the `agentvc:no-restack` label, so the restack Action
 (`.github/workflows/restack.yml`) leaves them to `stack sync` in their window.

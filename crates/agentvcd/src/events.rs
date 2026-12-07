@@ -70,6 +70,9 @@ pub enum Event {
         agent: String,
         state: agentvc_core::agent::AgentState,
     },
+    /// A tool's model catalog changed (an ask finished); refetch
+    /// `/api/agent-models`.
+    AgentModelsChanged,
     /// The reply a working agent is writing grew (or was finished: empty).
     /// Clients show it as it streams in, without refetching anything.
     AgentText {

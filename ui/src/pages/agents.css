@@ -576,6 +576,16 @@
   gap: 6px;
   min-width: 0;
 }
+.model-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--promoted);
+}
+:root[data-native] .model-hint {
+  color: var(--vscode-editorWarning-foreground, var(--promoted));
+}
 .ag-settings .ag-start-row {
   margin-top: 6px;
 }

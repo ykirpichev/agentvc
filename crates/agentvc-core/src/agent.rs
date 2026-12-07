@@ -690,6 +690,27 @@ impl Agent {
             _ => None,
         }
     }
+
+    /// Past its run (done, landing, landed, ...), a status line the worker
+    /// set while it set up or checked (making its copy, seeding, waiting for
+    /// the build lock, running the check) says nothing true any more: drop
+    /// it, for every runner (#276). What the runner itself did last stays.
+    fn settle_last_step(&mut self) {
+        const PHASES: [&str; 4] = [
+            "Making its own copy of the repo",
+            "Seeding build folders",
+            "Waiting for the build lock",
+            "Checking: ",
+        ];
+        if !self.state.is_active()
+            && self
+                .last_step
+                .as_deref()
+                .is_some_and(|s| PHASES.iter().any(|p| s.starts_with(p)))
+        {
+            self.last_step = None;
+        }
+    }
 }
 
 /// One thing the agent did.
@@ -935,6 +956,7 @@ fn update(dir: &Path, f: impl FnOnce(&mut Agent) -> Result<()>) -> Result<Agent>
     let _lock = lock_record(dir)?;
     let mut a = read_agent(dir)?;
     f(&mut a)?;
+    a.settle_last_step();
     a.updated_at = now();
     write_agent(dir, &a)?;
     Ok(a)
@@ -1529,6 +1551,24 @@ fn workspace_settings(w: &Window, id: &str) -> AgentSettings {
         .unwrap_or_default()
 }
 
+/// Refuse a runner whose program is not installed, before anything is made.
+fn installed(runner: &str) -> Result<()> {
+    let Some((key, _)) = crate::tool_path::tool_names(runner) else {
+        return Ok(());
+    };
+    if crate::tool_path::resolve_tool(runner).is_some() {
+        return Ok(());
+    }
+    let program = crate::tool_path::program_name(runner, &|k| std::env::var(k).ok());
+    Err(agent_err_with(
+        "runner_not_installed",
+        format!(
+            "the {runner} runner needs `{program}`, which was not found on PATH or in the usual install folders; install it, or set {key} to its path"
+        ),
+        json!({ "runner": runner, "program": program, "env": key }),
+    ))
+}
+
 /// Start an agent: make its worktree and branch, record it and launch its
 /// worker in the background. Returns at once; the agent is `queued` until
 /// its machine has a free slot.
@@ -1582,6 +1622,10 @@ fn start_inner(
             "command_required",
             "the command runner needs a command (--command, or the workspace's settings)",
         ));
+    }
+    // A resolve agent is started by a restack, which reports its failure.
+    if conflict.is_none() {
+        installed(&runner)?;
     }
     let trunk = w.state.trunk.clone();
     let from = match conflict {
@@ -1966,6 +2010,10 @@ pub struct CheckFix {
     /// Why pushing the landed fix failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push_error: Option<String>,
+    /// The agent changed no files: it closed with nothing to land or push,
+    /// and the failing checks are the person's again (#276).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unchanged: bool,
 }
 
 /// One failing check as GitHub reports it.
@@ -2428,6 +2476,7 @@ pub fn auto_fix_checks(
                         asked: false,
                         pushed: None,
                         push_error: None,
+                        unchanged: false,
                     };
                     // An agent open in the person's editor on this branch
                     // gets them, unless it already let them wait.
@@ -2522,6 +2571,7 @@ pub fn fix_checks_now(cwd: &Path, workspace: &str, branch: &str, exe: &Path) -> 
         asked: true,
         pushed: None,
         push_error: None,
+        unchanged: false,
     };
     start_fix_checks(&ws.path, &ws.record.id, &fix, failure.as_ref(), exe)
 }
@@ -2686,6 +2736,8 @@ fn refresh(
             }
         }
     }
+    // Records written before final states dropped it.
+    a.settle_last_step();
     if a.state.is_working() {
         if let Some(t) = a.turn_started_at {
             a.seconds += (now() - t).max(0);
@@ -3591,9 +3643,17 @@ fn close_unchanged(w: &Window, dir: &Path, a: &Agent, automatic: bool) -> Result
             head: None,
         });
         r.land_error = None;
+        if let Some(f) = r.fix.as_mut() {
+            f.unchanged = true;
+        }
         Ok(())
     })?;
-    let text = if a.stack_edits.is_empty() {
+    let text = if let Some(f) = a.fix.as_ref().filter(|_| a.stack_edits.is_empty()) {
+        format!(
+            "Changed no files: nothing to land or push; the failing checks of PR #{} are yours to look at",
+            f.pr
+        )
+    } else if a.stack_edits.is_empty() {
         format!("Changed no files: nothing to land, {on} stays as it is")
     } else {
         format!(
@@ -4195,6 +4255,12 @@ fn turn_command(a: &Agent, dir: &Path, exe: &Path, prompt: &str) -> Command {
             };
             let mut c = Command::new("sh");
             c.arg("-c").arg(script);
+            // The same program the model menu asked (#tool_path).
+            if let Some((key, _)) = crate::tool_path::tool_names(&a.runner) {
+                if let Some(p) = crate::tool_path::resolve_tool(&a.runner) {
+                    c.env(key, p);
+                }
+            }
             c.env("AGENTVC_AGENT_PROMPT", prompt)
                 .env("AGENTVC_AGENT_MODEL", a.model.as_deref().unwrap_or(""))
                 .env("AGENTVC_AGENT_EFFORT", a.effort.as_deref().unwrap_or(""))
@@ -4202,7 +4268,11 @@ fn turn_command(a: &Agent, dir: &Path, exe: &Path, prompt: &str) -> Command {
             c
         }
         _ => {
-            let program = std::env::var(ENV_CLAUDE).unwrap_or_else(|_| "claude".into());
+            // Found where the model menu looks too: on `PATH` or in the usual
+            // install folders.
+            let program = crate::tool_path::resolve_tool("claude").unwrap_or_else(|| {
+                PathBuf::from(std::env::var(ENV_CLAUDE).unwrap_or_else(|_| "claude".into()))
+            });
             // The person's own setup for the workspace's checkout (#162):
             // its local settings and MCP servers, plus agentvc's guard rails.
             let setup = a
@@ -5254,8 +5324,13 @@ pub fn work(dir: &Path, exe: &Path) -> Result<Agent> {
         return auto_land(dir, &done, &common);
     }
     // Without auto-land, an agent that only edited the stack in place has
-    // nothing to review or land: it is done.
-    if done.state == AgentState::Ready && done.mode != Mode::Resolve && !done.stack_edits.is_empty()
+    // nothing to review or land: it is done. So is a fix agent that changed
+    // nothing, even when its own run of the checks still fails: the
+    // failing checks go back to the person (#276).
+    let unchanged_fix = done.fix.is_some() && done.state == AgentState::TestsFailing;
+    if (done.state == AgentState::Ready || unchanged_fix)
+        && done.mode != Mode::Resolve
+        && (!done.stack_edits.is_empty() || unchanged_fix)
     {
         if let Ok(w) = agent_window(&home_of(&done, &common), &done) {
             let tip = w.branch_tip(&done.branch);
@@ -5377,6 +5452,33 @@ mod tests {
             auto_land: Some(false),
             exe: PathBuf::new(),
         }
+    }
+
+    #[test]
+    fn a_runner_that_is_not_installed_is_refused_up_front() {
+        let (_t, work) = repo();
+        // No other test names AGENTVC_CURSOR.
+        std::env::set_var("AGENTVC_CURSOR", "/nonexistent/agentvc-test/cursor-agent");
+        let e = start(
+            &work,
+            &StartRequest {
+                runner: Some("cursor".into()),
+                command: None,
+                ..req("Add x", "true")
+            },
+        )
+        .unwrap_err();
+        std::env::remove_var("AGENTVC_CURSOR");
+        assert_eq!(e.code(), "runner_not_installed");
+        let msg = e.to_string();
+        assert!(
+            msg.contains("/nonexistent/agentvc-test/cursor-agent"),
+            "{msg}"
+        );
+        assert!(msg.contains("AGENTVC_CURSOR"), "{msg}");
+        // Nothing was made.
+        assert!(list(&work, true).unwrap().agents.is_empty());
+        assert!(agent_dir(&work, "ag1").is_err());
     }
 
     #[test]
@@ -5565,6 +5667,11 @@ mod tests {
             },
         );
         assert_eq!(a.state, AgentState::Landed, "{a:?}");
+        // A silent command leaves no setup line behind (#276).
+        assert!(steps(&agent_dir(&work, &a.id).unwrap(), 50)
+            .iter()
+            .any(|s| s.text.starts_with("Made its copy")));
+        assert_eq!(a.last_step, None, "{a:?}");
         assert!(a.auto_land);
         let l = a.landed.clone().unwrap();
         assert!(l.automatic);
@@ -5869,6 +5976,78 @@ mod tests {
         assert!(f.pushed.is_some() || f.push_error.is_some(), "{f:?}");
     }
 
+    /// #276: a fix agent that changed nothing (say the failure is not this
+    /// branch's doing) has nothing to land: it closes as done with no
+    /// changes, out of the review queue, and the same failing head is not
+    /// handed to another agent; the failing checks stay the person's.
+    #[test]
+    fn a_fix_agent_that_changed_nothing_closes_and_hands_the_checks_back() {
+        let (_t, work) = repo();
+        set_settings(
+            &work,
+            None,
+            AgentSettings {
+                runner: Some("command".into()),
+                command: Some("echo 'nothing to fix here'".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let tip = Window::open(&work).unwrap().branch_tip("feat").unwrap();
+        failing_pr(&work, &tip);
+        let (started, _) = auto_fix(&work, None);
+        assert_eq!(started.len(), 1);
+        let dir = agent_dir(&work, &started[0]).unwrap();
+        let a = work_inline(&dir);
+        assert_eq!(a.state, AgentState::Landed, "{a:?}");
+        assert!(a.compute_urgency().is_none());
+        assert_eq!(a.landed.as_ref().unwrap().branch, "feat");
+        assert!(a.fix.as_ref().unwrap().pushed.is_none(), "nothing pushed");
+        let w = Window::open(&work).unwrap();
+        assert_eq!(w.branch_tip("feat").unwrap(), tip, "feat unchanged");
+        assert_eq!(list(&work, false).unwrap().needs_you, 0);
+        assert!(a.fix.as_ref().unwrap().unchanged);
+        assert!(steps(&dir, 50)
+            .iter()
+            .any(|s| s.text.contains("yours to look at")));
+        // Not restarted for the same failing head.
+        let (again, note) = auto_fix(&work, None);
+        assert!(again.is_empty());
+        assert_eq!(note.agent.as_deref(), Some(started[0].as_str()));
+
+        // Its own run of the checks fails like the PR's: still nothing to
+        // review, so it closes the same way.
+        set_settings(
+            &work,
+            None,
+            AgentSettings {
+                runner: Some("command".into()),
+                command: Some("true".into()),
+                check: Some("false".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        commit_file_on_feat(&work);
+        let tip = Window::open(&work).unwrap().branch_tip("feat").unwrap();
+        failing_pr(&work, &tip);
+        let (started, _) = auto_fix(&work, None);
+        assert_eq!(started.len(), 1);
+        let a = work_inline(&agent_dir(&work, &started[0]).unwrap());
+        assert_eq!(a.state, AgentState::Landed, "{a:?}");
+        assert!(a.fix.unwrap().unchanged);
+        assert_eq!(list(&work, false).unwrap().needs_you, 0);
+    }
+
+    /// A new commit on feat, so the PR has a new failing head.
+    fn commit_file_on_feat(work: &Path) {
+        let w = Window::open(work).unwrap();
+        let tip = w.branch_tip("feat").unwrap();
+        let tree = git(work, &["rev-parse", &format!("{tip}^{{tree}}")]);
+        let c = git(work, &["commit-tree", &tree, "-p", &tip, "-m", "again"]);
+        git(work, &["update-ref", "refs/heads/feat", &c]);
+    }
+
     #[test]
     fn failing_checks_go_to_the_editor_session_on_the_branch_first() {
         let (_t, work) = repo();
@@ -5999,6 +6178,7 @@ mod tests {
                 asked: false,
                 pushed: None,
                 push_error: None,
+                unchanged: false,
             });
             a
         };

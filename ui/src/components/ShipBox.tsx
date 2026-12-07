@@ -248,9 +248,11 @@ function FixLine({ w, b, step, agents }: { w: WorkspaceInfo; b: WsBranch | null;
     }
     const why =
       fixer.state === 'landed'
-        ? fixer.fix?.push_error
-          ? `its fix is on ${step.branch}, but the push failed: ${fixer.fix.push_error}`
-          : `its fix is on ${step.branch} and being pushed`
+        ? fixer.fix?.unchanged
+          ? 'it changed nothing, so the failing checks are yours to look at; see why in its reply'
+          : fixer.fix?.push_error
+            ? `its fix is on ${step.branch}, but the push failed: ${fixer.fix.push_error}`
+            : `its fix is on ${step.branch} and being pushed`
         : fixer.state === 'ready'
           ? 'it changed nothing; see why in its reply'
           : fixer.state === 'stopped'

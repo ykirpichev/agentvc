@@ -2377,7 +2377,7 @@ impl Window {
     ) -> Result<(Tracked, Option<String>)> {
         self.settle()?;
         let name = self.new_branch_name(name, message)?;
-        let base = self.require_base()?;
+        let mut base = self.require_base()?;
         if let Some(p) = self.owner_elsewhere(&name) {
             return Err(stack_err_with(
                 "owned_by_other_window",
@@ -2395,6 +2395,12 @@ impl Window {
         let old_tip = self.branch_tip(&name);
         if let Some(tip) = old_tip.clone() {
             if !self.repo.is_ancestor(&tip, &base) {
+                // Its PR may have been squash-merged on GitHub since the
+                // last fetch (#274): look at the latest trunk. Offline, the
+                // trunk at hand decides.
+                if self.fetch_trunk().unwrap_or(false) {
+                    base = self.require_base()?;
+                }
                 let probe = Tracked {
                     name: name.clone(),
                     parent: self.state.trunk.clone(),
@@ -4464,6 +4470,84 @@ impl Window {
         ))
     }
 
+    /// Branches whose recorded PR merged on GitHub (say from the web UI)
+    /// with no `stack sync` since (#274). Nothing beyond the PR's head:
+    /// refuse with `pr_merged`, before anything is pushed. New commits on
+    /// top of it, on the trunk: continue the branch like `create --reset`
+    /// does, moving only the new commits onto the fetched trunk, so the
+    /// next PR never proposes the merged work again.
+    fn settle_merged_prs(
+        &mut self,
+        api: &Api,
+        remote: &str,
+        opts: &SubmitOptions,
+        names: &[String],
+    ) -> Result<()> {
+        if !names.iter().any(|n| {
+            self.find(n)
+                .is_some_and(|i| self.state.branches[i].pr.is_some())
+        }) {
+            return Ok(());
+        }
+        let Ok(repo) = crate::github::repo_for(&self.repo.workdir, remote, opts.repo.as_deref())
+        else {
+            return Ok(());
+        };
+        let mut fetched = false;
+        for n in names {
+            let i = self.find(n).expect("tracked");
+            let b = self.state.branches[i].clone();
+            let Some(pr) = b.pr else { continue };
+            let Ok(v) = api.call("GET", &format!("/repos/{repo}/pulls/{pr}"), None) else {
+                continue;
+            };
+            if pr_state_of(&v) != "merged" {
+                continue;
+            }
+            let Some(tip) = self.branch_tip(n) else {
+                continue;
+            };
+            let head = v["head"]["sha"]
+                .as_str()
+                .filter(|h| !h.is_empty())
+                .and_then(|h| self.repo.rev(&format!("{h}^{{commit}}")))
+                .or_else(|| b.pushed.clone());
+            let refuse = |why: &str| {
+                stack_err_with(
+                    "pr_merged",
+                    format!(
+                        "{n}'s PR #{pr} is already merged{why}; nothing was pushed. Run `agentvc stack sync` first"
+                    ),
+                    json!({ "branch": n, "pr": pr }),
+                )
+            };
+            let Some(head) = head else {
+                return Err(refuse(""));
+            };
+            if tip == head || self.repo.is_ancestor(&tip, &head) {
+                return Err(refuse(" and the branch has nothing new"));
+            }
+            if b.parent != self.state.trunk || !self.repo.is_ancestor(&head, &tip) {
+                return Err(refuse(
+                    " and the branch has more than new commits on top of it",
+                ));
+            }
+            if !fetched {
+                self.fetch_trunk()?;
+                fetched = true;
+            }
+            self.state.branches[i].parent_rev = head;
+            self.state.branches[i].pr = None;
+            self.state.branches[i].pr_state = None;
+            let scope = self.upstack(n);
+            if let Err(e) = self.restack(Some(&scope), false) {
+                self.state.branches[i] = b;
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
     pub fn submit(&mut self, opts: &SubmitOptions) -> Result<SubmitResult> {
         self.require_github_remote(opts)?;
         let api = if opts.no_pr {
@@ -4505,6 +4589,9 @@ impl Window {
                         .collect();
                 }
             }
+        }
+        if let Some(api) = api {
+            self.settle_merged_prs(api, &remote, opts, &names)?;
         }
         let stale: Vec<String> = names
             .iter()
@@ -7208,6 +7295,65 @@ mod tests {
                 .code(),
             "bad_branch"
         );
+    }
+
+    /// #274: the PR is squash-merged on GitHub (not by `stack merge`) and
+    /// no `stack sync` ran: submit never opens a second PR with the merged
+    /// work. Nothing new refuses with `pr_merged`; new commits continue the
+    /// branch on the latest trunk with a PR of their own.
+    #[test]
+    fn submit_after_a_merge_on_github_refuses_or_continues_the_branch() {
+        let f = setup();
+        let mut w = Window::open(&f.w1).unwrap();
+        fs::write(f.w1.join("z.txt"), "1\n").unwrap();
+        w.create(Some("z"), Some("Zed"), true).unwrap();
+        let (api, prs) = fake_github_on(Some(f.origin.clone()));
+        let opts = SubmitOptions {
+            repo: Some("o/r".into()),
+            ..Default::default()
+        };
+        let r = w.submit_with(&opts, Some(&api)).unwrap();
+        assert_eq!(r.prs[0].number, 1);
+        let head = rev(&f.w1, "z");
+        // Merged in the web UI.
+        api.call("PUT", "/repos/o/r/pulls/1/merge", Some(json!({})))
+            .unwrap();
+        let e = w.submit_with(&opts, Some(&api)).unwrap_err();
+        assert_eq!(e.code(), "pr_merged", "{e}");
+        assert!(e.to_string().contains("agentvc stack sync"), "{e}");
+        assert_eq!(prs.lock().unwrap().len(), 1, "no second PR");
+        assert_eq!(rev(&f.origin, "z"), head, "nothing pushed");
+
+        // More work on the branch: only that goes into a new PR, on the
+        // trunk that has the squash merge.
+        fs::write(f.w1.join("y.txt"), "2\n").unwrap();
+        git(&f.w1, &["add", "y.txt"]);
+        git(&f.w1, &["commit", "-q", "-m", "More"]);
+        let r = w.submit_with(&opts, Some(&api)).unwrap();
+        assert_eq!((r.prs[0].number, r.prs[0].created), (2, true));
+        assert_eq!(prs.lock().unwrap()[1]["title"], "More");
+        assert_eq!(rev(&f.w1, "z~1"), rev(&f.origin, "main"));
+        assert_eq!(rev(&f.origin, "z"), rev(&f.w1, "z"));
+        assert_eq!(w.state.branches[0].pr, Some(2));
+    }
+
+    /// #274: `create --reset` fetches the trunk first, so a squash merge
+    /// done on GitHub since the last fetch counts as merged.
+    #[test]
+    fn create_reset_sees_a_squash_merge_it_has_not_fetched() {
+        let f = setup();
+        let mut w = Window::open(&f.w1).unwrap();
+        fs::write(f.w1.join("t.txt"), "1\n").unwrap();
+        w.create(Some("thread"), Some("work"), true).unwrap();
+        w.submit_with(&push_only(), None).unwrap();
+        let stale = w.base().unwrap();
+        advance_origin(&f, "t.txt", "1\n");
+        fs::write(f.w1.join("n.txt"), "next\n").unwrap();
+        let (t, c) = w.create_reset(Some("thread"), Some("next"), true).unwrap();
+        assert!(c.is_some());
+        assert_ne!(t.parent_rev, stale);
+        assert_eq!(t.parent_rev, rev(&f.origin, "main"));
+        assert_eq!(rev(&f.w1, "thread~1"), rev(&f.origin, "main"));
     }
 
     /// main has n.py pushed; `ws` re-indents `bar()`; main then edits the

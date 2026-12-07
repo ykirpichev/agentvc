@@ -205,6 +205,8 @@ export type DaemonEvent =
   | { type: 'agent_changed'; agent: string; state: AgentState }
   | { type: 'agent_text'; agent: string; text: string }
   | { type: 'comments_changed'; targets: string[] }
+  /** A background ask of the tools for their models finished: GET /api/agent-models again. */
+  | { type: 'agent_models_changed' }
   | { type: 'resync' }
 
 export interface ApiErrorBody {
@@ -604,6 +606,8 @@ export interface CheckFix {
   /** The commit pushed to the PR once the fix landed. */
   pushed?: string
   push_error?: string
+  /** It changed no files: nothing landed or pushed, the checks are the person's again. */
+  unchanged?: boolean
 }
 
 export type WsOp =
@@ -951,21 +955,51 @@ export interface ToolModelChoice {
   efforts?: string[]
   /** The one the tool runs when given no --model. */
   default?: boolean
+  /** The full model id an alias runs now (Claude: opus -> claude-opus-5-5). */
+  resolved?: string
 }
+
+/**
+ * How asking a tool for its models went: `asking` is no answer yet (being
+ * asked now). Older daemons leave it out, which means `ok`.
+ */
+export type ToolCatalogStatus = 'ok' | 'not_installed' | 'failed' | 'asking'
 
 /** What one installed tool offers, asked from the tool and cached for a few hours. */
 export interface ToolCatalog {
+  /** A failed tool may still carry its last good list. */
   models: ToolModelChoice[]
   /** The tool's own default when no entry is it, e.g. "Opus 5.5". */
   default_detail?: string
   source: string
-  /** Seconds since the epoch. */
+  /** Seconds since the epoch; 0 when never asked. */
   fetched_at: number
+  /** The program asked, e.g. /usr/local/bin/codex. */
+  program?: string
+  program_mtime?: number
+  /** Absent from older daemons: read it as `ok`. */
+  status?: ToolCatalogStatus
+  /** One short line when the last ask failed. */
+  error?: string
+  /** An ask of this tool is in flight (the list may be an older one). */
+  refreshing?: boolean
+  /** Seconds since the epoch of the last failed ask. */
+  failed_at?: number
+  /** Claude only: false when Claude Code is not signed in. */
+  signed_in?: boolean
+  /** Claude only: the full model id its default runs now, e.g. claude-opus-5-5. */
+  default_model?: string
 }
 
-/** GET /api/agent-models: the catalogs of the installed tools, by runner. */
+/**
+ * GET /api/agent-models: each runner's catalog. Newer daemons answer at once
+ * with all three runners and ask the tools in the background; older ones list
+ * only the installed tools that answered.
+ */
 export interface AgentModels {
   tools: Partial<Record<AgentRunner, ToolCatalog>>
+  /** Some tool is being asked; `agent_models_changed` follows when done. */
+  refreshing?: boolean
 }
 
 /** A tool's own effort setting, e.g. effortLevel in ~/.claude/settings.json. */

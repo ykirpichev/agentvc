@@ -119,10 +119,22 @@ losing track of them.
   `cursor-agent --list-models`. Effort levels follow what the tool says the
   picked model takes. The lists are cached in
   `~/.cache/agentvc/models.json` for six hours and asked again when a tool is
-  upgraded; **Refresh model list** at the bottom of the menu, or
-  `agentvc agent models --refresh`, asks again now. A tool that is missing or
-  does not answer gets a short built-in list (Claude Code's aliases) and
-  "Other model…" for any name.
+  upgraded or the environment that changes its answer does
+  (`ANTHROPIC_BASE_URL`, `CLAUDE_CODE_USE_BEDROCK`, `CODEX_HOME`, ...); a
+  tool that failed is asked again after ten minutes. The daemon never waits
+  for a tool: it answers with the cache and asks in the background (the menu
+  updates on `agent_models_changed`). **Refresh model list** at the bottom of
+  the menu, or `agentvc agent models --refresh`, asks again now;
+  `agentvc agent models` says for each tool whether it answered, is not
+  installed, did not answer (and why), or is not signed in. A tool that is
+  missing or does not answer gets a short built-in list (Claude Code's
+  aliases) and "Other model…" for any name. The menu and the agent runner
+  find the tools the same way: `AGENTVC_CLAUDE` / `AGENTVC_CODEX` /
+  `AGENTVC_CURSOR`, then `PATH`, then the usual install folders
+  (`~/.local/bin`, `~/.claude/local`, `~/.npm-global/bin`, `~/.bun/bin`,
+  `~/.volta/bin`, `~/.cargo/bin`, the newest nvm node, `/opt/homebrew/bin`,
+  `/usr/local/bin`); starting an agent whose tool is not found fails at once
+  with `runner_not_installed`.
 - **Agent page** (`/review/a/agN`): its conversation, time, cost, checks, its
   changes as diffs and its recent steps, with the same actions.
 
@@ -400,12 +412,13 @@ web page can start agents or set their commands.
 - `GET /api/agents[?all=1]`: agents newest first, plus `needs_you`,
   `working`, `limit`, `machine` and `can_steer`.
 - `POST /api/agents` with `{workspace, from, at?, prompt, mode?: "new"|"revise" (left out: the prompt decides), runner?, model?, check?, permissions?, command?}`.
-- `GET /api/agent-models[?refresh=1]`: `{tools: {runner: {models: [{id, label, detail?, efforts?, default?}], default_detail?, source, fetched_at}}}`, the models each installed tool offers (`agentvc agent models --json`).
+- `GET /api/agent-models[?refresh=1]`: `{tools: {claude, codex, cursor: {status: "ok"|"not_installed"|"failed"|"asking", error?, refreshing, failed_at?, signed_in?, default_model?, models: [{id, label, detail?, efforts?, default?, resolved?}], default_detail?, source, fetched_at, program, program_mtime}}, refreshing}`, the models each tool offers (`agentvc agent models --json`). It answers at once from the cache; tools that are due are asked in the background and event `agent_models_changed` says when one answered.
 - `GET /api/workspaces/{id}/agent-settings`: `{settings, defaults, machine_limit}`; `PUT` (or `POST`) the settings to replace them. `/api/workspaces` also carries each workspace's `agent_settings`.
 - `GET /api/agents/{id}`: `{agent, steps}`.
 - `POST /api/agents/{id}/reply {text}`, `/approve`, `/deny {reason?}`,
   `/stop`, `/land`, `/discard`.
-- Event `agent_changed {agent, state}`.
+- Event `agent_changed {agent, state}`; `agent_models_changed` when a tool's
+  model list was asked again.
 
 The hosted service is paused; agents are started and answered from the local
 UI, editors and CLI. For a self-hosted `agentvc-cloud` (see `deploy/`): calls
@@ -422,7 +435,9 @@ says how to allow it.
 `agent_busy`, `needs_approval`, `no_question`, `no_tool_call`, `reply_required`,
 `allow_required`, `not_running`, `not_ready`, `nothing_to_land`,
 `branch_moved`, `agent_closed`, `not_an_agent`, `remote_agents_off`,
-`bad_setting`, `command_required`, `remote_shell_off`, `message_required`,
+`bad_setting`, `command_required`, `runner_not_installed` (the runner's
+`claude`, `codex` or `cursor-agent` was not found; `AGENTVC_CLAUDE`,
+`AGENTVC_CODEX` or `AGENTVC_CURSOR` can name it), `remote_shell_off`, `message_required`,
 `bad_branch`, `branch_exists`, `nothing_to_commit`, `landing_queued`,
 `land_incomplete`, `build_lock_busy` (`build-lock --wait` ran out),
 `command_failed` (`build-lock` could not start the command); a failed landing also passes on the stack's codes

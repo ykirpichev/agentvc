@@ -3,7 +3,9 @@
 //! `agentvc_core::agent`.
 //!
 //! - `GET /api/agents[?all=1]`: `agentvc agent ls --json`.
-//! - `GET /api/agent-models[?refresh=1]`: `agentvc agent models --json`.
+//! - `GET /api/agent-models[?refresh=1]`: `{tools: {claude, codex, cursor},
+//!   refreshing}`, as `agentvc agent models --json`, but at once: tools that
+//!   are due (or all, with `refresh`) are asked in the background.
 //! - `POST /api/agents` `{workspace, from, at?, prompt, mode?: "new"|"revise" (left out: the prompt decides),
 //!   model?, check?, command?}`: `{agent}`.
 //! - `GET /api/agents/{id}`: `{agent, steps}` (long tool input and output
@@ -14,7 +16,8 @@
 //!   `/stop`, `/land`, `/discard`.
 //!
 //! Events: `agent_changed {agent, state}` whenever an agent's record changes,
-//! and `agent_text {agent, text}` while a working agent's reply streams in.
+//! `agent_text {agent, text}` while a working agent's reply streams in, and
+//! `agent_models_changed` when a background ask of a tool's models finished.
 //!
 //! Calls relayed from the hosted service may read agents but not start,
 //! answer or land them unless the daemon runs with `--allow-remote-agents`:
@@ -82,12 +85,26 @@ struct ModelsQuery {
     refresh: Option<String>,
 }
 
-/// `GET /api/agent-models[?refresh=1]`: `{tools: {runner: catalog}}`, the
-/// models each installed tool offers (`agentvc agent models --json`).
-async fn models(Query(q): Query<ModelsQuery>) -> ApiResult<serde_json::Value> {
+/// `GET /api/agent-models[?refresh=1]`: `{tools: {runner: catalog},
+/// refreshing}`, the models each tool offers (`agentvc agent models
+/// --json`). Answers at once with what is cached; tools that are due are
+/// asked in the background, and `agent_models_changed` goes out as each
+/// answers.
+async fn models(
+    State(st): State<AppState>,
+    Query(q): Query<ModelsQuery>,
+) -> ApiResult<agentvc_core::model_catalog::Catalogs> {
     let refresh = q.refresh.is_some_and(|v| v != "0" && v != "false");
-    let all = blocking(move || Ok(agentvc_core::model_catalog::catalogs(refresh))).await?;
-    Ok(Json(serde_json::json!({ "tools": all })))
+    let on_change: agentvc_core::model_catalog::OnChange =
+        Arc::new(move || st.send(Event::AgentModelsChanged));
+    let all = blocking(move || {
+        Ok(agentvc_core::model_catalog::catalogs_now(
+            refresh,
+            Some(on_change),
+        ))
+    })
+    .await?;
+    Ok(Json(all))
 }
 
 async fn get_settings(

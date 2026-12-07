@@ -632,17 +632,28 @@ impl Writer {
             c
         };
         match self.runner.as_str() {
-            "codex" => sh(CODEX),
+            "codex" => {
+                let mut c = sh(CODEX);
+                if let Some(p) = crate::resolve_tool("codex") {
+                    c.env("AGENTVC_CODEX", p);
+                }
+                c
+            }
             "cursor" => {
                 // Cursor's CLI takes the prompt as an argument.
                 let mut c = sh(CURSOR);
+                if let Some(p) = crate::resolve_tool("cursor") {
+                    c.env("AGENTVC_CURSOR", p);
+                }
                 c.env("AGENTVC_AGENT_PROMPT", clip(prompt, 100_000));
                 c
             }
             "command" => sh(self.command.as_deref().unwrap_or("false")),
             _ => {
-                let program =
-                    std::env::var(crate::agent::ENV_CLAUDE).unwrap_or_else(|_| "claude".into());
+                let program = crate::resolve_tool("claude").map_or_else(
+                    || std::env::var(crate::agent::ENV_CLAUDE).unwrap_or_else(|_| "claude".into()),
+                    |p| p.display().to_string(),
+                );
                 let mut c = Command::new(program);
                 c.arg("-p")
                     .args(["--output-format", "text"])

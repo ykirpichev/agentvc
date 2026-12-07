@@ -1077,6 +1077,7 @@ fn dropped_note(dropped: &[String]) -> String {
 }
 
 fn main() -> ExitCode {
+    quiet_on_broken_pipe();
     // Windows gives the main thread 1 MiB of stack, which the parser and the
     // larger commands overflow in debug builds; run on a thread with room.
     std::thread::Builder::new()
@@ -1085,6 +1086,30 @@ fn main() -> ExitCode {
         .expect("spawn main thread")
         .join()
         .unwrap_or(ExitCode::FAILURE)
+}
+
+/// `agentvc agent ls | head -3`: the reader goes away, and the next print
+/// panics with "failed printing to stdout: Broken pipe". Exit quietly with
+/// status 0 instead, as other CLIs do when their reader is done (#276).
+/// SIGPIPE stays ignored (Rust's default), so a closed HTTP connection is
+/// still an error to handle, never a silent kill.
+fn quiet_on_broken_pipe() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let p = info.payload();
+        let msg = p
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| p.downcast_ref::<&str>().copied())
+            .unwrap_or_default();
+        let epipe = ["Broken pipe", "os error 32", "os error 232"]
+            .iter()
+            .any(|e| msg.contains(e));
+        if msg.starts_with("failed printing to std") && epipe {
+            std::process::exit(0);
+        }
+        default(info);
+    }));
 }
 
 fn real_main() -> ExitCode {
