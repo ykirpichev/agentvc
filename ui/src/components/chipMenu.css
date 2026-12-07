@@ -47,16 +47,23 @@
   z-index: 40;
   top: calc(100% + 4px);
   left: 0;
+  width: max-content;
   min-width: 250px;
-  max-width: 380px;
-  max-height: 360px;
+  max-width: min(380px, calc(100vw - 16px));
+  /* Set to fit the window when it opens; this is the most it ever gets. */
+  max-height: min(70vh, 520px);
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 4px;
   border: 1px solid var(--vscode-menu-border, var(--border-strong));
   border-radius: 6px;
   background: var(--vscode-menu-background, var(--surface));
   color: var(--vscode-menu-foreground, var(--text));
   box-shadow: var(--shadow-lg);
+}
+.cm-pop.up {
+  top: auto;
+  bottom: calc(100% + 4px);
 }
 .cm-head {
   padding: 6px 8px 2px;
@@ -92,6 +99,23 @@
   background: var(--vscode-menu-selectionBackground, var(--vscode-list-activeSelectionBackground, var(--accent-soft)));
   color: var(--vscode-menu-selectionForeground, var(--vscode-list-activeSelectionForeground, inherit));
 }
+.cm-item.off {
+  cursor: default;
+  color: var(--muted);
+}
+.cm-item.off:hover,
+.cm-item.off:focus-visible {
+  background: transparent;
+  color: var(--muted);
+}
+.cm-item.warn,
+.cm-item.warn:hover {
+  color: var(--promoted);
+}
+:root[data-native] .cm-item.warn,
+:root[data-native] .cm-item.warn:hover {
+  color: var(--vscode-editorWarning-foreground, var(--promoted));
+}
 .cm-tick {
   display: inline-flex;
   justify-content: center;
@@ -110,6 +134,54 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* One row of small choices, e.g. effort levels. */
+.cm-seg {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px 4px 8px;
+}
+.cm-seg-label {
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.cm-seg-opts {
+  display: flex;
+  gap: 2px;
+  margin-left: auto;
+  padding: 2px;
+  border-radius: 5px;
+  background: var(--vscode-input-background, var(--hover));
+}
+.cm-seg-opt {
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 16px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.cm-seg-opt:hover,
+.cm-seg-opt:focus-visible {
+  outline: none;
+  color: var(--text);
+  background: var(--vscode-toolbar-hoverBackground, var(--hover));
+}
+.cm-seg-opt:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--vscode-focusBorder, var(--accent));
+}
+.cm-seg-opt.on {
+  color: var(--vscode-button-foreground, var(--accent-text));
+  background: var(--vscode-button-background, var(--accent-soft));
+  font-weight: 600;
 }
 
 :root[data-native] .cm-pop {

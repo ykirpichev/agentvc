@@ -256,3 +256,58 @@ async fn workspace_agent_settings() {
     let v: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(v["error"]["code"], "remote_shell_off");
 }
+
+/// `/api/agent-models` answers at once while a slow tool is asked in the
+/// background, then says so with `agent_models_changed`.
+#[tokio::test]
+async fn agent_models_answer_at_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let (tmp, main) = fixture();
+    let fake = tmp.path().join("slow-claude");
+    fs::write(
+        &fake,
+        "#!/bin/sh\nread line\nsleep 1\necho '{\"type\":\"control_response\",\"response\":{\"request_id\":\"agentvc-models\",\"response\":{\"models\":[{\"value\":\"opus\",\"displayName\":\"Opus\"}],\"account\":{\"tokenSource\":\"none\"}}}}'\nexec sleep 30\n",
+    )
+    .unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    // Only this test asks for models in this binary.
+    std::env::set_var("AGENTVC_MODEL_CACHE", tmp.path().join("models.json"));
+    std::env::set_var("AGENTVC_CLAUDE", &fake);
+    std::env::set_var("AGENTVC_CODEX", tmp.path().join("no/codex"));
+    std::env::set_var("AGENTVC_CURSOR", tmp.path().join("no/cursor-agent"));
+    let state = AppState::start(&Config::new(&main).with_token(TOKEN)).unwrap();
+    let mut events = state.subscribe();
+    let app = agentvcd::router(state);
+
+    let t0 = std::time::Instant::now();
+    let (s, v) = send(&app, "GET", "/api/agent-models", None, false).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(t0.elapsed() < std::time::Duration::from_millis(900), "{v}");
+    assert_eq!(v["refreshing"], true, "{v}");
+    assert_eq!(v["tools"]["claude"]["status"], "asking", "{v}");
+    assert_eq!(v["tools"]["codex"]["status"], "not_installed", "{v}");
+    assert_eq!(v["tools"]["cursor"]["status"], "not_installed", "{v}");
+
+    let changed = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        loop {
+            let e = serde_json::to_value(events.recv().await.unwrap()).unwrap();
+            if e["type"] == "agent_models_changed" {
+                break;
+            }
+        }
+    })
+    .await;
+    assert!(changed.is_ok(), "no agent_models_changed event");
+    let (_, v) = send(&app, "GET", "/api/agent-models", None, false).await;
+    assert_eq!(v["tools"]["claude"]["status"], "ok", "{v}");
+    assert_eq!(v["tools"]["claude"]["signed_in"], false, "{v}");
+    assert_eq!(v["tools"]["claude"]["models"][0]["id"], "opus", "{v}");
+    for k in [
+        "AGENTVC_MODEL_CACHE",
+        "AGENTVC_CLAUDE",
+        "AGENTVC_CODEX",
+        "AGENTVC_CURSOR",
+    ] {
+        std::env::remove_var(k);
+    }
+}

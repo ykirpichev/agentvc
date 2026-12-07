@@ -8,13 +8,14 @@ import { api } from '../api/client'
 import { useLive, useStreamingText } from '../api/live'
 import type { Agent, AgentConflicts, AgentFixChecks, AgentSeed, AgentStep, AgentList, AgentModels, AgentPermissions, AgentRunner, AgentSettings, PrDescriptions, ToolModel } from '../api/types'
 import { useResource } from '../api/useResource'
+import { useToolCatalogs } from '../api/agentModels'
 import { BrowseCode } from '../components/BrowseCode'
 import { ErrorNote, Skeleton } from '../components/bits'
 import { Markdown } from '../components/Markdown'
 import { AgentSteps } from '../components/AgentSteps'
 import { useThreads } from '../core/comments'
 import { useToast } from '../components/Toaster'
-import { agentLink, agentState, agentsOn, canFollowUp, CONFLICT_WORDS, DEFAULT_BUILD_COMMANDS, DEFAULT_SEED_PATHS, FIX_CHECKS_WORDS, SEED_WORDS, PR_DESCRIPTION_WORDS, DEFAULT_PERMISSIONS, effortLabel, guessMode, modelEfforts, modelLabel, needsYou, runnerModels, PERMISSION_CHIP, PERMISSION_HELP, PERMISSION_WORDS, PERMISSIONS_LINK, resultWords, RUNNER_EFFORTS, RUNNER_WORDS, settingsLine, TOOL_MODEL_HOME, working } from '../core/agents'
+import { agentLink, agentState, agentsOn, canFollowUp, CONFLICT_WORDS, DEFAULT_BUILD_COMMANDS, DEFAULT_SEED_PATHS, FIX_CHECKS_WORDS, SEED_WORDS, PR_DESCRIPTION_WORDS, DEFAULT_PERMISSIONS, effortLabel, findModel, guessMode, modelEfforts, modelLabel, needsYou, notInstalledHelp, runnerModels, SIGN_IN_HELP, toolDefaultName, toolStatus, toolTrouble, PERMISSION_CHIP, PERMISSION_HELP, PERMISSION_WORDS, PERMISSIONS_LINK, resultWords, RUNNER_EFFORTS, RUNNER_WORDS, settingsLine, TOOL_MODEL_HOME, working } from '../core/agents'
 import { ChipMenu, type MenuEntry } from '../components/ChipMenu'
 import { Icon } from '../components/Icon'
 import { branchLink } from '../core/links'
@@ -511,7 +512,7 @@ export function NeedsYou({ list }: { list: AgentList | undefined }) {
   )
 }
 
-/** The runner and model as the model chip names them: "Opus", "Default (opus)". */
+/** The runner and model as the model chip names them: "Opus", "Opus 5.5" for the tool's own default, plus why in the title. */
 function modelChip(
   runner: AgentRunner,
   model: string,
@@ -521,31 +522,79 @@ function modelChip(
   catalogs?: AgentModels['tools'],
 ): { label: string; title: string; id?: string } {
   const name = (id: string) => modelLabel(runner, id, catalogs)
-  if (model) return { label: name(model), title: `${RUNNER_WORDS[runner]} with ${model}`, id: model }
+  const who = RUNNER_WORDS[runner]
+  // What keeps the tool from running as is (not installed, not signed in) goes on every title.
+  const trouble = toolTrouble(runner, catalogs)
+  const t = (words: string) => (trouble ? `${words}. ${trouble}` : words)
+  if (model) return { label: name(model), title: t(`${who} with ${model}`), id: model }
   const def = inherited || repo
-  if (def) return { label: name(def), title: `${RUNNER_WORDS[runner]} with ${def}, the workspace's model`, id: def }
-  if (tool) return { label: name(tool.model), title: `${RUNNER_WORDS[runner]} with ${tool.model}, as picked in ${TOOL_MODEL_HOME[runner] ?? runner} (${tool.source})`, id: tool.model }
-  const own = catalogs?.[runner]?.models.find((m) => m.default)
-  if (own) return { label: 'Default', title: `${RUNNER_WORDS[runner]} with its default, ${own.label}`, id: own.id }
-  return { label: 'Default', title: `${RUNNER_WORDS[runner]} with its own default model` }
+  if (def) return { label: name(def), title: t(`${who} with ${def}, the workspace's model`), id: def }
+  if (tool) return { label: name(tool.model), title: t(`${who} with ${tool.model}, as picked in ${TOOL_MODEL_HOME[runner] ?? runner} (${tool.source})`), id: tool.model }
+  const own = toolDefaultName(runner, catalogs)
+  const cat = catalogs?.[runner]
+  if (own) return { label: own, title: t(`${who} with its own default, ${own}`), id: cat?.models.find((m) => m.default)?.id ?? cat?.default_model }
+  return { label: 'Default', title: t(`${who} with its own default model`) }
+}
+
+/** The composer's own model pick, remembered per workspace like the model menus of Cursor and Claude Code remember theirs. */
+interface ComposerPick {
+  runner: AgentRunner | ''
+  model: string
+  /** Named under "Other model…", not picked from the list. */
+  custom: boolean
+  effort: string
+}
+
+const NO_PICK: ComposerPick = { runner: '', model: '', custom: false, effort: '' }
+const pickKey = (workspace: string) => `agentvc.composer.${workspace}`
+
+/** The pick remembered for a workspace; none when there is none or storage is off limits (e.g. in a webview). */
+function loadPick(workspace: string): ComposerPick {
+  try {
+    const raw = localStorage.getItem(pickKey(workspace))
+    if (!raw) return NO_PICK
+    const p = JSON.parse(raw) as Partial<Record<keyof ComposerPick, unknown>>
+    const str = (v: unknown) => (typeof v === 'string' ? v : '')
+    const runner = str(p.runner)
+    return {
+      runner: runner in RUNNER_WORDS ? (runner as AgentRunner) : '',
+      model: str(p.model),
+      custom: p.custom === true && str(p.model) !== '',
+      effort: str(p.effort),
+    }
+  } catch {
+    return NO_PICK
+  }
+}
+
+/** Remember a pick; all defaults forgets it. */
+function savePick(workspace: string, p: ComposerPick) {
+  try {
+    const keep = { ...p, custom: p.custom && p.model !== '' }
+    if (!keep.runner && !keep.model && !keep.effort) localStorage.removeItem(pickKey(workspace))
+    else localStorage.setItem(pickKey(workspace), JSON.stringify(keep))
+  } catch {
+    // No storage here: the pick lasts until the page closes.
+  }
 }
 
 /**
- * The models the installed tools offer, asked by the daemon (cached there
- * for a few hours). `refresh()` asks the tools again.
+ * Whether a remembered pick still holds once the tools answered: `drop` when
+ * its runner is not installed or its model left the runner's list (names
+ * typed under "Other model…" always hold); `wait` until it can tell.
  */
-function useToolCatalogs(): { catalogs: AgentModels['tools'] | undefined; refreshing: boolean; refresh: () => void; fetchedAt?: number } {
-  const [asked, setAsked] = useState(0)
-  const r = useResource(`agent-models:${asked}`, () => api.agentModels(asked > 0))
-  const catalogs = r.data?.tools
-  const times = Object.values(catalogs ?? {}).map((c) => c!.fetched_at)
-  return {
-    catalogs,
-    refreshing: asked > 0 && r.loading,
-    refresh: () => setAsked((n) => n + 1),
-    fetchedAt: times.length ? Math.min(...times) : undefined,
-  }
+function checkPick(p: ComposerPick, runner: AgentRunner | undefined, catalogs: AgentModels['tools'] | undefined, answered: boolean): 'keep' | 'drop' | 'wait' {
+  if (!p.runner && !p.model) return 'keep'
+  if (!answered || !runner) return 'wait'
+  const status = toolStatus(runner, catalogs)
+  if (status === 'not_installed') return 'drop'
+  if (status === 'asking') return 'wait'
+  if (status !== 'ok' || !p.model || p.custom) return 'keep'
+  return findModel(runner, p.model, catalogs) ? 'keep' : 'drop'
 }
+
+/** Effort levels as the composer's effort row names them, where the menu's words are long. */
+const EFFORT_SHORT: Record<string, string> = { minimal: 'Min', medium: 'Med', xhigh: 'XHigh' }
 
 /** "5 min ago" for a time in seconds since the epoch. */
 function agoSecs(t: number): string {
@@ -576,10 +625,23 @@ export function StartAgent({
   // '' follows the prompt: asking to squash or reword the branch revises it.
   const [modePick, setMode] = useState<'' | 'new' | 'revise'>('')
   const mode: 'new' | 'revise' = modePick || (canRevise ? guessMode(prompt) : 'new')
-  const [runnerPick, setRunner] = useState<AgentRunner | ''>('')
-  const [model, setModel] = useState('')
-  const [otherModel, setOtherModel] = useState(false)
-  const [effort, setEffort] = useState('')
+  // Runner, model and effort as picked here, remembered per workspace.
+  const [pick, setPickNow] = useState(() => loadPick(workspace))
+  const [pickFor, setPickFor] = useState(workspace)
+  // A remembered pick is checked once against the tools' lists.
+  const [restored, setRestored] = useState(true)
+  if (pickFor !== workspace) {
+    setPickFor(workspace)
+    setPickNow(loadPick(workspace))
+    setRestored(true)
+  }
+  const setPick = (patch: Partial<ComposerPick>) => {
+    const next = { ...pick, ...patch }
+    setPickNow(next)
+    setRestored(false)
+    savePick(workspace, next)
+  }
+  const { runner: runnerPick, model, custom: otherModel, effort } = pick
   const [permissions, setPermissions] = useState<AgentPermissions | ''>('')
   const [check, setCheck] = useState('')
   const [checkOpen, setCheckOpen] = useState(false)
@@ -593,7 +655,18 @@ export function StartAgent({
   const wsRunner: AgentRunner = settings?.runner ?? data.data?.defaults.runner ?? 'claude'
   const runner: AgentRunner = runnerPick || wsRunner
   const tools = data.data?.tool_models
-  const { catalogs, refresh: refreshModels, refreshing, fetchedAt } = useToolCatalogs()
+  const { catalogs, loaded, failed, refresh: refreshModels, refreshing, fetchedAt } = useToolCatalogs()
+  if (restored) {
+    const wsKnown = settings?.runner ?? (data.data ? wsRunner : undefined)
+    const verdict = checkPick(pick, pick.runner || wsKnown, catalogs, loaded || failed)
+    if (verdict !== 'wait') {
+      setRestored(false)
+      if (verdict === 'drop') {
+        setPickNow(NO_PICK)
+        savePick(workspace, NO_PICK)
+      }
+    }
+  }
   const wsPermissions = settings?.permissions ?? data.data?.defaults.permissions ?? DEFAULT_PERMISSIONS
   const start = async (e: FormEvent | KeyboardEvent) => {
     e.preventDefault()
@@ -633,58 +706,72 @@ export function StartAgent({
   // of another runner switches the runner too.
   const runners: AgentRunner[] = ['claude', 'codex', 'cursor', ...(wsRunner === 'command' ? (['command'] as const) : [])]
   const pickModel = (r: AgentRunner, m: string, other = false) => {
-    setRunner(r === wsRunner ? '' : r)
-    setModel(m)
-    setOtherModel(other)
     // Levels differ between runners and models: keep a pick only where it exists.
-    const picked = runnerModels(r, catalogs).find((k) => k.id === m)
-    if (!modelEfforts(r, picked).some((e) => e.id === effort)) setEffort('')
+    const keepEffort = modelEfforts(r, findModel(r, m, catalogs)).some((e) => e.id === effort)
+    setPick({ runner: r === wsRunner ? '' : r, model: m, custom: other, effort: keepEffort ? effort : '' })
   }
+  const setEffort = (e: string) => setPick({ effort: e })
   const chip = modelChip(runner, model, runner === wsRunner ? settings?.model : undefined, runner === wsRunner ? data.data?.defaults.model : undefined, tools?.[runner], catalogs)
-  // Effort first, like Cursor's model menu: for the model in use only.
-  const efforts = modelEfforts(runner, chip.id ? runnerModels(runner, catalogs).find((k) => k.id === chip.id) : undefined)
+  // Effort first, like Cursor's model menu: for the model in use only, as one row.
+  const efforts = modelEfforts(runner, findModel(runner, chip.id ?? '', catalogs))
   const wsEffort = runner === wsRunner ? (settings?.effort ?? data.data?.defaults.effort) : undefined
   const toolEffort = data.data?.tool_efforts?.[runner]
   const defaultEffort = wsEffort ?? toolEffort?.effort
+  const effortFlag = (id: string) => (runner === 'claude' ? `claude --effort ${id}` : `model_reasoning_effort = ${id}`)
   const effortEntries: MenuEntry[] = efforts.length
     ? [
-        { kind: 'header', text: 'Effort' },
         {
-          key: 'effort:',
-          label: 'Default',
-          detail: defaultEffort ? effortLabel(runner, defaultEffort) : `${RUNNER_WORDS[runner]}'s own`,
-          title: wsEffort ? "The workspace's effort" : toolEffort ? `From ${toolEffort.source}` : `${RUNNER_WORDS[runner]} decides`,
-          checked: effort === '',
-          onSelect: () => setEffort(''),
+          kind: 'segments',
+          key: 'effort',
+          label: 'Effort',
+          options: [
+            {
+              key: 'effort:',
+              label: 'Default',
+              title:
+                (defaultEffort ? `${effortLabel(runner, defaultEffort)}: ` : '') +
+                (wsEffort ? "the workspace's effort" : toolEffort ? `from ${toolEffort.source}` : `${RUNNER_WORDS[runner]} decides`),
+              checked: effort === '',
+              onSelect: () => setEffort(''),
+            },
+            ...efforts.map((e) => ({
+              key: `effort:${e.id}`,
+              label: EFFORT_SHORT[e.id] ?? e.label,
+              title: `${e.label}${e.detail ? ` · ${e.detail}` : ''} (${effortFlag(e.id)})`,
+              checked: effort === e.id,
+              onSelect: () => setEffort(e.id),
+            })),
+          ],
         },
-        ...efforts.map((e) => ({
-          key: `effort:${e.id}`,
-          label: e.label,
-          detail: e.detail,
-          title: runner === 'claude' ? `claude --effort ${e.id}` : `model_reasoning_effort = ${e.id}`,
-          checked: effort === e.id,
-          onSelect: () => setEffort(e.id),
-        })),
         { kind: 'sep' },
       ]
     : []
+  // Before the daemon first answers, every tool reads as being asked.
+  const answered = loaded || failed
   const modelEntries: MenuEntry[] = [...effortEntries, ...runners.flatMap((r, i): MenuEntry[] => {
     const here = runner === r
+    const head: MenuEntry[] = [...(i ? [{ kind: 'sep' } as const] : []), { kind: 'header', text: RUNNER_WORDS[r] }]
+    const status = answered ? toolStatus(r, catalogs) : 'asking'
+    const cat = catalogs?.[r]
+    if (status === 'not_installed')
+      return [...head, { key: `${r}:missing`, label: 'Not installed', disabled: true, title: notInstalledHelp(r, catalogs) }]
     const inherited = r === wsRunner ? settings?.model : undefined
     const def = modelChip(r, '', inherited, r === wsRunner ? data.data?.defaults.model : undefined, tools?.[r], catalogs)
-    const known = runnerModels(r, catalogs)
-    const cat = catalogs?.[r]
-    const ownDefault = cat?.default_detail ?? cat?.models.find((k) => k.default)?.label
-    const custom = here && model !== '' && !known.some((k) => k.id === model)
+    const known = answered ? runnerModels(r, catalogs) : []
+    const custom = here && otherModel && model !== ''
+    const checkedDefault = here && model === '' && !otherModel
     return [
-      ...(i ? [{ kind: 'sep' } as const] : []),
-      { kind: 'header', text: RUNNER_WORDS[r] },
+      ...head,
+      ...(r === 'claude' && cat?.signed_in === false
+        ? [{ key: 'claude:signin', label: 'Not signed in', detail: 'run claude, then /login', tone: 'warn', disabled: true, title: SIGN_IN_HELP } as const]
+        : []),
       {
         key: `${r}:`,
         label: 'Default',
-        detail: def.label === 'Default' ? (ownDefault ?? (r === 'cursor' ? "Cursor CLI's choice" : r === 'command' ? 'your command' : undefined)) : def.label,
+        detail: def.label === 'Default' ? (r === 'cursor' ? "Cursor CLI's choice" : r === 'command' ? 'your command' : undefined) : def.label,
         title: def.title,
-        checked: here && model === '' && !otherModel,
+        checked: checkedDefault,
+        anchor: checkedDefault,
         onSelect: () => pickModel(r, ''),
       },
       ...known.map((k) => ({
@@ -692,10 +779,25 @@ export function StartAgent({
         label: k.label,
         // The tool's first words only ("Opus 5.5"); the rest on hover.
         detail: k.detail?.split(' · ')[0],
-        title: [k.id + (k.default ? ` (${RUNNER_WORDS[r]}'s default)` : ''), k.detail].filter(Boolean).join(': '),
-        checked: here && model === k.id,
+        title: [k.id + (k.resolved && k.resolved !== k.id ? ` (now ${k.resolved})` : '') + (k.default ? ` (${RUNNER_WORDS[r]}'s default)` : ''), k.detail].filter(Boolean).join(': '),
+        checked: here && !otherModel && model === k.id,
+        anchor: here && !otherModel && model === k.id,
         onSelect: () => pickModel(r, k.id),
       })),
+      ...(status === 'asking' && !known.length ? [{ key: `${r}:asking`, label: `Asking ${RUNNER_WORDS[r]}…`, disabled: true, title: `Waiting for ${RUNNER_WORDS[r]} to say which models it offers` }] : []),
+      ...(status === 'failed'
+        ? [
+            {
+              key: `${r}:retry`,
+              label: "Didn't answer",
+              detail: refreshing ? 'asking…' : 'Retry',
+              tone: 'warn' as const,
+              keepOpen: true,
+              title: `${RUNNER_WORDS[r]} didn't say which models it offers${cat?.error ? `: ${cat.error}` : ''}. Click to ask again.`,
+              onSelect: refreshing ? undefined : refreshModels,
+            },
+          ]
+        : []),
       ...(r === 'command'
         ? []
         : [
@@ -703,7 +805,8 @@ export function StartAgent({
               key: `${r}:other`,
               label: custom ? model : 'Other model…',
               detail: custom ? 'by name' : undefined,
-              checked: here && (custom || otherModel),
+              checked: here && otherModel,
+              anchor: here && otherModel,
               onSelect: () => pickModel(r, custom ? model : '', true),
             },
           ]),
@@ -711,9 +814,10 @@ export function StartAgent({
   }), { kind: 'sep' }, {
     key: 'refresh-models',
     label: refreshing ? 'Asking the tools…' : 'Refresh model list',
-    detail: fetchedAt ? agoSecs(fetchedAt) : undefined,
+    detail: refreshing ? undefined : fetchedAt ? agoSecs(fetchedAt) : undefined,
     title: 'Ask the installed claude, codex and cursor-agent which models they offer (agentvc agent models --refresh)',
-    onSelect: refreshModels,
+    keepOpen: true,
+    onSelect: refreshing ? undefined : refreshModels,
   }]
   const shownEffort = effort || (efforts.length ? defaultEffort : undefined)
   const modelLabelText =
@@ -805,14 +909,14 @@ export function StartAgent({
             void start(e as unknown as KeyboardEvent)
           }}
         />
-        {(otherModel || (model !== '' && !runnerModels(runner, catalogs).some((k) => k.id === model))) && runner !== 'command' && (
+        {otherModel && runner !== 'command' && (
           <div className="ag-composer-extra">
             <label>
               Model name
               <input
                 value={model}
                 autoFocus={otherModel && model === ''}
-                onChange={(e) => setModel(e.target.value)}
+                onChange={(e) => setPick({ model: e.target.value })}
                 placeholder={runner === 'claude' ? 'as claude --model takes it' : runner === 'codex' ? 'as codex --model takes it' : 'as cursor-agent --model takes it'}
               />
             </label>
@@ -852,24 +956,42 @@ export function StartAgent({
   )
 }
 
-/** "Default (…)" for the model: the repo's default, else the tool's own choice. */
-function defaultModel(runner: AgentRunner, repo: string | undefined, tool: ToolModel | undefined, prefix = 'Default'): { label: string; title?: string } {
-  if (repo) return { label: `${prefix} (${repo}, repo setting)` }
+/** "Default (…)" for the model, naming what runs: the repo's default, else the tool's own choice. */
+function defaultModel(runner: AgentRunner, repo: string | undefined, tool: ToolModel | undefined, catalogs?: AgentModels['tools'], prefix = 'Default'): { label: string; title?: string } {
+  const name = (id: string) => modelLabel(runner, id, catalogs)
+  if (repo) return { label: `${prefix} (${name(repo)}, repo setting)`, title: repo }
   const home = TOOL_MODEL_HOME[runner]
   if (tool && home)
     return {
-      label: `${prefix} (${tool.model}, as in ${home})`,
-      title: `From ${tool.source}`,
+      label: `${prefix} (${name(tool.model)}, as in ${home})`,
+      title: `${tool.model}, from ${tool.source}`,
     }
+  const own = toolDefaultName(runner, catalogs)
+  if (own) return { label: `${prefix} (${own}, ${RUNNER_WORDS[runner]}'s default)` }
   if (home) return { label: `${prefix} (${home}'s own choice)` }
   return { label: `${prefix} (the tool's own choice)` }
 }
 
 const OTHER = '\u0000other'
+const ASKING = '\u0000asking'
+
+/** A few words under the model field when the runner's tool can't run as is; the whole story on hover. */
+function ToolHint({ runner, catalogs }: { runner: AgentRunner; catalogs?: AgentModels['tools'] }) {
+  const trouble = toolTrouble(runner, catalogs)
+  if (!trouble) return null
+  const c = catalogs?.[runner]
+  const words = c?.status === 'not_installed' ? `${RUNNER_WORDS[runner]} is not installed here` : runner === 'claude' && c?.signed_in === false ? 'Claude Code is not signed in' : `${RUNNER_WORDS[runner]} didn't list its models`
+  return (
+    <span className="model-hint" title={trouble}>
+      <Icon name="warn" size={13} /> {words}
+    </span>
+  )
+}
 
 /**
- * The model: for Claude Code a dropdown of its aliases with the tool's own
- * choice as the default, plus "Other model name…"; for other runners a name.
+ * The model: a dropdown of what the runner's tool offers with the tool's own
+ * choice as the default, plus "Other model name…"; for a custom command, or a
+ * tool that lists nothing, a name.
  */
 function ModelPicker({
   id,
@@ -890,15 +1012,21 @@ function ModelPicker({
 }) {
   const choices = runnerModels(runner, catalogs)
   const known = choices.some((m) => m.id === value)
-  const [other, setOther] = useState(value !== '' && !known)
-  if (runner === 'command' || !choices.length)
-    return <input id={id} value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)} placeholder={fallback.label} title={fallback.title} />
+  const asking = toolStatus(runner, catalogs) === 'asking' && !choices.length
+  const [other, setOther] = useState(value !== '' && !known && !asking)
+  if (runner === 'command' || (!choices.length && !asking))
+    return (
+      <span className="model-pick">
+        <input id={id} value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)} placeholder={fallback.label} title={fallback.title} />
+        <ToolHint runner={runner} catalogs={catalogs} />
+      </span>
+    )
   return (
     <span className="model-pick">
       <span className="native-select">
         <select
           id={id}
-          value={other ? OTHER : value}
+          value={other ? OTHER : value !== '' && !known ? OTHER : value}
           disabled={disabled}
           title={value ? undefined : fallback.title}
           onChange={(e) => {
@@ -913,19 +1041,25 @@ function ModelPicker({
               {m.detail ? `${m.label} · ${m.detail}` : m.label}
             </option>
           ))}
+          {asking && (
+            <option value={ASKING} disabled>
+              Asking {RUNNER_WORDS[runner]} for its models…
+            </option>
+          )}
           <option value={OTHER}>Other model name…</option>
         </select>
       </span>
-      {other && (
+      {(other || (value !== '' && !known)) && (
         <input
           aria-label="Model name"
           value={value}
           disabled={disabled}
-          autoFocus
+          autoFocus={other}
           onChange={(e) => onChange(e.target.value)}
           placeholder={`full model name, as ${runner === 'claude' ? 'claude' : runner === 'codex' ? 'codex' : 'cursor-agent'} --model takes it`}
         />
       )}
+      <ToolHint runner={runner} catalogs={catalogs} />
     </span>
   )
 }
@@ -1088,7 +1222,7 @@ export function AgentSettingsForm({ workspace }: { workspace: string }) {
             value={s.model ?? ''}
             disabled={!steer}
             onChange={(v) => set({ model: v || undefined })}
-            fallback={defaultModel(runner, defaults.model, tool)}
+            fallback={defaultModel(runner, defaults.model, tool, catalogs)}
             catalogs={catalogs}
           />
         </Setting>
@@ -1420,6 +1554,7 @@ export function AgentPage() {
   const { id = '' } = useParams()
   const steer = useCanSteer()
   const data = useResource(`agent:${id}`, () => api.agent(id))
+  const { catalogs } = useToolCatalogs()
   const [open, setOpen] = useState<Set<string> | null>(null)
   const [tab, setTab] = useState<AgentTab | null>(null)
   const target = `agent:${id}`
@@ -1450,7 +1585,7 @@ export function AgentPage() {
     { k: 'Time', v: a.seconds + ticked > 0 ? duration(a.seconds + ticked) : '—' },
     { k: 'Cost', v: a.cost_usd > 0 ? money(a.cost_usd) : active ? 'after this turn' : '—', title: active ? 'Claude Code reports the cost when this turn ends' : undefined },
     { k: 'Turns', v: a.turns > 0 ? String(a.turns) : '—', title: 'Model turns, as the runner counts them' },
-    a.model ? { k: 'Model', v: modelLabel(a.runner as AgentRunner, a.model) } : null,
+    a.model ? { k: 'Model', v: modelLabel(a.runner as AgentRunner, a.model, catalogs), title: a.model } : null,
     { k: 'Checks', v: a.tests ? (a.tests.passed ? 'pass' : 'fail') : 'none', tone: a.tests ? (a.tests.passed ? 'ok' : 'bad') : undefined },
   ].filter((x) => x !== null)
   return (

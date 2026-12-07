@@ -1,7 +1,7 @@
 // Agents in plain words: one state each, shown as one dot and a few words,
 // and the order of the "Needs you" list. Shared by every surface.
 
-import type { Agent, AgentModels, AgentConflicts, AgentFixChecks, AgentSeed, PrDescriptions, AgentPermissions, AgentRunner, AgentSettings, AgentState, Resolving } from '../api/types'
+import type { Agent, AgentModels, ToolCatalogStatus, AgentConflicts, AgentFixChecks, AgentSeed, PrDescriptions, AgentPermissions, AgentRunner, AgentSettings, AgentState, Resolving } from '../api/types'
 
 export type AgentTone = 'ask' | 'bad' | 'ok' | 'run' | 'mute'
 
@@ -167,6 +167,8 @@ export interface ModelChoice {
   efforts?: string[]
   /** What its tool runs when given no model. */
   default?: boolean
+  /** The full model id an alias runs now: opus -> claude-opus-5-5. */
+  resolved?: string
 }
 
 /**
@@ -188,10 +190,38 @@ export const RUNNER_MODELS: Partial<Record<AgentRunner, ModelChoice[]>> = {
   cursor: [{ id: 'auto', label: 'Auto', detail: 'Cursor picks' }],
 }
 
-/** The models a runner's menu lists: what its installed tool said, else the fallback. */
+/** The program each tool is looked for as, and the variable that names another. */
+export const TOOL_PROGRAM: Partial<Record<AgentRunner, { program: string; env: string }>> = {
+  claude: { program: 'claude', env: 'AGENTVC_CLAUDE' },
+  codex: { program: 'codex', env: 'AGENTVC_CODEX' },
+  cursor: { program: 'cursor-agent', env: 'AGENTVC_CURSOR' },
+}
+
+/** How asking a runner's tool went; `unknown` when the daemon said nothing of it (older daemons). */
+export type ToolStatus = ToolCatalogStatus | 'unknown'
+
+export function toolStatus(runner: AgentRunner, catalogs?: AgentModels['tools']): ToolStatus {
+  if (runner === 'command') return 'ok'
+  const c = catalogs?.[runner]
+  return c ? (c.status ?? 'ok') : 'unknown'
+}
+
+/**
+ * The models a runner's menu lists: what its installed tool said, else the
+ * fallback. Nothing for a tool that is not installed, or still being asked
+ * for the first time (no fallback that the answer then replaces).
+ */
 export function runnerModels(runner: AgentRunner, catalogs?: AgentModels['tools']): ModelChoice[] {
-  const found = catalogs?.[runner]?.models
-  return found && found.length ? found : (RUNNER_MODELS[runner] ?? [])
+  const c = catalogs?.[runner]
+  if (c?.models?.length) return c.models
+  if (c?.status === 'not_installed' || c?.status === 'asking') return []
+  return RUNNER_MODELS[runner] ?? []
+}
+
+/** A runner's menu entry for a model id: by id, or by the full id one of its aliases runs now. */
+export function findModel(runner: AgentRunner, id: string, catalogs?: AgentModels['tools']): ModelChoice | undefined {
+  if (!id) return undefined
+  return runnerModels(runner, catalogs).find((m) => m.id === id) ?? catalogs?.[runner]?.models.find((m) => m.resolved === id)
 }
 
 /**
@@ -230,9 +260,50 @@ export function modelEfforts(runner: AgentRunner, model: ModelChoice | undefined
   return model.efforts.map((id) => usual.find((e) => e.id === id) ?? { id, label: effortLabel(runner, id) })
 }
 
-/** A model id as its menu names it: `opus` -> Opus; unknown names stay as they are. */
+/**
+ * A model id as its menu names it: `opus` -> Opus. A full id that an alias
+ * runs now is named by the model ("claude-opus-5-5" -> Opus 5.5); unknown
+ * names stay as they are.
+ */
 export function modelLabel(runner: AgentRunner, id: string, catalogs?: AgentModels['tools']): string {
-  return runnerModels(runner, catalogs).find((m) => m.id === id)?.label ?? RUNNER_MODELS[runner]?.find((m) => m.id === id)?.label ?? id
+  const listed = runnerModels(runner, catalogs).find((m) => m.id === id)
+  if (listed) return listed.label
+  const c = catalogs?.[runner]
+  const alias = c?.models.find((m) => m.resolved === id)
+  if (alias) return alias.detail?.split(' · ')[0] || alias.label
+  if (c?.default_model === id && c.default_detail) return c.default_detail
+  return RUNNER_MODELS[runner]?.find((m) => m.id === id)?.label ?? id
+}
+
+/** What a runner's tool runs when given no model, as its menu names it ("Opus 5.5"); undefined when nobody knows. */
+export function toolDefaultName(runner: AgentRunner, catalogs?: AgentModels['tools']): string | undefined {
+  const c = catalogs?.[runner]
+  if (!c) return undefined
+  if (c.default_detail) return c.default_detail
+  const own = c.models.find((m) => m.default)
+  if (own) return own.label
+  return c.default_model ? modelLabel(runner, c.default_model, catalogs) : undefined
+}
+
+/** Where a tool was looked for, and how to point at another: for "Not installed". */
+export function notInstalledHelp(runner: AgentRunner, catalogs?: AgentModels['tools']): string {
+  const p = TOOL_PROGRAM[runner]
+  if (!p) return `${RUNNER_WORDS[runner]} is not installed here.`
+  const looked = catalogs?.[runner]?.program || p.program
+  return `No ${looked} found on this machine's PATH. Install ${RUNNER_WORDS[runner]}, or set ${p.env} to the program to run.`
+}
+
+/** Says how to sign Claude Code in. */
+export const SIGN_IN_HELP = 'Claude Code is not signed in here: run claude in a terminal, then /login.'
+
+/** One line on what keeps a runner's tool from running as is, for tooltips and hints; undefined when nothing does. */
+export function toolTrouble(runner: AgentRunner, catalogs?: AgentModels['tools']): string | undefined {
+  const c = catalogs?.[runner]
+  if (!c) return undefined
+  if (c.status === 'not_installed') return `${RUNNER_WORDS[runner]} is not installed. ${notInstalledHelp(runner, catalogs)}`
+  if (runner === 'claude' && c.signed_in === false) return SIGN_IN_HELP
+  if (c.status === 'failed') return `${RUNNER_WORDS[runner]} didn't say which models it offers${c.error ? ` (${c.error})` : ''}.`
+  return undefined
 }
 
 /** Short names for the permission chip. */

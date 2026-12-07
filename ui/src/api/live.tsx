@@ -7,7 +7,7 @@ export type Connection = 'connecting' | 'live' | 'offline'
 export interface ReceivedEvent {
   seq: number
   at: number
-  event: Exclude<DaemonEvent, { type: 'hello' } | { type: 'resync' } | { type: 'agent_text' }>
+  event: Exclude<DaemonEvent, { type: 'hello' } | { type: 'resync' } | { type: 'agent_text' } | { type: 'agent_models_changed' }>
 }
 
 interface LiveState {
@@ -52,6 +52,21 @@ export function useStreamingText(id: string): string | undefined {
   return useSyncExternalStore(subscribe, () => streaming.get(id))
 }
 
+// Told when the tools' model lists changed (`agent_models_changed`), and on
+// every (re)connect in case one was missed. Kept out of `revision` too: the
+// lists are not part of the space.
+const modelListeners = new Set<(why: 'changed' | 'connected') => void>()
+const modelsChanged = (why: 'changed' | 'connected') => modelListeners.forEach((l) => l(why))
+
+/** Call `l` when the daemon says the tools' model lists changed, or the socket (re)connected; returns the unsubscribe. */
+// eslint-disable-next-line react-refresh/only-export-components
+export function onAgentModelsChanged(l: (why: 'changed' | 'connected') => void): () => void {
+  modelListeners.add(l)
+  return () => {
+    modelListeners.delete(l)
+  }
+}
+
 /** Keeps one WebSocket to `/api/events` open, reconnecting with backoff. */
 export function LiveProvider({ children }: { children: ReactNode }) {
   const [connection, setConnection] = useState<Connection>('connecting')
@@ -79,10 +94,15 @@ export function LiveProvider({ children }: { children: ReactNode }) {
           setStreaming(ev.agent, ev.text)
           return
         }
+        if (ev.type === 'agent_models_changed') {
+          modelsChanged('changed')
+          return
+        }
         if (ev.type === 'agent_changed' && !['queued', 'running', 'asking', 'needs_approval'].includes(ev.state)) setStreaming(ev.agent, '')
         if (ev.type === 'hello') {
           attempt = 0
           setConnection('live')
+          modelsChanged('connected')
           // We may have missed changes while disconnected.
           setRevision((r) => r + 1)
           return

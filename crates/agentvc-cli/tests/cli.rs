@@ -3698,3 +3698,24 @@ fn pr_continues_the_remote_head_after_a_bot_restack() {
     );
     assert_eq!(git(&w, &["rev-parse", &format!("{commit}^2")]), bot_head);
 }
+
+/// #276: `agentvc agent ls | head -3`: a reader that went away is no panic,
+/// just a quiet exit with status 0.
+#[cfg(unix)]
+#[test]
+fn a_closed_stdout_exits_quietly() {
+    let tmp = tempdir();
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let out = std::process::Command::new(assert_cmd::cargo::cargo_bin("agentvc"))
+        .arg("--json")
+        .arg("-C")
+        .arg(tmp.path())
+        .args(["stack", "log"])
+        .stdout(writer)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+}
