@@ -2624,6 +2624,71 @@ pub fn publish(cwd: &Path) -> Result<Published> {
     })
 }
 
+/// A stack `stack get TARGET` would pick up that another window on this
+/// machine still tracks: a worktree of this repo, or a workspace of another
+/// checkout (clone) of its space (#275). Getting it from the remote would
+/// leave two copies here that both restack and push the same branches, so
+/// `stack get` moves it instead (`stack give` from that window).
+#[derive(Clone, Debug, Serialize)]
+pub struct LocalHolder {
+    /// The workspace that tracks it now.
+    pub workspace: String,
+    /// Its folder.
+    pub path: PathBuf,
+    /// The bottom branches to give (each with everything above it).
+    pub roots: Vec<String>,
+}
+
+/// Where on this machine TARGET (a workspace id or name, or a branch) of
+/// `stack get` is tracked now, other than the window at `cwd`.
+pub fn local_holder(cwd: &Path, target: &str) -> Result<Option<LocalHolder>> {
+    let w = Window::open(cwd)?;
+    for l in space_locals(&w)? {
+        if canon(&l.git_dir) == canon(&w.git_dir) {
+            continue;
+        }
+        let Ok(Some(state)) = read_state(&l.git_dir) else {
+            continue;
+        };
+        if state.branches.is_empty() {
+            continue;
+        }
+        let names: Vec<&str> = state.branches.iter().map(|b| b.name.as_str()).collect();
+        let parent = |n: &str| {
+            state
+                .branches
+                .iter()
+                .find(|b| b.name == n)
+                .map(|b| b.parent.clone())
+        };
+        let root_of = |n: &str| {
+            let mut root = n.to_string();
+            while let Some(p) = parent(&root).filter(|p| names.contains(&p.as_str())) {
+                root = p;
+            }
+            root
+        };
+        let roots: Vec<String> = if l.record.id == target || l.record.name == target {
+            state
+                .branches
+                .iter()
+                .filter(|b| !names.contains(&b.parent.as_str()))
+                .map(|b| b.name.clone())
+                .collect()
+        } else if names.contains(&target) {
+            vec![root_of(target)]
+        } else {
+            continue;
+        };
+        return Ok(Some(LocalHolder {
+            workspace: l.record.id.clone(),
+            path: l.path.clone(),
+            roots,
+        }));
+    }
+    Ok(None)
+}
+
 /// `agentvc stack get TARGET`: pick up a stack another machine published
 /// (`stack submit` / `workspace publish`) in the worktree at `cwd`. TARGET is
 /// a published workspace's id or name (its whole stack), or a branch in one

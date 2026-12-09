@@ -498,6 +498,198 @@ pub fn refresh(space: &Space, attempt: i64) -> Result<Refreshed> {
     })
 }
 
+/// What [`merge`] did.
+#[derive(Clone, Debug, Serialize)]
+pub struct MergedAttemptPr {
+    pub url: String,
+    pub number: u64,
+    /// The merge commit on the base branch (`None` on a dry run).
+    pub sha: Option<String>,
+    /// Already merged before this call (nothing was done).
+    pub already_merged: bool,
+    /// `--dry-run`: it could merge now, nothing was changed.
+    pub dry_run: bool,
+    /// Attempts the merge was recorded on.
+    pub attempts: Vec<i64>,
+}
+
+fn merge_err(code: &'static str, message: String, f: &PrFeedback) -> Error {
+    Error::Stack {
+        code,
+        message,
+        details: Some(json!({
+            "url": f.url,
+            "number": f.number,
+            "checks": f.checks,
+            "decision": f.decision,
+            "mergeable": f.mergeable,
+            "mergeable_state": f.mergeable_state,
+        })),
+    }
+}
+
+/// `agentvc pr aN --merge` (#291): merge the PR exported from attempt N
+/// (or the attempt it was forked from) once it can merge: open, not a
+/// draft, checks passed (or none), no change request, mergeable. The head
+/// commit just checked guards the merge, so a push in between makes GitHub
+/// refuse it rather than merge unchecked code. The merge commit is then
+/// recorded on the attempts, as `pr --refresh` does. `method` is `squash`
+/// (default), `merge` or `rebase`.
+pub fn merge(
+    space: &Space,
+    attempt: i64,
+    method: Option<&str>,
+    dry_run: bool,
+) -> Result<MergedAttemptPr> {
+    let (_, url) = pr_url_for(space, attempt)?.ok_or(Error::NoPr(attempt))?;
+    let (repo, number) = github::parse_pr_url(&url).ok_or_else(|| Error::NotFound {
+        kind: "pull request",
+        id: url.clone(),
+    })?;
+    merge_with(
+        space,
+        &Api::new(github::token()?),
+        &repo,
+        number,
+        method,
+        dry_run,
+    )
+}
+
+pub(crate) fn merge_with(
+    space: &Space,
+    api: &Api,
+    repo: &str,
+    number: u64,
+    method: Option<&str>,
+    dry_run: bool,
+) -> Result<MergedAttemptPr> {
+    let method = method.unwrap_or("squash");
+    if !matches!(method, "squash" | "merge" | "rebase") {
+        return Err(Error::Stack {
+            code: "bad_method",
+            message: format!("merge method {method} is not squash, merge or rebase"),
+            details: None,
+        });
+    }
+    let f = fetch_with(api, repo, number)?;
+    let attempts_of = |space: &Space| -> Result<Vec<i64>> {
+        Ok(space
+            .prs()?
+            .into_iter()
+            .find(|(u, _)| *u == f.url)
+            .map(|(_, ids)| ids)
+            .unwrap_or_default())
+    };
+    if f.state == "merged" {
+        let attempts = attempts_of(space)?;
+        space.store_feedback(&attempts, &f)?;
+        return Ok(MergedAttemptPr {
+            url: f.url.clone(),
+            number,
+            sha: f.merge_commit.clone(),
+            already_merged: true,
+            dry_run,
+            attempts,
+        });
+    }
+    let n = number;
+    let why: Option<(&'static str, String)> = if f.state == "closed" {
+        Some(("pr_closed", format!("PR #{n} is closed")))
+    } else if f.draft {
+        Some((
+            "pr_draft",
+            format!("PR #{n} is a draft; mark it ready for review first"),
+        ))
+    } else if f.checks.state == "fail" {
+        Some((
+            "checks_failed",
+            format!("checks fail on PR #{n}: {}", f.checks.failing.join(", ")),
+        ))
+    } else if f.checks.state == "pending" {
+        Some((
+            "checks_pending",
+            format!(
+                "checks are still running on PR #{n} ({}); run this again when they pass",
+                f.checks.running.join(", ")
+            ),
+        ))
+    } else if f.decision == "changes_requested" {
+        Some((
+            "changes_requested",
+            format!("changes were requested on PR #{n}"),
+        ))
+    } else if f.mergeable == Some(false) || f.mergeable_state.as_deref() == Some("dirty") {
+        Some((
+            "not_mergeable",
+            format!(
+                "PR #{n} conflicts with its base; `agentvc rebase aN` and `agentvc pr aN` first"
+            ),
+        ))
+    } else if f.mergeable_state.as_deref() == Some("blocked") {
+        Some((
+            "blocked",
+            format!("PR #{n} is blocked by branch protection (a required review or check)"),
+        ))
+    } else {
+        None
+    };
+    if let Some((code, msg)) = why {
+        return Err(merge_err(code, msg, &f));
+    }
+    if dry_run {
+        return Ok(MergedAttemptPr {
+            url: f.url.clone(),
+            number,
+            sha: None,
+            already_merged: false,
+            dry_run: true,
+            attempts: attempts_of(space)?,
+        });
+    }
+    let v = api
+        .call(
+            "PUT",
+            &format!("/repos/{repo}/pulls/{n}/merge"),
+            Some(json!({ "merge_method": method, "sha": f.head_sha })),
+        )
+        .map_err(|e| {
+            merge_err(
+                "merge_failed",
+                format!("GitHub did not merge PR #{n}: {e}"),
+                &f,
+            )
+        })?;
+    if v["merged"].as_bool() == Some(false) {
+        return Err(merge_err(
+            "merge_failed",
+            format!(
+                "GitHub did not merge PR #{n}: {}",
+                v["message"].as_str().unwrap_or("no reason given")
+            ),
+            &f,
+        ));
+    }
+    let sha = v["sha"].as_str().map(str::to_string);
+    // Record the merge on the attempts, as `pr --refresh` would. GitHub
+    // can take a moment to report it; fall back to what the merge said.
+    let attempts = attempts_of(space)?;
+    let mut after = fetch_with(api, repo, n).unwrap_or_else(|_| f.clone());
+    if after.state != "merged" {
+        after.state = "merged".into();
+        after.merge_commit = sha.clone();
+    }
+    space.store_feedback(&attempts, &after)?;
+    Ok(MergedAttemptPr {
+        url: f.url.clone(),
+        number,
+        sha,
+        already_merged: false,
+        dry_run: false,
+        attempts,
+    })
+}
+
 /// Refresh every PR that is not known to be merged or closed. Stops at the
 /// first rate-limit error, returning it with what was refreshed so far.
 pub fn refresh_open(space: &Space) -> (Vec<Refreshed>, Option<Error>) {
@@ -657,6 +849,139 @@ mod tests {
             )
             .unwrap();
         assert_eq!(merged, 1);
+    }
+
+    /// A fake GitHub with one PR (#7 of o/r) whose check conclusion is
+    /// `checks.0`; PUT /merge squash-merges it when the guard SHA matches.
+    /// Returns the API and the merge requests it got.
+    fn fake_pr(
+        checks: std::sync::Arc<std::sync::Mutex<String>>,
+    ) -> (Api, std::sync::Arc<std::sync::Mutex<Vec<Value>>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let merges = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let seen = merges.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let mut parts = line.split_whitespace();
+                let method = parts.next().unwrap_or_default().to_string();
+                let path = parts.next().unwrap_or_default().to_string();
+                let mut len = 0usize;
+                loop {
+                    let mut h = String::new();
+                    reader.read_line(&mut h).unwrap();
+                    if h.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0u8; len];
+                reader.read_exact(&mut body).unwrap();
+                let merged = !seen.lock().unwrap().is_empty();
+                let v = if method == "PUT" && path.ends_with("/pulls/7/merge") {
+                    let req: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                    seen.lock().unwrap().push(req.clone());
+                    if req["sha"] == "head1" {
+                        json!({ "merged": true, "sha": "merge1" })
+                    } else {
+                        json!({ "merged": false, "message": "Head branch was modified" })
+                    }
+                } else if path.ends_with("/pulls/7") {
+                    json!({
+                        "state": if merged { "closed" } else { "open" },
+                        "merged": merged, "draft": false, "mergeable": true,
+                        "mergeable_state": "clean", "head": { "sha": "head1" },
+                        "merge_commit_sha": if merged { json!("merge1") } else { Value::Null },
+                    })
+                } else if path.contains("/check-runs") {
+                    let c = checks.lock().unwrap().clone();
+                    if c == "in_progress" {
+                        json!({ "check_runs": [{ "name": "ci", "status": "in_progress" }] })
+                    } else {
+                        json!({ "check_runs": [{ "name": "ci", "status": "completed", "conclusion": c }] })
+                    }
+                } else if path.ends_with("/status") {
+                    json!({ "statuses": [] })
+                } else {
+                    json!([])
+                };
+                let b = v.to_string();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                    b.len()
+                );
+            }
+        });
+        let mut api = Api::new("t".into());
+        api.set_base(&base);
+        (api, merges)
+    }
+
+    #[test]
+    fn merge_waits_for_checks_and_records_the_merge() {
+        // #291: `agentvc pr aN --merge`.
+        let tmp = crate::testutil::tempdir();
+        std::fs::write(tmp.path().join("f"), "x").unwrap();
+        let space = Space::init(tmp.path()).unwrap();
+        let a = space
+            .fork(&crate::space::ForkRequest {
+                from: Some(crate::space::Ref::Attempt(1)),
+                actor: "agent".into(),
+                ..Default::default()
+            })
+            .unwrap()
+            .attempt
+            .id;
+        let snap = space.head_snapshot(a).unwrap().id;
+        space
+            .db
+            .execute(
+                "INSERT INTO exports (attempt_id, snapshot_id, branch, commit_id, pr_url, created_at)
+                 VALUES (?1, ?2, 'b', 'c', 'https://github.com/o/r/pull/7', 0)",
+                rusqlite::params![a, snap],
+            )
+            .unwrap();
+        let checks = std::sync::Arc::new(std::sync::Mutex::new("in_progress".to_string()));
+        let (api, merges) = fake_pr(checks.clone());
+
+        let e = merge_with(&space, &api, "o/r", 7, None, false).unwrap_err();
+        assert_eq!(e.code(), "checks_pending");
+        *checks.lock().unwrap() = "failure".into();
+        let e = merge_with(&space, &api, "o/r", 7, None, false).unwrap_err();
+        assert_eq!(e.code(), "checks_failed");
+        let e = merge_with(&space, &api, "o/r", 7, Some("octopus"), false).unwrap_err();
+        assert_eq!(e.code(), "bad_method");
+        *checks.lock().unwrap() = "success".into();
+        let m = merge_with(&space, &api, "o/r", 7, None, true).unwrap();
+        assert!(m.dry_run && m.sha.is_none());
+        assert!(
+            merges.lock().unwrap().is_empty(),
+            "a dry run merges nothing"
+        );
+
+        let m = merge_with(&space, &api, "o/r", 7, None, false).unwrap();
+        assert_eq!(m.sha.as_deref(), Some("merge1"));
+        assert_eq!(m.attempts, vec![a]);
+        let sent = merges.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["merge_method"], "squash");
+        assert_eq!(sent[0]["sha"], "head1", "guarded by the checked head");
+        let f = space.pr_feedback(a).unwrap().unwrap();
+        assert_eq!(f.state, "merged");
+        assert!(space.open_prs().unwrap().is_empty());
+
+        // Again: already merged, nothing sent.
+        let m = merge_with(&space, &api, "o/r", 7, None, false).unwrap();
+        assert!(m.already_merged);
+        assert_eq!(merges.lock().unwrap().len(), 1);
     }
 
     #[test]

@@ -366,7 +366,15 @@ fn restack_text(r: &RestackResult) -> String {
             c.subject
         );
     }
-    if r.updated.is_empty() && r.conflict.is_none() {
+    for h in &r.held {
+        t += &format!(
+            "held {}: {} tracks it too; `agentvc stack untrack {}` in one of them (or `stack give` it) so only one restacks and pushes it\n",
+            h.branch,
+            h.checkout.display(),
+            h.branch
+        );
+    }
+    if r.updated.is_empty() && r.conflict.is_none() && r.held.is_empty() {
         t += "everything is up to date\n";
     }
     t
@@ -509,6 +517,13 @@ fn branch_line(b: &BranchInfo) -> String {
     }
     if let Some(p) = &b.checked_out_elsewhere {
         s += &format!("  (checked out in {})", p.display());
+    }
+    if let Some(p) = &b.also_tracked_in {
+        s += &format!(
+            "  also tracked in {}: restack holds it until one of them runs `agentvc stack untrack {}`",
+            p.display(),
+            b.name
+        );
     }
     s
 }
@@ -671,24 +686,34 @@ pub fn run(cwd: &Path, cmd: StackCmd) -> anyhow::Result<(Value, String)> {
         let w = Window::open(cwd)?;
         let l = workspace::lock(&w.git_dir)?;
         workspace::drain_locked(cwd)?;
+        // Other clones of the space find this one's stack (#275) even when
+        // nothing listed its workspaces yet.
+        agentvc_core::checkouts::register(&w);
         Some(l)
     };
+    // `stack get` of a stack another window here tracks moves it from
+    // there, which that window's undo records (like `give`).
+    let local_get = match &cmd {
+        StackCmd::Get { target } => workspace::local_holder(cwd, target)?.is_some(),
+        _ => false,
+    };
     // Changing commands are recorded for `stack undo`.
-    let undoable = !matches!(
-        cmd,
-        StackCmd::Init { .. }
-            | StackCmd::Log { .. }
-            | StackCmd::Submit { .. }
-            | StackCmd::Give { .. }
-            | StackCmd::Undo { .. }
-            | StackCmd::Continue
-            | StackCmd::Abort
-            | StackCmd::Checkout { .. }
-            | StackCmd::Up
-            | StackCmd::Down
-            | StackCmd::Top
-            | StackCmd::Bottom
-    );
+    let undoable = !local_get
+        && !matches!(
+            cmd,
+            StackCmd::Init { .. }
+                | StackCmd::Log { .. }
+                | StackCmd::Submit { .. }
+                | StackCmd::Give { .. }
+                | StackCmd::Undo { .. }
+                | StackCmd::Continue
+                | StackCmd::Abort
+                | StackCmd::Checkout { .. }
+                | StackCmd::Up
+                | StackCmd::Down
+                | StackCmd::Top
+                | StackCmd::Bottom
+        );
     // `give` records itself (with what it handed over); `continue` and
     // `abort` fold into the command that stopped on the conflict.
     let resume = matches!(cmd, StackCmd::Continue | StackCmd::Abort);
@@ -1141,6 +1166,47 @@ fn dispatch(cwd: &Path, cmd: StackCmd) -> anyhow::Result<(Value, String)> {
             (json!(r), text)
         }
         StackCmd::Get { target } => {
+            if let Some(h) = workspace::local_holder(cwd, &target)? {
+                // Moved, not copied: two windows here tracking one stack
+                // would both restack and push it (#275).
+                let mut giver = Window::open(&h.path)?;
+                let _their_lock = workspace::lock(&giver.git_dir)?;
+                let begun = stackundo::begin(&h.path);
+                let mut moved: Vec<String> = Vec::new();
+                let mut res = Ok(());
+                for root in &h.roots {
+                    match giver.give(root, cwd) {
+                        Ok(m) => moved.extend(m),
+                        Err(e) => {
+                            res = Err(e);
+                            break;
+                        }
+                    }
+                }
+                let transfer = (!moved.is_empty()).then(|| stackundo::Transfer {
+                    window: w.git_dir.clone(),
+                    branches: moved.clone(),
+                    outgoing: true,
+                });
+                stackundo::finish_with(
+                    &h.path,
+                    "stack get (moved to another window)",
+                    begun,
+                    transfer,
+                );
+                res?;
+                let text = format!(
+                    "moved {} from {} ({}) to this window; it no longer tracks them there (`agentvc stack undo` in {} takes them back)",
+                    moved.join(", "),
+                    h.workspace,
+                    h.path.display(),
+                    h.path.display()
+                );
+                return Ok((
+                    json!({ "workspace": h.workspace, "moved_from": h.path, "moved": moved }),
+                    text,
+                ));
+            }
             drop(w);
             let (ws, r) = workspace::get(cwd, &target)?;
             let mut text = String::new();

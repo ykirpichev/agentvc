@@ -2475,6 +2475,91 @@ fn clones_of_one_repo_share_a_space_of_workspaces() {
     assert_eq!(s["checkouts"].as_array().unwrap().len(), 1, "{s}");
 }
 
+#[test]
+fn stack_get_moves_a_stack_another_checkout_here_tracks() {
+    // #275: `stack get` of a stack that another clone on this machine still
+    // tracks moves it instead of making a second copy that also restacks
+    // and pushes; a stack tracked twice anyway is flagged and held.
+    let tmp = tempdir();
+    let home = tmp.path().join("home");
+    git(
+        tmp.path(),
+        &["init", "--quiet", "--bare", "-b", "main", "origin.git"],
+    );
+    let seed = tmp.path().join("seed");
+    git(tmp.path(), &["clone", "--quiet", "origin.git", "seed"]);
+    fs::write(seed.join("README"), "hi\n").unwrap();
+    git(&seed, &["add", "-A"]);
+    git(&seed, &["commit", "--quiet", "-m", "init"]);
+    git(&seed, &["push", "--quiet", "origin", "HEAD:main"]);
+    let a = tmp.path().join("mono-1");
+    let b = tmp.path().join("mono-2");
+    for d in ["mono-1", "mono-2"] {
+        git(tmp.path(), &["clone", "--quiet", "origin.git", d]);
+    }
+    fs::write(b.join("one.txt"), "1\n").unwrap();
+    let r = agentvc_home(&home, &b, &["stack", "create", "one", "-a", "-m", "one"]);
+    assert_eq!(r["ok"], true, "{r}");
+    fs::write(b.join("two.txt"), "2\n").unwrap();
+    let r = agentvc_home(&home, &b, &["stack", "create", "two", "-a", "-m", "two"]);
+    assert_eq!(r["ok"], true, "{r}");
+    git(&b, &["checkout", "--quiet", "--detach", "main"]);
+
+    // By branch: the whole stack moves to mono-1.
+    let r = agentvc_home(&home, &a, &["stack", "get", "two"]);
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["moved"], serde_json::json!(["one", "two"]), "{r}");
+    let la = agentvc_home(&home, &a, &["stack", "log"]);
+    assert_eq!(la["branches"].as_array().unwrap().len(), 2, "{la}");
+    assert!(la["branches"][0].get("also_tracked_in").is_none(), "{la}");
+    let lb = agentvc_home(&home, &b, &["stack", "log"]);
+    assert!(lb["branches"].as_array().unwrap().is_empty(), "{lb}");
+    assert_eq!(
+        git(&a, &["rev-parse", "two"]),
+        git(&b, &["rev-parse", "two"])
+    );
+
+    // Tracked twice anyway (older versions copied): both say so, and
+    // restack leaves it alone in each until one lets go.
+    let r = agentvc_home(&home, &b, &["stack", "adopt", "one"]);
+    assert_eq!(r["ok"], true, "{r}");
+    let la = agentvc_home(&home, &a, &["stack", "log"]);
+    let one = &la["branches"][0];
+    assert_eq!(one["name"], "one");
+    assert_eq!(
+        one["also_tracked_in"]
+            .as_str()
+            .map(|p| p.ends_with("mono-2")),
+        Some(true),
+        "{la}"
+    );
+    fs::write(seed.join("main.txt"), "m\n").unwrap();
+    git(&seed, &["add", "-A"]);
+    git(&seed, &["commit", "--quiet", "-m", "trunk moves"]);
+    git(&seed, &["push", "--quiet", "origin", "HEAD:main"]);
+    let before = git(&a, &["rev-parse", "two"]);
+    let r = agentvc_home(&home, &a, &["stack", "sync"]);
+    assert_eq!(r["ok"], true, "{r}");
+    let held: Vec<&str> = r["restack"]["held"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{r}"))
+        .iter()
+        .map(|h| h["branch"].as_str().unwrap())
+        .collect();
+    assert_eq!(held, vec!["one", "two"], "{r}");
+    assert_eq!(git(&a, &["rev-parse", "two"]), before);
+
+    // Getting it again settles it: one copy, here.
+    let r = agentvc_home(&home, &a, &["stack", "get", "one"]);
+    assert_eq!(r["ok"], true, "{r}");
+    let lb = agentvc_home(&home, &b, &["stack", "log"]);
+    assert!(lb["branches"].as_array().unwrap().is_empty(), "{lb}");
+    let r = agentvc_home(&home, &a, &["stack", "sync"]);
+    assert_eq!(r["ok"], true, "{r}");
+    assert!(r["restack"].get("held").is_none(), "{r}");
+    assert_ne!(git(&a, &["rev-parse", "two"]), before, "{r}");
+}
+
 fn copy_dir(from: &Path, to: &Path) {
     fs::create_dir_all(to).unwrap();
     for e in fs::read_dir(from).unwrap() {
