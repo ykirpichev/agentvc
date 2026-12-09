@@ -700,20 +700,20 @@ pub fn run(cwd: &Path, cmd: StackCmd) -> anyhow::Result<(Value, String)> {
     // Changing commands are recorded for `stack undo`.
     let undoable = !local_get
         && !matches!(
-        cmd,
-        StackCmd::Init { .. }
-            | StackCmd::Log { .. }
-            | StackCmd::Submit { .. }
-            | StackCmd::Give { .. }
-            | StackCmd::Undo { .. }
-            | StackCmd::Continue
-            | StackCmd::Abort
-            | StackCmd::Checkout { .. }
-            | StackCmd::Up
-            | StackCmd::Down
-            | StackCmd::Top
-            | StackCmd::Bottom
-    );
+            cmd,
+            StackCmd::Init { .. }
+                | StackCmd::Log { .. }
+                | StackCmd::Submit { .. }
+                | StackCmd::Give { .. }
+                | StackCmd::Undo { .. }
+                | StackCmd::Continue
+                | StackCmd::Abort
+                | StackCmd::Checkout { .. }
+                | StackCmd::Up
+                | StackCmd::Down
+                | StackCmd::Top
+                | StackCmd::Bottom
+        );
     // `give` records itself (with what it handed over); `continue` and
     // `abort` fold into the command that stopped on the conflict.
     let resume = matches!(cmd, StackCmd::Continue | StackCmd::Abort);
@@ -1188,7 +1188,12 @@ fn dispatch(cwd: &Path, cmd: StackCmd) -> anyhow::Result<(Value, String)> {
                     branches: moved.clone(),
                     outgoing: true,
                 });
-                stackundo::finish_with(&h.path, "stack get (moved to another window)", begun, transfer);
+                stackundo::finish_with(
+                    &h.path,
+                    "stack get (moved to another window)",
+                    begun,
+                    transfer,
+                );
                 res?;
                 let text = format!(
                     "moved {} from {} ({}) to this window; it no longer tracks them there (`agentvc stack undo` in {} takes them back)",

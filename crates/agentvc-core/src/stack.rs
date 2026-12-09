@@ -1463,7 +1463,9 @@ impl Window {
         for p in sib {
             let Ok(sw) = Window::open(&p) else { continue };
             for (g, path) in sw.worktrees() {
-                let Ok(Some(s)) = read_state(&g) else { continue };
+                let Ok(Some(s)) = read_state(&g) else {
+                    continue;
+                };
                 for b in &s.branches {
                     if self.tracks(&b.name) {
                         out.entry(b.name.clone()).or_insert_with(|| path.clone());

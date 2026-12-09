@@ -434,7 +434,7 @@ pub fn run(cwd: &Path, cmd: CommentCmd) -> anyhow::Result<(Value, String)> {
                     target.name
                 ),
                 (comments::Delivery::Waiting, _) => format!(
-                    "{}: {n} comments sent; no agent works on {} yet, the next one gets them",
+                    "{}: {n} comments sent; no agent works on {} yet: the next one gets them, or the daemon starts one in a few minutes (`git config agentvc.agent-review-comments manual` turns that off)",
                     s.review.id,
                     target.key()
                 ),

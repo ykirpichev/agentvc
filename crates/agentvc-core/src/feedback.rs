@@ -622,7 +622,9 @@ pub(crate) fn merge_with(
     } else if f.mergeable == Some(false) || f.mergeable_state.as_deref() == Some("dirty") {
         Some((
             "not_mergeable",
-            format!("PR #{n} conflicts with its base; `agentvc rebase aN` and `agentvc pr aN` first"),
+            format!(
+                "PR #{n} conflicts with its base; `agentvc rebase aN` and `agentvc pr aN` first"
+            ),
         ))
     } else if f.mergeable_state.as_deref() == Some("blocked") {
         Some((
@@ -651,7 +653,13 @@ pub(crate) fn merge_with(
             &format!("/repos/{repo}/pulls/{n}/merge"),
             Some(json!({ "merge_method": method, "sha": f.head_sha })),
         )
-        .map_err(|e| merge_err("merge_failed", format!("GitHub did not merge PR #{n}: {e}"), &f))?;
+        .map_err(|e| {
+            merge_err(
+                "merge_failed",
+                format!("GitHub did not merge PR #{n}: {e}"),
+                &f,
+            )
+        })?;
     if v["merged"].as_bool() == Some(false) {
         return Err(merge_err(
             "merge_failed",
@@ -954,7 +962,10 @@ mod tests {
         *checks.lock().unwrap() = "success".into();
         let m = merge_with(&space, &api, "o/r", 7, None, true).unwrap();
         assert!(m.dry_run && m.sha.is_none());
-        assert!(merges.lock().unwrap().is_empty(), "a dry run merges nothing");
+        assert!(
+            merges.lock().unwrap().is_empty(),
+            "a dry run merges nothing"
+        );
 
         let m = merge_with(&space, &api, "o/r", 7, None, false).unwrap();
         assert_eq!(m.sha.as_deref(), Some("merge1"));

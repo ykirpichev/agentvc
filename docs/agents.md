@@ -87,6 +87,14 @@ losing track of them.
    branch's tip; its next result lands as a new version of the branch
    (by itself with auto-land). It stays listed while that branch is on the
    stack.
+9. **Review comments nobody takes start an agent** (on by default, #280).
+   Comments sent to the agent on a branch (Send in the review bar, or
+   `agentvc comment send --agent`) where no agent works and no editor session
+   takes them within `agentvc.agent-editor-wait` minutes go to a new agent
+   that revises the branch, the review in its prompt, as failing checks do.
+   An agent still working on the branch gets them when its turn ends instead.
+   `agentvcd` checks every PR poll (5 minutes by default). Turn it off with
+   `git config agentvc.agent-review-comments manual`.
 
 ## In the review UI
 
@@ -386,6 +394,7 @@ Repo-wide defaults and the machine's cap:
 | `agentvc.agent-build-command` | | multi-valued: default build tools that take the build lock |
 | `agentvc.seed` | | multi-valued: default folders to seed into new workspaces and agent worktrees |
 | `agentvc.agent-editor-wait` | 10 | minutes failing checks wait for the agent open in your editor on the branch to take them before a fix agent starts |
+| `agentvc.agent-review-comments` | agent | `manual`: review comments sent to no agent wait for the next one instead of starting one |
 | `agentvc.agent-fix-checks-tries` | 3 | fix agents a PR gets by itself, over all its pushes, before failing checks wait for you |
 | `agentvc.agents-max` | 8 | safety cap: agents working at once on this machine across all workspaces and repos (slots in `$AGENTVC_HOME/agent-slots`, default `~/.agentvc`); the rest wait as `queued` |
 | `agentvc.agents-stall-after` | `15m` | a `running` agent whose runner wrote nothing for this long is marked `stalled` and shows in Needs you; `0` turns it off |

@@ -274,7 +274,7 @@ export function ReviewBar({
             : r.delivery === 'editor'
               ? `Sent ${n} to ${r.editor?.client === 'cursor' ? 'the Cursor agent' : 'the Claude Code session'} open in your editor on this branch.`
               : r.delivery === 'waiting'
-              ? `Sent ${n}. No agent works on this yet; the next one gets them.`
+              ? `Sent ${n}. No agent works on this yet; one starts with them in a few minutes.`
               : `Posted ${n}.`) + onPr,
         { undo: false },
       )

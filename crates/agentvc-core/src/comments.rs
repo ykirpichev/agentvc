@@ -1365,6 +1365,147 @@ fn mark_delivered(file: &Path, ids: &[String], via: &str) -> Result<Vec<Review>>
     })
 }
 
+/// A review sent to an agent that nobody took, given to a new agent
+/// (#280).
+#[derive(Clone, Debug, Serialize)]
+pub struct StartedForReview {
+    pub reviews: Vec<String>,
+    pub workspace: String,
+    pub branch: String,
+    pub agent: String,
+}
+
+/// Whether review comments sent to an agent start one when none takes
+/// them: `git config agentvc.agent-review-comments` is not `manual`.
+pub fn starts_review_agents(w: &Window) -> bool {
+    crate::agent::config_value(w, "agentvc.agent-review-comments").as_deref() != Some("manual")
+}
+
+/// Review comments sent to the agent on a branch that no agent and no
+/// editor session took within `agentvc.agent-editor-wait` minutes (an
+/// agent working on the branch gets them when its turn ends, so those
+/// wait): start an agent on the branch with them, as failing checks do
+/// (#280). Off with `git config agentvc.agent-review-comments manual`.
+/// Returns the agents started.
+pub fn start_agents_for_waiting(cwd: &Path, exe: &Path) -> Result<Vec<StartedForReview>> {
+    start_agents_for_waiting_at(cwd, exe, now())
+}
+
+pub(crate) fn start_agents_for_waiting_at(
+    cwd: &Path,
+    exe: &Path,
+    at: i64,
+) -> Result<Vec<StartedForReview>> {
+    let here = Window::open(cwd)?;
+    let file = store_path_for(&here);
+    if !file.exists() {
+        return Ok(Vec::new());
+    }
+    let store = read_store(&file)?;
+    // Undelivered branch reviews, grouped by branch.
+    let mut groups: Vec<(String, String, Vec<Review>)> = Vec::new();
+    for r in store
+        .reviews
+        .iter()
+        .filter(|r| r.to_agent && r.delivered_at.is_none())
+    {
+        let (TargetKind::Branch, Some(ws)) = (r.target.kind, r.target.workspace.as_ref()) else {
+            continue;
+        };
+        match groups
+            .iter_mut()
+            .find(|(w, b, _)| w == ws && *b == r.target.name)
+        {
+            Some(g) => g.2.push(r.clone()),
+            None => groups.push((ws.clone(), r.target.name.clone(), vec![r.clone()])),
+        }
+    }
+    if groups.is_empty() {
+        return Ok(Vec::new());
+    }
+    let agents = crate::agent::list(cwd, true)
+        .map(|l| l.agents)
+        .unwrap_or_default();
+    let mut started = Vec::new();
+    for (ws, branch, reviews) in groups {
+        let Ok(l) = crate::workspace::find_local(&here, &ws) else {
+            continue; // another machine's workspace
+        };
+        let Ok(w) = Window::open(&l.path) else {
+            continue;
+        };
+        if !starts_review_agents(&w) || !w.tracks(&branch) {
+            continue;
+        }
+        // Give an editor session (or a person about to start an agent)
+        // the same time failing checks get.
+        let newest = reviews.iter().map(|r| r.at).max().unwrap_or(at);
+        if at - newest < crate::editor::wait_minutes(&w) * 60 {
+            continue;
+        }
+        let busy = agents.iter().any(|a| {
+            a.workspace == ws
+                && (a.branch == branch || a.start.branch == branch)
+                && !a.state.is_done()
+                && a.state != crate::agent::AgentState::Landed
+        });
+        if busy {
+            continue;
+        }
+        let ids: Vec<String> = reviews.iter().map(|r| r.id.clone()).collect();
+        let wanted: Vec<String> = reviews.iter().flat_map(|r| r.threads.clone()).collect();
+        let mut threads = list(cwd, &Filter::default())?;
+        threads.retain(|t| wanted.contains(&t.id) && t.is_active());
+        if threads.is_empty() {
+            mark_delivered(&file, &ids, "nothing_open")?;
+            continue;
+        }
+        let prompt = format!(
+            "Address the review comments on `{branch}`\n\n\
+A person reviewed this branch and sent the comments below to the agent working on it; none was, so they come to \
+you. Make the changes they ask for, reply to each thread with reply_comment (or `agentvc comment reply`) saying what \
+you did, and resolve the ones you addressed. If a comment is a question or you disagree, reply instead of \
+changing code.\n{}",
+            format_review(&threads)
+        );
+        let req = crate::agent::StartRequest {
+            workspace: Some(ws.clone()),
+            from: Some(branch.clone()),
+            at: None,
+            prompt,
+            mode: crate::agent::Mode::Revise,
+            model: None,
+            effort: None,
+            check: None,
+            command: None,
+            runner: None,
+            permissions: None,
+            auto_land: None,
+            exe: exe.to_path_buf(),
+        };
+        let a = match crate::agent::start(cwd, &req) {
+            Ok(a) => a,
+            // Not now (no runner, at the cap): it waits for the next poll.
+            Err(_) => continue,
+        };
+        change(&file, |s| {
+            for r in s.reviews.iter_mut().filter(|r| ids.contains(&r.id)) {
+                r.delivered_at = Some(now());
+                r.delivered_via = Some("new_agent".into());
+                r.agent = Some(a.id.clone());
+            }
+            Ok(())
+        })?;
+        started.push(StartedForReview {
+            reviews: ids,
+            workspace: ws,
+            branch,
+            agent: a.id,
+        });
+    }
+    Ok(started)
+}
+
 /// Reviews sent to an agent that it has not got yet, for the targets the
 /// agent works on.
 fn undelivered(s: &Store, targets: &[Target], agent: Option<&str>) -> Vec<Review> {
@@ -1895,6 +2036,57 @@ mod tests {
             let text = inbox(&work, "hook").unwrap().expect("one review waiting");
             assert!(text.contains("a.txt:6"), "{text}");
             assert!(inbox(&work, "hook").unwrap().is_none(), "delivered once");
+        }
+
+        #[test]
+        fn a_review_nobody_takes_starts_an_agent() {
+            // #280: like failing checks, a review sent to no agent and no
+            // editor session goes to a new agent after the editor wait.
+            let (_t, work, ws) = repo();
+            let feat = Target::branch(&ws, "feat");
+            let to_agent = Deliver {
+                agent: true,
+                github: false,
+            };
+            add_on(&work, &feat, 6, true);
+            let sent = submit(&work, &feat, to_agent, "human:t", None).unwrap();
+            assert_eq!(sent.delivery, Delivery::Waiting);
+            // A runner that needs no Claude Code on CI machines.
+            git(&work, &["config", "agentvc.agent-runner", "command"]);
+            git(&work, &["config", "agentvc.agent-command", "true"]);
+            let exe = Path::new("true");
+            // Too soon: an editor session or a person may still take it.
+            assert!(start_agents_for_waiting_at(&work, exe, now())
+                .unwrap()
+                .is_empty());
+            let later = now() + 3600;
+            // Off: the review waits.
+            git(
+                &work,
+                &["config", "agentvc.agent-review-comments", "manual"],
+            );
+            assert!(start_agents_for_waiting_at(&work, exe, later)
+                .unwrap()
+                .is_empty());
+            git(
+                &work,
+                &["config", "--unset", "agentvc.agent-review-comments"],
+            );
+            let started = start_agents_for_waiting_at(&work, exe, later).unwrap();
+            assert_eq!(started.len(), 1, "{started:?}");
+            assert_eq!(started[0].branch, "feat");
+            assert_eq!(started[0].reviews, vec![sent.review.id.clone()]);
+            let a = crate::agent::record(&work, &started[0].agent).unwrap();
+            assert!(a.prompt.contains("a.txt:6"), "{}", a.prompt);
+            assert_eq!(a.start.branch, "feat");
+            let store = read_store(&store_path(&work).unwrap()).unwrap();
+            let r = &store.reviews[0];
+            assert_eq!(r.delivered_via.as_deref(), Some("new_agent"));
+            assert_eq!(r.agent.as_deref(), Some(started[0].agent.as_str()));
+            // Delivered once.
+            assert!(start_agents_for_waiting_at(&work, exe, later)
+                .unwrap()
+                .is_empty());
         }
 
         #[test]

@@ -2527,7 +2527,9 @@ fn stack_get_moves_a_stack_another_checkout_here_tracks() {
     let one = &la["branches"][0];
     assert_eq!(one["name"], "one");
     assert_eq!(
-        one["also_tracked_in"].as_str().map(|p| p.ends_with("mono-2")),
+        one["also_tracked_in"]
+            .as_str()
+            .map(|p| p.ends_with("mono-2")),
         Some(true),
         "{la}"
     );

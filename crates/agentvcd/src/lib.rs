@@ -246,8 +246,14 @@ fn spawn_pr_poller(state: AppState, every: Duration) {
             tokio::time::sleep(every).await;
             let workdir = state.workdir().to_path_buf();
             let res = tokio::task::spawn_blocking(move || {
+                // Review comments no agent or editor session took go to a
+                // new agent, as failing checks do (#280). Needs no token.
+                let exe = agentvc_core::agent::agentvc_program();
+                let reviewed = agentvc_core::comments::start_agents_for_waiting(&workdir, &exe)
+                    .map(|v| v.len())
+                    .unwrap_or(0);
                 if agentvc_core::github::token().is_err() {
-                    return Ok::<_, agentvc_core::Error>((0, None));
+                    return Ok::<_, agentvc_core::Error>((reviewed, None));
                 }
                 // Stack PRs of every workspace (checks, review), then the
                 // space's attempt PRs.
@@ -256,6 +262,7 @@ fn spawn_pr_poller(state: AppState, every: Duration) {
                     Err(e @ agentvc_core::Error::RateLimited { .. }) => return Ok((0, Some(e))),
                     Err(_) => 0,
                 };
+                let stacks = stacks + reviewed;
                 let Ok(space) = Space::discover(&workdir) else {
                     return Ok((stacks, None));
                 };
