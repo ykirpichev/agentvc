@@ -860,6 +860,20 @@ enum Cmd {
         /// Do not run the hooks, even with `export.verify` on.
         #[arg(long)]
         no_verify: bool,
+        /// Export nothing: merge the attempt's PR on GitHub (#291) once it
+        /// is open, not a draft, its checks passed and nothing blocks it,
+        /// guarded by the head commit just checked, and record the merge
+        /// commit on the attempt. Refuses with `checks_pending`,
+        /// `checks_failed`, `changes_requested`, `not_mergeable`, `blocked`,
+        /// `pr_draft` or `pr_closed`.
+        #[arg(long, conflicts_with = "refresh")]
+        merge: bool,
+        /// With --merge: `squash` (default), `merge` or `rebase`.
+        #[arg(long, requires = "merge", value_name = "METHOD")]
+        method: Option<String>,
+        /// With --merge: only say whether it could merge now.
+        #[arg(long, requires = "merge")]
+        dry_run: bool,
     },
     /// Read or change this space's settings. With no key, lists them all.
     ///
@@ -3174,8 +3188,45 @@ fn run(cli: Cli) -> anyhow::Result<Out> {
             ..
         } => refresh_out(&space, attempt.as_deref())?,
         Cmd::Pr {
+            merge: true,
+            attempt,
+            method,
+            dry_run,
+            ..
+        } => {
+            let a = attempt_id(attempt.as_deref().expect("required without --refresh"))?;
+            let m = agentvc_core::feedback::merge(&space, a, method.as_deref(), dry_run)?;
+            let text = if m.dry_run {
+                format!("{} can merge now", m.url)
+            } else if m.already_merged {
+                format!(
+                    "{} was already merged ({})",
+                    m.url,
+                    m.sha.as_deref().unwrap_or("unknown commit")
+                )
+            } else {
+                format!(
+                    "merged {} as {}; recorded on {}",
+                    m.url,
+                    m.sha.as_deref().unwrap_or("unknown commit"),
+                    m.attempts
+                        .iter()
+                        .map(|i| format!("a{i}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            };
+            Out {
+                text,
+                json: json!({ "merged": m }),
+            }
+        }
+        Cmd::Pr {
             attempt,
             refresh: _,
+            merge: _,
+            method: _,
+            dry_run: _,
             base,
             branch,
             draft,

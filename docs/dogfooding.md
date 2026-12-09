@@ -313,9 +313,14 @@ thread goes idle. Use your thread's own push branch wherever `<branch>` appears.
    the winning path aX -> aY. With a story, the fork inherits it: run
    `agentvc story aY --absorb` (fixes go into the commit that last touched each file) or
    `--append "Address review"` before `pr`.
-8. **If agentvc gets in the way**, don't silently fall back to git: file a `dogfood` issue,
+8. **Merge:** `agentvc pr aX --merge` squash-merges the PR once its checks pass and
+   nothing blocks it (`--dry-run` only asks; `--method merge|rebase`), guarded by the
+   head commit it checked, and records the merge on the attempt (#291). It refuses
+   with `checks_pending`, `checks_failed`, `changes_requested`, `not_mergeable`,
+   `blocked`, `pr_draft` or `pr_closed`. No raw GitHub API call is needed.
+9. **If agentvc gets in the way**, don't silently fall back to git: file a `dogfood` issue,
    then say in the PR why it didn't go through agentvc.
-9. **Before the thread ends:** nothing to do. `agentvc pr` saves the space (on the remote,
+10. **Before the thread ends:** nothing to do. `agentvc pr` saves the space (on the remote,
    or in cloud sessions in a PR comment, #56/#64), and with auto-sync every later
    `run`, `promote` and `abandon` updates it.
 
