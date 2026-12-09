@@ -284,6 +284,20 @@ pub struct RestackResult {
     /// Branches left for an agent to resolve ([`Window::hand_off`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub handed_off: Vec<HandOff>,
+    /// Branches left as they are because another checkout on this machine
+    /// tracks them too (#275), with the branches stacked on them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<Held>,
+}
+
+/// A branch restack did not touch because another checkout (clone) of the
+/// space on this machine tracks it too (#275).
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct Held {
+    pub branch: String,
+    /// The folder of the other checkout's window that tracks it (or the
+    /// branch below it that is held).
+    pub checkout: PathBuf,
 }
 
 /// A branch whose restack conflicts, left as it was for an agent (or a
@@ -421,6 +435,10 @@ pub struct BranchInfo {
     /// Another worktree that has this branch checked out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checked_out_elsewhere: Option<PathBuf>,
+    /// Another checkout (clone) of the space on this machine tracks it
+    /// too (#275): restack holds it until one of them untracks or gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub also_tracked_in: Option<PathBuf>,
 }
 
 /// Another window's stack, for `log --all`.
@@ -1431,6 +1449,31 @@ impl Window {
             .collect()
     }
 
+    /// Branches this window tracks that a window of another checkout (clone)
+    /// of the same space on this machine tracks too, with that window's
+    /// folder (#275). Both would restack and push the same remote branch,
+    /// so such a branch is held: restack leaves it alone and `stack log`
+    /// says where else it lives, until one of them untracks or gives it.
+    pub fn tracked_in_other_checkouts(&self) -> HashMap<String, PathBuf> {
+        let mut out = HashMap::new();
+        if self.state.branches.is_empty() {
+            return out;
+        }
+        let (_, sib) = crate::checkouts::space_and_siblings(self);
+        for p in sib {
+            let Ok(sw) = Window::open(&p) else { continue };
+            for (g, path) in sw.worktrees() {
+                let Ok(Some(s)) = read_state(&g) else { continue };
+                for b in &s.branches {
+                    if self.tracks(&b.name) {
+                        out.entry(b.name.clone()).or_insert_with(|| path.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// The other window tracking `branch`, if any.
     pub fn owner_elsewhere(&self, branch: &str) -> Option<PathBuf> {
         self.other_windows()
@@ -1666,8 +1709,31 @@ impl Window {
         let mut new_parent_revs: Vec<(String, String)> = Vec::new();
         let mut stop: Option<(StackConflict, String)> = None;
         let mut skip: HashSet<String> = HashSet::new();
+        let doubled = self.tracked_in_other_checkouts();
+        let mut held_by: HashMap<String, PathBuf> = HashMap::new();
         for (name, _) in self.ordered() {
             let b = self.state.branches[self.find(&name).expect("tracked")].clone();
+            let in_scope = scope.is_none_or(|s| s.contains(&name));
+            // Another clone here tracks it too: rewriting it would fight
+            // that copy over the same remote branch (#275).
+            let held = doubled
+                .get(&name)
+                .or_else(|| held_by.get(&b.parent))
+                .cloned();
+            if let Some(checkout) = held {
+                if let Some(old) = self.branch_tip(&name) {
+                    new_tips.insert(name.clone(), old);
+                }
+                skip.insert(name.clone());
+                held_by.insert(name.clone(), checkout.clone());
+                if in_scope {
+                    result.held.push(Held {
+                        branch: name,
+                        checkout,
+                    });
+                }
+                continue;
+            }
             let old = self.branch_tip(&name).ok_or_else(|| {
                 stack_err_with(
                     "branch_missing",
@@ -1677,7 +1743,6 @@ impl Window {
                     json!({ "branch": name }),
                 )
             })?;
-            let in_scope = scope.is_none_or(|s| s.contains(&name));
             if !in_scope || skip.contains(&b.parent) {
                 new_tips.insert(name.clone(), old);
                 if skip.contains(&b.parent) {
@@ -5172,6 +5237,7 @@ impl Window {
     pub fn log(&self, all: bool) -> Result<LogResult> {
         let current = self.current_branch();
         let elsewhere = self.checkouts_elsewhere();
+        let doubled = self.tracked_in_other_checkouts();
         let others = self.other_windows();
         let other_owner = |b: &str| {
             others
@@ -5231,6 +5297,7 @@ impl Window {
                 pr_status: b.pr_status.clone(),
                 unpushed,
                 checked_out_elsewhere: elsewhere.get(&name).cloned(),
+                also_tracked_in: doubled.get(&name).cloned(),
             });
         }
         let others = if all {
