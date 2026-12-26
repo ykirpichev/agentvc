@@ -3410,8 +3410,8 @@ impl Window {
         if !self.state.branches.iter().any(|b| b.pr.is_some()) {
             return Ok(Vec::new());
         }
-        let api = Api::new(crate::github::token()?);
         let repo = self.github_repo(repo)?;
+        let api = Api::new(crate::github::token()?);
         self.refresh_prs_with(&api, &repo)
     }
 
@@ -3799,7 +3799,7 @@ impl Window {
                     Some(top_n),
                     "stack_mismatch",
                     format!(
-                        "GitHub stack #{} holds {theirs:?} in another order than this window's {open:?}; run `agentvc stack submit` to relink it, then merge",
+                        "GitHub stack #{} holds {theirs:?} in another order than this window's {open:?}; run `git config agentvc.native-stacks on` and `agentvc stack submit` to relink it, then merge",
                         s.number
                     ),
                 ));
@@ -6113,6 +6113,11 @@ mod tests {
                     "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
                     text.len()
                 );
+                // Close in order: wait for the client to finish, so Windows
+                // does not reset the connection under an unread answer.
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
+                let _ = reader.read(&mut [0u8; 64]);
             }
         });
         let mut api = Api::new("t".into());
@@ -6139,6 +6144,11 @@ mod tests {
             .unwrap_err();
         assert_eq!(e.code(), "not_github", "{e}");
         assert!(e.to_string().contains("--no-pr"), "{e}");
+        // Merge never asks GitHub about its own repository called o/r.
+        let e = w
+            .merge_stack_with(&MergeOptions::default(), &api)
+            .unwrap_err();
+        assert_eq!(e.code(), "not_github", "{e}");
         git(
             &f.w1,
             &["remote", "set-url", "origin", f.origin.to_str().unwrap()],
@@ -6928,6 +6938,7 @@ mod tests {
         }
         let f = setup();
         let mut w = Window::open(&f.w1).unwrap();
+        git(&f.w1, &["config", crate::ghstack::CONFIG_KEY, "on"]);
         for i in 1..=2 {
             fs::write(f.w1.join(format!("n{i}.txt")), format!("{i}\n")).unwrap();
             w.create(Some(&format!("n{i}")), Some(&format!("Native {i}")), true)
@@ -6993,6 +7004,7 @@ mod tests {
         }
         let f = setup();
         let mut w = Window::open(&f.w1).unwrap();
+        git(&f.w1, &["config", crate::ghstack::CONFIG_KEY, "on"]);
         for i in 1..=2 {
             fs::write(f.w1.join(format!("p{i}.txt")), format!("{i}\n")).unwrap();
             w.create(Some(&format!("p{i}")), Some(&format!("Plain {i}")), true)
@@ -7008,8 +7020,8 @@ mod tests {
         assert_eq!(native.mode, "unsupported");
         assert!(native.stacks.is_empty());
         assert_eq!(prs.lock().unwrap()[1]["base"]["ref"], "p1");
-        // Off by config: not even asked.
-        git(&f.w1, &["config", crate::ghstack::CONFIG_KEY, "off"]);
+        // Off by default: not even asked.
+        git(&f.w1, &["config", "--unset", crate::ghstack::CONFIG_KEY]);
         let r = w.submit_with(&sub, Some(&api)).unwrap();
         assert_eq!(r.native.unwrap().mode, "off");
         // Merge falls back to merging PR by PR.

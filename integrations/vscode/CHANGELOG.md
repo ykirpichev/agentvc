@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0
+
+- **Changed:** `stack submit` no longer links PRs as GitHub native stacks unless you ask: `git config agentvc.native-stacks on`. PRs are chained by base branch, as before 0.2.13. PRs already in a GitHub stack still merge.
+- Moving a stack to another checkout moves it: `stack get` takes over a stack another checkout tracks instead of leaving two copies (#275).
+- `agentvc pr --merge` merges an attempt's PR (#291).
+- Review comments that no open editor session picks up now start an agent (#280).
+- A dropped connection no longer fails a submit or sync, and `stack merge` keeps following a merge through a short GitHub outage instead of reporting it as failed.
+- `agentvcd start` outside a git repository says what to do.
+- A repository on another host (GitLab, Bitbucket) gets `not_github` from every GitHub command. `stack merge` used to look for the PRs of a GitHub repository with the same name.
+- SSH aliases such as `git@github-work:owner/repo` count as GitHub.
+
 ## 0.2.16
 
 - The model menu opens at once: the installed tools are asked in the background, and a tool that hangs or fails no longer makes every page wait. A failed tool is asked again after 10 minutes or with Retry.

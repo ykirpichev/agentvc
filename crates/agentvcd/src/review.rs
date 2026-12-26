@@ -540,32 +540,6 @@ fn lcs_len(a: &[u32], b: &[u32]) -> usize {
     row[b.len()]
 }
 
-#[cfg(test)]
-mod tests {
-    use super::line_counts;
-
-    #[test]
-    fn counts_lines() {
-        assert_eq!(line_counts("a\nb\nc\n", "a\nB\nc\nd\n"), (2, 1));
-        assert_eq!(line_counts("", "x\ny\n"), (2, 0));
-        assert_eq!(line_counts("x\n", ""), (0, 1));
-        // Repeated lines (no unique anchors) fall back to an exact LCS.
-        assert_eq!(line_counts("}\n}\n}\n", "}\n{\n}\n"), (1, 1));
-        // Large regenerated file: half the lines change, counted exactly.
-        let old: String = (0..5000).map(|i| format!("row {i}\n")).collect();
-        let new: String = (0..5000)
-            .map(|i| {
-                if i % 2 == 0 {
-                    format!("row {i} new\n")
-                } else {
-                    format!("row {i}\n")
-                }
-            })
-            .collect();
-        assert_eq!(line_counts(&old, &new), (2500, 2500));
-    }
-}
-
 fn build_compare(s: &Space, ids: &[i64]) -> agentvc_core::Result<CompareResponse> {
     let attempts: Vec<Attempt> = ids
         .iter()
@@ -822,4 +796,30 @@ async fn mark(
         attempt,
         closed_siblings: Vec::new(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::line_counts;
+
+    #[test]
+    fn counts_lines() {
+        assert_eq!(line_counts("a\nb\nc\n", "a\nB\nc\nd\n"), (2, 1));
+        assert_eq!(line_counts("", "x\ny\n"), (2, 0));
+        assert_eq!(line_counts("x\n", ""), (0, 1));
+        // Repeated lines (no unique anchors) fall back to an exact LCS.
+        assert_eq!(line_counts("}\n}\n}\n", "}\n{\n}\n"), (1, 1));
+        // Large regenerated file: half the lines change, counted exactly.
+        let old: String = (0..5000).map(|i| format!("row {i}\n")).collect();
+        let new: String = (0..5000)
+            .map(|i| {
+                if i % 2 == 0 {
+                    format!("row {i} new\n")
+                } else {
+                    format!("row {i}\n")
+                }
+            })
+            .collect();
+        assert_eq!(line_counts(&old, &new), (2500, 2500));
+    }
 }

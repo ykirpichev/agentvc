@@ -11,8 +11,10 @@
 //! Repositories without the Stacks API (GitHub Enterprise Server, a proxy
 //! that does not know it) answer the probe with an error or something that
 //! is not a list: submit then keeps plain base-chained PRs, as before.
-//! Turn it off with `git config agentvc.native-stacks off` or
-//! `AGENTVC_NATIVE_STACKS=off`.
+//! Off unless asked for, until it has been run against real repositories
+//! (#277): `git config agentvc.native-stacks on` or
+//! `AGENTVC_NATIVE_STACKS=on`. PRs that are in a GitHub stack anyway still
+//! merge through the asynchronous API, the only one GitHub takes them on.
 
 use std::time::{Duration, Instant};
 
@@ -56,16 +58,16 @@ pub struct NativeStacks {
     pub unlinked: Vec<(String, String)>,
 }
 
-/// Whether native stacks are wanted here (`auto`, the default) or `off`.
+/// Whether submit links native stacks here: `on` (or `auto`); off by default.
 pub fn wanted(config: Option<&str>) -> bool {
     let v = std::env::var(ENV)
         .ok()
         .filter(|s| !s.trim().is_empty())
         .or_else(|| config.map(str::to_string))
         .unwrap_or_default();
-    !matches!(
+    matches!(
         v.trim().to_ascii_lowercase().as_str(),
-        "off" | "false" | "no" | "0"
+        "on" | "auto" | "true" | "yes" | "1"
     )
 }
 
@@ -126,6 +128,17 @@ pub(crate) fn is_unsupported(e: &Error) -> bool {
         e,
         Error::GitHub {
             status: 403 | 404 | 410 | 415,
+            ..
+        }
+    )
+}
+
+/// A failure to reach GitHub (no answer, 5xx), not an answer from it.
+fn is_transient(e: &Error) -> bool {
+    matches!(
+        e,
+        Error::GitHub {
+            status: 0 | 500..=599,
             ..
         }
     )
@@ -306,7 +319,11 @@ pub(crate) fn merge_async(
                     &format!("/repos/{repo}/pulls/{pr}/merge-async/{uuid}"),
                     None,
                 ) {
-                    Ok(v) => v,
+                    Ok(next) => next,
+                    // The merge goes on at GitHub whether or not we can ask
+                    // about it: keep asking until the wait runs out rather
+                    // than call a merge failed that may well have landed.
+                    Err(e) if is_transient(&e) => v,
                     Err(e) => return MergeOutcome::Failed(e.to_string()),
                 };
             }
@@ -421,7 +438,8 @@ mod tests {
         if std::env::var(ENV).is_ok() {
             return;
         }
-        assert!(wanted(None));
+        assert!(!wanted(None));
+        assert!(wanted(Some("on")));
         assert!(wanted(Some("auto")));
         assert!(!wanted(Some("off")));
         assert!(!wanted(Some("false")));
@@ -460,5 +478,78 @@ mod tests {
             outcome(&json!({ "status": "pending", "details": { "uuid": "u" } })),
             None
         );
+    }
+
+    /// A server that answers each connection with the next of `script`
+    /// (`None`: hang up without an answer) and records the methods it saw.
+    fn scripted(
+        script: Vec<Option<(u16, Value)>>,
+    ) -> (Api, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut api = Api::new("t".into());
+        api.set_base(&format!("http://{}", listener.local_addr().unwrap()));
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for answer in script {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut first = String::new();
+                reader.read_line(&mut first).unwrap();
+                let mut len = 0;
+                loop {
+                    let mut h = String::new();
+                    reader.read_line(&mut h).unwrap();
+                    if h.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap();
+                    }
+                }
+                reader.read_exact(&mut vec![0u8; len]).unwrap();
+                let method = first.split(' ').next().unwrap().to_string();
+                log.lock().unwrap().push(method);
+                if let Some((status, v)) = answer {
+                    let text = v.to_string();
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                        text.len()
+                    );
+                }
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                let _ = reader.read(&mut [0u8; 64]);
+            }
+        });
+        (api, seen)
+    }
+
+    #[test]
+    fn a_dropped_read_is_asked_again_but_a_write_never_is() {
+        let (api, seen) = scripted(vec![None, Some((200, json!([]))), None]);
+        assert_eq!(stack_of(&api, "o/r", 1).unwrap(), None);
+        assert!(create(&api, "o/r", &[1, 2]).is_err());
+        assert_eq!(*seen.lock().unwrap(), vec!["GET", "GET", "POST"]);
+    }
+
+    #[test]
+    fn a_merge_is_followed_through_an_outage() {
+        let pending = json!({ "status": "pending", "details": { "message": "", "uuid": "u" } });
+        let merged = json!({ "status": "merged", "details": { "message": "", "sha": "abc" } });
+        let (api, seen) = scripted(vec![
+            Some((202, pending)),
+            None,
+            None,
+            Some((502, json!({ "message": "Bad gateway" }))),
+            Some((200, merged)),
+        ]);
+        assert_eq!(
+            merge_async(&api, "o/r", 1, "head", "squash"),
+            MergeOutcome::Merged(Some("abc".into()))
+        );
+        assert_eq!(*seen.lock().unwrap(), ["PUT", "GET", "GET", "GET", "GET"]);
     }
 }

@@ -13,7 +13,6 @@ path = "src/main.rs"
 
 [dependencies]
 agentvc-core.workspace = true
-anyhow = "1.0.105"
 axum = { version = "0.8", features = ["ws"] }
 clap = { version = "4.5.61", features = ["derive", "env"] }
 mime_guess = "2"

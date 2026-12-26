@@ -206,8 +206,9 @@ pub fn remote_host(url: &str) -> Option<String> {
 }
 
 /// Whether PRs for `url` can go through the GitHub API: a GitHub host
-/// (github.com or a GitHub Enterprise host named github), a local path (tests,
-/// mirrors), or any host when `AGENTVC_GITHUB_API` points the API elsewhere.
+/// (github.com or a GitHub Enterprise host named github), an ssh alias for one
+/// (`git@github-work:o/r`), a local path or loopback proxy (tests, mirrors),
+/// or any host when `AGENTVC_GITHUB_API` points the API elsewhere.
 pub fn remote_is_github(url: &str) -> bool {
     if std::env::var(API_ENV).is_ok_and(|v| !v.trim().is_empty()) {
         return true;
@@ -215,9 +216,42 @@ pub fn remote_is_github(url: &str) -> bool {
     match remote_host(url) {
         None => true,
         Some(h) => {
-            h == "github.com" || h.ends_with(".github.com") || h.split('.').any(|p| p == "github")
+            h == "github.com"
+                || h.ends_with(".github.com")
+                || h.split('.').any(|p| p == "github")
+                || is_ssh_alias(&h)
+                || matches!(h.as_str(), "localhost" | "127.0.0.1")
         }
     }
+}
+
+/// An `~/.ssh/config` name for github.com, as people with two accounts use.
+fn is_ssh_alias(host: &str) -> bool {
+    !host.contains('.') && host.split(['-', '_']).any(|p| p == "github")
+}
+
+/// The web host for a remote URL's repository.
+pub fn web_host(url: &str) -> String {
+    match remote_host(url) {
+        Some(h) if !is_ssh_alias(&h) => h,
+        _ => "github.com".into(),
+    }
+}
+
+/// Refuse a remote on another host: `parse_remote` drops the host, so
+/// `gitlab.com/o/r` would otherwise read, or merge, PRs of GitHub's `o/r`.
+fn require_github(remote: &str, url: &str) -> Result<()> {
+    if remote_is_github(url) {
+        return Ok(());
+    }
+    let host = remote_host(url).unwrap_or_default();
+    Err(Error::Stack {
+        code: "not_github",
+        message: format!(
+            "{remote} is on {host}, not GitHub, and this needs GitHub PRs; name the GitHub repository with `--repo OWNER/NAME` if there is one"
+        ),
+        details: Some(json!({ "remote": remote, "url": url, "host": host })),
+    })
 }
 
 /// A GitHub token from `GITHUB_TOKEN`, `GH_TOKEN` or `gh auth token`.
@@ -541,6 +575,16 @@ pub(crate) struct Api {
     agent: ureq::Agent,
 }
 
+/// Whether `e` is a connection that broke, not a timeout or a refusal that
+/// asking again right away would only repeat.
+fn dropped(e: &ureq::Error) -> bool {
+    use std::io::ErrorKind::*;
+    matches!(e, ureq::Error::Io(e) if matches!(
+        e.kind(),
+        ConnectionReset | ConnectionAborted | BrokenPipe | UnexpectedEof
+    ))
+}
+
 impl Api {
     pub(crate) fn new(token: String) -> Api {
         let mut config = ureq::Agent::config_builder()
@@ -636,14 +680,22 @@ impl Api {
         };
         let auth = format!("Bearer {}", self.token);
         let mut resp = match method {
-            "GET" => self
-                .agent
-                .get(&url)
-                .header("Authorization", &auth)
-                .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "agentvc")
-                .call()
-                .map_err(net)?,
+            "GET" => {
+                let get = || {
+                    self.agent
+                        .get(&url)
+                        .header("Authorization", &auth)
+                        .header("Accept", "application/vnd.github+json")
+                        .header("User-Agent", "agentvc")
+                        .call()
+                };
+                // A read is safe to repeat: one dropped connection (a VPN
+                // or Wi-Fi change, a proxy restart) should not fail a whole
+                // submit or sync. Writes are never repeated.
+                get()
+                    .or_else(|e| if dropped(&e) { get() } else { Err(e) })
+                    .map_err(net)?
+            }
             _ => {
                 let req = match method {
                     "POST" => self.agent.post(&url),
@@ -684,6 +736,7 @@ pub fn repo_for(workdir: &std::path::Path, remote: &str, repo: Option<&str>) -> 
         return Ok(r.to_string());
     }
     let url = HostRepo::open(workdir)?.git(&["remote", "get-url", remote], None)?;
+    require_github(remote, &url)?;
     parse_remote(&url).ok_or(Error::BadRemote(url))
 }
 
@@ -972,7 +1025,10 @@ pub fn open_pr(space: &Space, attempt_id: i64, opts: &PrOptions) -> Result<PrRes
     let remote_url = host.git(&["remote", "get-url", &remote], None)?;
     let repo = match &opts.repo {
         Some(r) => r.clone(),
-        None => parse_remote(&remote_url).ok_or_else(|| Error::BadRemote(remote_url.clone()))?,
+        None => {
+            require_github(&remote, &remote_url)?;
+            parse_remote(&remote_url).ok_or_else(|| Error::BadRemote(remote_url.clone()))?
+        }
     };
     let api = Api::new(token()?);
     let base = match opts.base.clone().or(space.config(config::PR_BASE)?) {
@@ -1368,7 +1424,17 @@ mod tests {
             assert!(!remote_is_github("https://gitlab.com/o/r.git"));
             assert!(remote_is_github("https://github.acme.io/o/r.git"));
             assert!(remote_is_github("/tmp/origin.git"));
+            assert!(remote_is_github("git@github-work:o/r.git"));
+            assert!(remote_is_github("git@github:o/r.git"));
+            assert!(!remote_is_github("git@gitlab-work:o/r.git"));
         }
+    }
+
+    #[test]
+    fn web_hosts() {
+        assert_eq!(web_host("git@github-work:o/r.git"), "github.com");
+        assert_eq!(web_host("https://github.acme.io/o/r"), "github.acme.io");
+        assert_eq!(web_host("/tmp/o/r.git"), "github.com");
     }
 
     #[test]

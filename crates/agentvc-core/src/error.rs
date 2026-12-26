@@ -4,7 +4,7 @@ use std::path::PathBuf;
 /// [`Error::code`] so agents can branch on it without parsing messages.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("no agentvc space found at or above {0}")]
+    #[error("no agentvc space found at or above {0}; run it in a git repository (`agentvc init` sets one up)")]
     NoSpace(PathBuf),
     #[error("an agentvc space already exists at {0}")]
     SpaceExists(PathBuf),

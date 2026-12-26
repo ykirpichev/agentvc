@@ -1976,7 +1976,7 @@ fn repo_page(w: &Window) -> Option<String> {
         .git(&["remote", "get-url", &w.state.remote], None)
         .ok()?;
     let repo = crate::github::parse_remote(&url)?;
-    let host = crate::github::remote_host(&url).unwrap_or_else(|| "github.com".into());
+    let host = crate::github::web_host(&url);
     Some(format!("https://{host}/{repo}"))
 }
 

@@ -44,8 +44,12 @@ agentvcd start                             # review UI at http://localhost:7420,
 agentvc stack create my-fix -am "Fix it"   # a branch on this workspace's stack
 agentvc stack submit                       # push and open one PR per branch
 agentvc agent start --from my-fix "Add tests for the fix"   # an agent on top of it
-agentvc agent ls                           # who needs you; answer, review and land from the UI
+agentvc agent ls                           # who needs you; answer and review from the UI
 ```
+
+Finished work whose checks pass lands on your local stack by itself, as a new
+branch you can review, send back or undo; nothing is pushed until you submit.
+To land by hand instead: `agentvc workspace agents --auto-land false`.
 
 Coming from Graphite: [docs/switch-from-graphite.md](docs/switch-from-graphite.md)
 is the day-one guide, with the `gt` to `agentvc stack` table, and
