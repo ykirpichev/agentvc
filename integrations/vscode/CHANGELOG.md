@@ -7,6 +7,8 @@
 - Review comments that no open editor session picks up now start an agent (#280).
 - A dropped connection no longer fails a submit or sync, and `stack merge` keeps following a merge through a short GitHub outage instead of reporting it as failed.
 - `agentvcd start` outside a git repository says what to do.
+- A repository on another host (GitLab, Bitbucket) gets `not_github` from every GitHub command. `stack merge` used to look for the PRs of a GitHub repository with the same name.
+- SSH aliases such as `git@github-work:owner/repo` count as GitHub.
 
 ## 0.2.16
 

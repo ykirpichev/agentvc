@@ -3410,8 +3410,8 @@ impl Window {
         if !self.state.branches.iter().any(|b| b.pr.is_some()) {
             return Ok(Vec::new());
         }
-        let api = Api::new(crate::github::token()?);
         let repo = self.github_repo(repo)?;
+        let api = Api::new(crate::github::token()?);
         self.refresh_prs_with(&api, &repo)
     }
 
@@ -6144,6 +6144,11 @@ mod tests {
             .unwrap_err();
         assert_eq!(e.code(), "not_github", "{e}");
         assert!(e.to_string().contains("--no-pr"), "{e}");
+        // Merge never asks GitHub about its own repository called o/r.
+        let e = w
+            .merge_stack_with(&MergeOptions::default(), &api)
+            .unwrap_err();
+        assert_eq!(e.code(), "not_github", "{e}");
         git(
             &f.w1,
             &["remote", "set-url", "origin", f.origin.to_str().unwrap()],
