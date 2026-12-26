@@ -80,7 +80,6 @@ name = "agentvcd"
 version = "0.3.0"
 dependencies = [
  "agentvc-core",
- "anyhow",
  "axum",
  "clap",
  "futures-util",
