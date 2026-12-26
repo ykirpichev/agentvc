@@ -2,6 +2,7 @@
 
 ## 0.3.0
 
+- **Changed:** `stack submit` no longer links PRs as GitHub native stacks unless you ask: `git config agentvc.native-stacks on`. PRs are chained by base branch, as before 0.2.13. PRs already in a GitHub stack still merge.
 - Moving a stack to another checkout moves it: `stack get` takes over a stack another checkout tracks instead of leaving two copies (#275).
 - `agentvc pr --merge` merges an attempt's PR (#291).
 - Review comments that no open editor session picks up now start an agent (#280).

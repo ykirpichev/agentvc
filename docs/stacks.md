@@ -294,7 +294,14 @@ New PRs get the `agentvc:no-restack` label, so the restack Action
 
 ### GitHub stacks (native stacked PRs)
 
-GitHub has had native stacked pull requests since October 2026. When the
+Off by default: this has been checked against GitHub's published API, not yet
+against real repositories (#277). Turn it on per repository with `git config
+agentvc.native-stacks on`, or everywhere with `AGENTVC_NATIVE_STACKS=on`.
+Without it, PRs are chained by base branch, which every GitHub repository
+supports. PRs that are already in a GitHub stack merge as described below
+either way.
+
+GitHub has had native stacked pull requests since October 2026. When on and the
 repository has the Stacks API, `submit` links each linear chain of this
 window's open PRs (two or more, on the trunk) as one GitHub stack: GitHub then
 shows the stack map on every PR, runs the trunk's rules, required reviews and
@@ -313,8 +320,6 @@ restacks locally and pushes with its lease. GitHub only mirrors it.
   that does not know it) gets plain base-chained PRs, as before
   (`native.mode` `unsupported`). Linking never fails a submit: a refusal is a
   warning with `action: failed` and the PRs stay plain.
-- Turn it off per repository with `git config agentvc.native-stacks off`, or
-  `AGENTVC_NATIVE_STACKS=off`.
 
 `submit --json` reports it under `native`: `mode` (`on`, `unsupported`,
 `off`), `stacks` (`number`, `prs` bottom first, `action` `created`,
@@ -330,8 +335,8 @@ Otherwise it waits for the result (`AGENTVC_MERGE_TIMEOUT` seconds, default
 rebases the rest of the stack on its side; agentvc syncs and re-submits the
 rest as usual, and a branch GitHub rebased to the same files as the window's
 restack is overwritten without `push_rejected`. If the GitHub stack lists the
-PRs in another order than the window, it stops with `stack_mismatch`: submit
-to relink, then merge.
+PRs in another order than the window, it stops with `stack_mismatch`: turn
+native stacks on, submit to relink, then merge.
 
 ### Checks, review and merging
 

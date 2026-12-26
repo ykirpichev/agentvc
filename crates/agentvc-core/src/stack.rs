@@ -3799,7 +3799,7 @@ impl Window {
                     Some(top_n),
                     "stack_mismatch",
                     format!(
-                        "GitHub stack #{} holds {theirs:?} in another order than this window's {open:?}; run `agentvc stack submit` to relink it, then merge",
+                        "GitHub stack #{} holds {theirs:?} in another order than this window's {open:?}; run `git config agentvc.native-stacks on` and `agentvc stack submit` to relink it, then merge",
                         s.number
                     ),
                 ));
@@ -6938,6 +6938,7 @@ mod tests {
         }
         let f = setup();
         let mut w = Window::open(&f.w1).unwrap();
+        git(&f.w1, &["config", crate::ghstack::CONFIG_KEY, "on"]);
         for i in 1..=2 {
             fs::write(f.w1.join(format!("n{i}.txt")), format!("{i}\n")).unwrap();
             w.create(Some(&format!("n{i}")), Some(&format!("Native {i}")), true)
@@ -7003,6 +7004,7 @@ mod tests {
         }
         let f = setup();
         let mut w = Window::open(&f.w1).unwrap();
+        git(&f.w1, &["config", crate::ghstack::CONFIG_KEY, "on"]);
         for i in 1..=2 {
             fs::write(f.w1.join(format!("p{i}.txt")), format!("{i}\n")).unwrap();
             w.create(Some(&format!("p{i}")), Some(&format!("Plain {i}")), true)
@@ -7018,8 +7020,8 @@ mod tests {
         assert_eq!(native.mode, "unsupported");
         assert!(native.stacks.is_empty());
         assert_eq!(prs.lock().unwrap()[1]["base"]["ref"], "p1");
-        // Off by config: not even asked.
-        git(&f.w1, &["config", crate::ghstack::CONFIG_KEY, "off"]);
+        // Off by default: not even asked.
+        git(&f.w1, &["config", "--unset", crate::ghstack::CONFIG_KEY]);
         let r = w.submit_with(&sub, Some(&api)).unwrap();
         assert_eq!(r.native.unwrap().mode, "off");
         // Merge falls back to merging PR by PR.
