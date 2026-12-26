@@ -6113,6 +6113,11 @@ mod tests {
                     "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
                     text.len()
                 );
+                // Close in order: wait for the client to finish, so Windows
+                // does not reset the connection under an unread answer.
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
+                let _ = reader.read(&mut [0u8; 64]);
             }
         });
         let mut api = Api::new("t".into());

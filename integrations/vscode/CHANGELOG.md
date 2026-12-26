@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0
+
+- Moving a stack to another checkout moves it: `stack get` takes over a stack another checkout tracks instead of leaving two copies (#275).
+- `agentvc pr --merge` merges an attempt's PR (#291).
+- Review comments that no open editor session picks up now start an agent (#280).
+- A dropped connection no longer fails a submit or sync, and `stack merge` keeps following a merge through a short GitHub outage instead of reporting it as failed.
+- `agentvcd start` outside a git repository says what to do.
+
 ## 0.2.16
 
 - The model menu opens at once: the installed tools are asked in the background, and a tool that hangs or fails no longer makes every page wait. A failed tool is asked again after 10 minutes or with Retry.

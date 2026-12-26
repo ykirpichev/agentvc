@@ -541,6 +541,16 @@ pub(crate) struct Api {
     agent: ureq::Agent,
 }
 
+/// Whether `e` is a connection that broke, not a timeout or a refusal that
+/// asking again right away would only repeat.
+fn dropped(e: &ureq::Error) -> bool {
+    use std::io::ErrorKind::*;
+    matches!(e, ureq::Error::Io(e) if matches!(
+        e.kind(),
+        ConnectionReset | ConnectionAborted | BrokenPipe | UnexpectedEof
+    ))
+}
+
 impl Api {
     pub(crate) fn new(token: String) -> Api {
         let mut config = ureq::Agent::config_builder()
@@ -636,14 +646,22 @@ impl Api {
         };
         let auth = format!("Bearer {}", self.token);
         let mut resp = match method {
-            "GET" => self
-                .agent
-                .get(&url)
-                .header("Authorization", &auth)
-                .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "agentvc")
-                .call()
-                .map_err(net)?,
+            "GET" => {
+                let get = || {
+                    self.agent
+                        .get(&url)
+                        .header("Authorization", &auth)
+                        .header("Accept", "application/vnd.github+json")
+                        .header("User-Agent", "agentvc")
+                        .call()
+                };
+                // A read is safe to repeat: one dropped connection (a VPN
+                // or Wi-Fi change, a proxy restart) should not fail a whole
+                // submit or sync. Writes are never repeated.
+                get()
+                    .or_else(|e| if dropped(&e) { get() } else { Err(e) })
+                    .map_err(net)?
+            }
             _ => {
                 let req = match method {
                     "POST" => self.agent.post(&url),
