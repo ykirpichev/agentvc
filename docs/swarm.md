@@ -6,11 +6,10 @@ joins work on, each on their own machine. It is modelled on Antigravity's
 what `/swarm` does not describe: several people in one swarm, and any coding
 agent.
 
-**State.** The shared board and its commands work. Not yet: `agentvcd` taking
-tasks and running agents for them, the board in the review UI, the coordinator
-that splits the goal and the verifier that checks the work. Until then people
-(or their agents, through these commands) take and finish tasks by hand. The
-board has been tested on local git servers, not yet against GitHub.
+**State.** The shared board, its commands and agents taking tasks work. Not
+yet: the board in the review UI, the coordinator that splits the goal and the
+verifier that checks the work. Tested on local git servers with scripted
+agents, not yet against GitHub or with Claude Code, Codex or Cursor.
 
 ## Try it
 
@@ -19,7 +18,14 @@ agentvc swarm start "Move billing to the new API"      # prints its id
 agentvc swarm add "New client" --file src/billing --text "Use the v2 client"
 agentvc swarm add "Docs" --file docs --after t1        # waits until t1 is merged
 
+# let your agents work on it:
+agentvc swarm run --max 2                              # goes on while agentvcd runs
+
 # a teammate, in their own clone of the same repo:
+agentvc swarm run
+agentvc swarm allow                                    # your tasks may run on their machine
+
+# or by hand, without an agent:
 agentvc swarm join
 agentvc swarm claim                                    # the first task that can start
 agentvc swarm post "@yury is the old route still used?" --task t1
@@ -35,6 +41,12 @@ agentvc swarm merged t1                                # t2 can start now
 | `swarm tasks` | Each task: its state, who has it, its PR, what it waits for |
 | `swarm members` | The people, and each one's named agents |
 | `swarm join` / `leave` | Take tasks on this machine, or stop (tasks being worked on go back) |
+| `swarm run [--max N] [--watch]` | Join, and let this machine's agents take tasks |
+| `swarm pause` | Take no more; agents that are working go on |
+| `swarm here` | What this machine does, and what waits for your OK |
+| `swarm allow [T]...` | Tasks written by others may run here |
+| `swarm trust WHO [--remove]` | Somebody's tasks and posts reach your agents without asking |
+| `swarm read` | For agents: their unread posts, the tasks and the latest feed |
 | `swarm add TITLE [--text T] [--file P]... [--after T]... [--propose]` | Add a task; a proposed one waits for `approve` |
 | `swarm approve [T]...` | Approve proposed tasks |
 | `swarm claim [T] [--anyway]` | Take a task, or the first that can start |
@@ -53,6 +65,38 @@ agentvc swarm merged t1                                # t2 can start now
 task waits (`waits_for`) while a task it comes `--after` is not merged, and
 while a task that is worked on or in review names some of the same files. A
 folder covers what is in it; globs work.
+
+## Agents
+
+After `swarm run`, `agentvcd` (or `swarm run --watch`) does a round every ten
+seconds:
+
+1. It claims a task that can start and that you wrote, allowed, or that is from
+   somebody you trust, and starts an agent on it from the newest trunk, in a
+   worktree of its own. Runner, model, permissions and check are the
+   workspace's own (`agentvc workspace agents`), never the board's. The agent
+   gets a name after its task, which others can @mention.
+2. Posts that mention an agent, or `@all`, are handed to it: at the end of its
+   turn, or by waking it when it was done. Posts from people you don't trust
+   are held back and listed in `swarm here`. Other agents can wake one agent 30
+   times; after that only people can.
+3. When it is done and has had its posts, its work lands on your stack (unless
+   the workspace's auto-land is off) and the task goes to `review`, with the
+   PR's number once you submit. When the change is in the trunk, by merge,
+   squash or rebase, the task is `merged` and what waited for it can start.
+4. When an agent asks something, needs an OK or fails, the board says so once.
+   What it asked, and the rest of its conversation, stays on your machine.
+
+A task that is taken away or dropped stops its agent; its work stays in the
+control center. Discarding an agent gives its task back and pauses, so it is
+not taken again by itself. When an agent can't be started, the task goes back
+and `swarm here` says why.
+
+Agents read the feed with the MCP tools `swarm_read` and `swarm_post` (Claude
+Code) or the commands (others). A post is refused with `unread_posts` while
+something came in for the agent, so it reads that first. Agents can propose
+tasks, which wait for `approve`; everything else is refused with
+`person_only`.
 
 ## Where it lives
 
@@ -73,7 +117,12 @@ for example a private repo beside a public one.
 - Whoever can push to the remote can write to the log, under any name, as with
   git commits. Names are not proof.
 - Tasks carry words, files and order: never a command, a check or permissions.
-  They are text from other people: read one before an agent of yours acts on it.
+  They are text from other people: read one before you `allow` it.
+- Nobody else can start, stop or approve anything on your machine. `trust` goes
+  by member id, which somebody who can push could copy: trust people only on a
+  remote where you trust everyone who can push.
+- The rule that agents can't do what is up to people is a guard rail, not a
+  sandbox: an agent that may run any command could get around it.
 - Events that break the rules, such as a claim on a taken task, count for
   nothing, on every machine alike (`skipped` in `--json`). A log whose history
   was rewritten is refused (`swarm_rewritten`).
@@ -85,4 +134,5 @@ for example a private repo beside a public one.
 `remote_failed`, `not_joined`, `no_task`, `nothing_ready`, `task_taken`,
 `task_waits`, `task_closed`, `not_approved`, `not_claimed`, `not_yours`,
 `no_agent`, `has_coordinator`, `goal_required`, `title_required`,
-`text_required`, `branch_required`, `bad_file`, `too_long`.
+`text_required`, `branch_required`, `bad_file`, `too_long`, `no_member`,
+`not_in_swarm`, `unread_posts`, `person_only`.

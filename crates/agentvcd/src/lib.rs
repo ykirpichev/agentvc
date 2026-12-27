@@ -155,6 +155,7 @@ impl AppState {
             state.workdir().to_path_buf(),
             config.poll_interval * 2,
         );
+        spawn_swarm_rounds(state.clone());
         if let Some(every) = config.pr_poll {
             spawn_pr_poller(state.clone(), every);
         }
@@ -284,6 +285,36 @@ fn spawn_pr_poller(state: AppState, every: Duration) {
                     tokio::time::sleep(Duration::from_secs(wait.min(3600))).await;
                 }
             }
+        }
+    });
+}
+
+/// How often this machine's side of its swarms gets a round.
+const SWARM_EVERY: Duration = Duration::from_secs(10);
+
+/// Take tasks of swarms joined here with `swarm run`, and look after their
+/// agents. Off the network while there is no such swarm.
+fn spawn_swarm_rounds(state: AppState) {
+    tokio::spawn(async move {
+        let mut wait = SWARM_EVERY;
+        loop {
+            tokio::time::sleep(wait).await;
+            let workdir = state.workdir().to_path_buf();
+            let round = tokio::task::spawn_blocking(move || {
+                agentvc_core::swarm_run::tick(&workdir, &agentvc_core::agent::agentvc_program())
+            })
+            .await;
+            wait = match round {
+                Ok(Ok(did)) => {
+                    if !did.is_empty() {
+                        state.poke_agents();
+                        state.poke();
+                    }
+                    SWARM_EVERY
+                }
+                // Offline, or the remote refuses: ask less often.
+                _ => (wait * 2).min(Duration::from_secs(300)),
+            };
         }
     });
 }

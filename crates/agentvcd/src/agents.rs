@@ -271,6 +271,7 @@ async fn start(
         runner: b.runner,
         permissions: b.permissions,
         auto_land: b.auto_land,
+        swarm: None,
         exe: agentvc_exe(),
     };
     let a = blocking(move || agent::start(&dir, &req)).await?;

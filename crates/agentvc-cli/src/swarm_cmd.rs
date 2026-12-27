@@ -5,6 +5,7 @@ use std::path::Path;
 
 use agentvc_core::space::now;
 use agentvc_core::swarm::{handle, Board, NewTask, Post, Swarm, Task, TaskState};
+use agentvc_core::swarm_run::{self, Status};
 use clap::{Args, Subcommand};
 use serde_json::{json, Value};
 
@@ -61,6 +62,48 @@ pub enum SwarmCmd {
         #[command(flatten)]
         which: Which,
     },
+    /// Join, and let this machine's agents take tasks and work on them, each
+    /// in a worktree of its own. While `agentvcd` runs it goes on by
+    /// itself; --watch does the same here.
+    Run {
+        /// How many tasks at once. Defaults to what it was, or 2.
+        #[arg(long, value_name = "N")]
+        max: Option<usize>,
+        /// Stay and keep going until interrupted.
+        #[arg(long)]
+        watch: bool,
+        #[command(flatten)]
+        which: Which,
+    },
+    /// Take no more tasks; agents that are working go on.
+    Pause {
+        #[command(flatten)]
+        which: Which,
+    },
+    /// What this machine does in the swarm, and what waits for your OK.
+    Here {
+        #[command(flatten)]
+        which: Which,
+    },
+    /// Let tasks written by others run on this machine (all there are now
+    /// when none is named). Nothing by others runs here without it.
+    Allow {
+        tasks: Vec<String>,
+        #[command(flatten)]
+        which: Which,
+    },
+    /// Let somebody's tasks and posts reach your agents without asking.
+    Trust {
+        /// Their name or member id (`swarm members`).
+        who: String,
+        /// Ask again from now on.
+        #[arg(long)]
+        remove: bool,
+        #[command(flatten)]
+        which: Which,
+    },
+    /// For agents: posts for you, unread until now, and who does what.
+    Read,
     /// Stop taking tasks; the ones being worked on here go back.
     Leave {
         #[command(flatten)]
@@ -160,8 +203,25 @@ pub enum SwarmCmd {
 }
 
 pub fn run(cwd: &Path, c: SwarmCmd) -> anyhow::Result<(Value, String)> {
-    let b = Board::open(cwd)?;
-    let id = |w: Which| b.pick(w.swarm.as_deref());
+    // An agent reads, posts and proposes. The rest is up to people.
+    let agent = std::env::var_os(agentvc_core::agent::ENV_DIR).is_some();
+    let own = swarm_run::own_link(cwd);
+    if (agent || own.is_some()) && !c.for_agents() {
+        return Err(agentvc_core::Error::Stack {
+            code: "person_only",
+            message:
+                "agents can read the swarm, post and propose tasks; this is for a person to do"
+                    .into(),
+            details: None,
+        }
+        .into());
+    }
+    let mut b = Board::open(cwd)?;
+    let which_own = own.as_ref().map(|l| l.swarm.clone());
+    if let (SwarmCmd::Add { .. }, Some(l)) = (&c, &own) {
+        b.agent = Some(l.name.clone());
+    }
+    let id = |w: Which| b.pick(w.swarm.as_deref().or(which_own.as_deref()));
     // What changed, then the swarm in full as JSON.
     let done = |s: Swarm, text: String| Ok((json!({ "swarm": s, "me": b.me }), text));
     match c {
@@ -270,8 +330,104 @@ pub fn run(cwd: &Path, c: SwarmCmd) -> anyhow::Result<(Value, String)> {
             );
             done(s, text)
         }
+        SwarmCmd::Run { max, watch, which } => {
+            let id = id(which)?;
+            swarm_run::run(&b, cwd, &id, max)?;
+            let exe = std::env::current_exe()?;
+            let mut did = swarm_run::tick(cwd, &exe)?;
+            loop {
+                if !watch {
+                    break;
+                }
+                for d in did.drain(..) {
+                    eprintln!("{}", d.text);
+                }
+                let h = swarm_run::here(cwd, &id)?;
+                if h.is_none_or(|h| !h.taking && h.agents.iter().all(|m| m.done)) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(10));
+                match swarm_run::tick(cwd, &exe) {
+                    Ok(d) => did = d,
+                    // Offline for a moment: the next round tries again.
+                    Err(e) => eprintln!("{e}"),
+                }
+            }
+            let s = b.load(&id)?;
+            let st = swarm_run::status(&b, cwd, &s)?;
+            let mut text: String = did.iter().map(|d| format!("{}\n", d.text)).collect();
+            text += &status_text(&s, &st);
+            if !watch {
+                text += "it goes on while `agentvcd` runs, or with `agentvc swarm run --watch`\n";
+            }
+            Ok((
+                json!({ "swarm": s, "here": st, "did": did, "me": b.me }),
+                text,
+            ))
+        }
+        SwarmCmd::Pause { which } => {
+            let id = id(which)?;
+            swarm_run::pause(cwd, &id)?;
+            let s = b.load(&id)?;
+            let st = swarm_run::status(&b, cwd, &s)?;
+            let text = status_text(&s, &st);
+            Ok((json!({ "swarm": s, "here": st, "me": b.me }), text))
+        }
+        SwarmCmd::Here { which } => {
+            let s = b.load(&id(which)?)?;
+            let st = swarm_run::status(&b, cwd, &s)?;
+            let text = status_text(&s, &st);
+            Ok((json!({ "swarm": s, "here": st, "me": b.me }), text))
+        }
+        SwarmCmd::Allow { tasks, which } => {
+            let s = b.load(&id(which)?)?;
+            let ok = swarm_run::allow(&b, cwd, &s, &tasks)?;
+            let text = if ok.is_empty() {
+                "nothing waited for your OK\n".to_string()
+            } else {
+                format!("may run here now: {}\n", ok.join(", "))
+            };
+            Ok((json!({ "swarm": s, "allowed": ok, "me": b.me }), text))
+        }
+        SwarmCmd::Trust { who, remove, which } => {
+            let s = b.load(&id(which)?)?;
+            let ids = swarm_run::trust(cwd, &s, &who, !remove)?;
+            let text = format!(
+                "{} {} ({})\n",
+                if remove { "asks again for" } else { "trusts" },
+                who.trim_start_matches('@'),
+                ids.join(", ")
+            );
+            Ok((
+                json!({ "swarm": s, "members": ids, "trusted": !remove, "me": b.me }),
+                text,
+            ))
+        }
+        SwarmCmd::Read => {
+            let r = swarm_run::read(cwd)?;
+            // The latest, short enough to read in one go.
+            let feed = &r.swarm.feed[r.swarm.feed.len().saturating_sub(30)..];
+            let mut text = format!("{}\n", first_line(&r.swarm.goal));
+            if !r.unread.is_empty() {
+                text += "for you:\n";
+                r.unread.iter().for_each(|p| text += &post_line(p));
+            }
+            text += "tasks:\n";
+            for t in &r.swarm.tasks {
+                text += &task_line(t, b.mine(t));
+            }
+            text += "feed:\n";
+            feed.iter().for_each(|p| text += &post_line(p));
+            let agents: Vec<_> = r.swarm.agents.iter().filter(|a| !a.retired).collect();
+            Ok((
+                json!({ "name": r.name, "unread": r.unread, "tasks": r.swarm.tasks, "agents": agents, "feed": feed }),
+                text,
+            ))
+        }
         SwarmCmd::Leave { which } => {
-            let s = b.leave(&id(which)?)?;
+            let id = id(which)?;
+            swarm_run::pause(cwd, &id)?;
+            let s = b.leave(&id)?;
             let text = format!("left swarm {}\n", s.id);
             done(s, text)
         }
@@ -289,7 +445,7 @@ pub fn run(cwd: &Path, c: SwarmCmd) -> anyhow::Result<(Value, String)> {
                 files,
                 after,
             };
-            let (s, task) = b.add(&id(which)?, new, propose)?;
+            let (s, task) = b.add(&id(which)?, new, propose || b.agent.is_some())?;
             let text = task_line(s.task(&task)?, false);
             Ok((json!({ "swarm": s, "task": task, "me": b.me }), text))
         }
@@ -354,6 +510,12 @@ pub fn run(cwd: &Path, c: SwarmCmd) -> anyhow::Result<(Value, String)> {
             done(s, format!("dropped {task}\n"))
         }
         SwarmCmd::Post { text, task, which } => {
+            if own.is_some() {
+                let s = swarm_run::post(cwd, task.as_deref(), &text)?;
+                let last = s.feed.last();
+                let line = last.map(post_line).unwrap_or_default();
+                return Ok((json!({ "post": last }), line));
+            }
             let s = b.post(&id(which)?, task.as_deref(), &text)?;
             let line = s.feed.last().map(post_line).unwrap_or_default();
             done(s, line)
@@ -364,6 +526,63 @@ pub fn run(cwd: &Path, c: SwarmCmd) -> anyhow::Result<(Value, String)> {
             done(s, text)
         }
     }
+}
+
+impl SwarmCmd {
+    /// What an agent may run.
+    fn for_agents(&self) -> bool {
+        matches!(
+            self,
+            SwarmCmd::Ls { .. }
+                | SwarmCmd::Board { .. }
+                | SwarmCmd::Tasks { .. }
+                | SwarmCmd::Members { .. }
+                | SwarmCmd::Read
+                | SwarmCmd::Post { .. }
+                | SwarmCmd::Add { .. }
+        )
+    }
+}
+
+fn status_text(s: &Swarm, st: &Status) -> String {
+    let h = &st.here;
+    let mut text = format!(
+        "{}  {}\n",
+        s.id,
+        if h.taking {
+            format!("this machine takes tasks, up to {} at once", h.max)
+        } else {
+            "this machine takes no tasks".into()
+        }
+    );
+    if let Some(e) = &h.error {
+        text += &format!("  stopped: {e}\n");
+    }
+    for m in h.agents.iter().filter(|m| !m.done) {
+        text += &format!("  @{}  {}  {}", m.name, m.agent, m.task);
+        if let Ok(t) = s.task(&m.task) {
+            text += &format!("  {}  {}", t.state.as_str(), t.title);
+        }
+        text += "\n";
+    }
+    for t in st.needs_ok.iter().filter_map(|t| s.task(t).ok()) {
+        text += &format!(
+            "  needs your OK: {} by {}: {} (`agentvc swarm allow {}`)\n",
+            t.id,
+            handle(&t.added_by),
+            t.title,
+            t.id
+        );
+    }
+    for p in s.feed.iter().filter(|p| st.held_posts.contains(&p.n)) {
+        text += &format!(
+            "  held back from your agents: #{} by {} (`agentvc swarm trust {}`)\n",
+            p.n,
+            handle(&p.by),
+            p.member
+        );
+    }
+    text
 }
 
 fn count(n: usize, what: &str) -> String {

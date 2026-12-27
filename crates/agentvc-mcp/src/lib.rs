@@ -398,6 +398,7 @@ mod tests {
     /// A server with every tool but the stack edits.
     fn server() -> Server {
         Server::new("/nonexistent/agentvc", "/").with_profile(tools::Profile {
+            swarm: false,
             agent: true,
             attempts: true,
         })

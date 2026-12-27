@@ -1228,8 +1228,13 @@ fn mcp(dir: Option<&PathBuf>, attempts: bool) -> ExitCode {
         };
         // Inside an agent started from the control center, its own tools.
         let agent = std::env::var_os(agentvc_core::agent::ENV_DIR).is_some();
+        let swarm = agent && agentvc_core::swarm_run::own_link(&dir).is_some();
         agentvc_mcp::Server::new(std::env::current_exe()?, dir)
-            .with_profile(agentvc_mcp::tools::Profile { agent, attempts })
+            .with_profile(agentvc_mcp::tools::Profile {
+                agent,
+                swarm,
+                attempts,
+            })
             .serve_stdio()
     })();
     match started {

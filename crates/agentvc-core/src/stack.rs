@@ -2064,9 +2064,37 @@ impl Window {
     /// base as no change (squash or rebase merges). The replay uses no
     /// resolution rules: any conflict means not merged (#200).
     fn is_merged(&self, b: &Tracked, base: &str) -> Result<bool> {
-        let Some(tip) = self.branch_tip(&b.name) else {
-            return Ok(false);
+        match self.branch_tip(&b.name) {
+            Some(tip) => self.is_merged_at(b, tip, base),
+            None => Ok(false),
+        }
+    }
+
+    /// Whether the change `from..tip` made on `branch` is in `base`, even
+    /// when the branch itself is gone.
+    pub(crate) fn holds_change(
+        &self,
+        branch: &str,
+        from: &str,
+        tip: &str,
+        base: &str,
+    ) -> Result<bool> {
+        let b = match self.find(branch) {
+            Some(i) => self.state.branches[i].clone(),
+            None => Tracked {
+                name: branch.into(),
+                parent: self.state.trunk.clone(),
+                parent_rev: from.into(),
+                pr: None,
+                pr_state: None,
+                pr_status: None,
+                pushed: None,
+            },
         };
+        self.is_merged_at(&b, tip.to_string(), base)
+    }
+
+    fn is_merged_at(&self, b: &Tracked, tip: String, base: &str) -> Result<bool> {
         if self.repo.is_ancestor(&tip, base) {
             // A branch with no commits of its own is new, not merged; so is
             // one only fast-forwarded to trunk commits (#200).

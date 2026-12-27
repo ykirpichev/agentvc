@@ -291,6 +291,7 @@ pub fn run(cwd: &Path, cmd: AgentCmd) -> anyhow::Result<(Value, String)> {
                         (_, true) => Some(false),
                         _ => None,
                     },
+                    swarm: None,
                     exe: exe()?,
                 },
             )?;

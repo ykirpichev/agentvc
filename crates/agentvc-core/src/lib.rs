@@ -52,6 +52,7 @@ pub mod stackundo;
 pub mod status;
 pub mod story;
 pub mod swarm;
+pub mod swarm_run;
 pub mod sync;
 pub mod syncmerge;
 pub mod tags;

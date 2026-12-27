@@ -1481,6 +1481,7 @@ changing code.\n{}",
             runner: None,
             permissions: None,
             auto_land: None,
+            swarm: None,
             exe: exe.to_path_buf(),
         };
         let a = match crate::agent::start(cwd, &req) {
