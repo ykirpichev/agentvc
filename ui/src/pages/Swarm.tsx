@@ -78,6 +78,7 @@ function StartSwarm() {
   const toast = useToast()
   const [goal, setGoal] = useState('')
   const [tasks, setTasks] = useState('')
+  const [plan, setPlan] = useState(true)
   const [askPublic, setAskPublic] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   if (!steer) return null
@@ -86,6 +87,8 @@ function StartSwarm() {
     try {
       const titles = tasks.split('\n').map((t) => t.replace(/^\s*[-*]\s*/, '').trim()).filter(Boolean)
       const r = await api.startSwarm(goal, titles, isPublic)
+      // Started either way: a coordinator that can't run is said on its page.
+      if (plan) await api.swarmAct(r.swarm.id, 'plan', {}).catch((e: unknown) => toast.error(e))
       navigate(swarmLink(r.swarm.id))
     } catch (e) {
       if (e instanceof ApiError && e.code === 'public_repo') setAskPublic(e.message)
@@ -109,6 +112,9 @@ function StartSwarm() {
       <label>
         <span className="sw-label">First tasks, one per line (optional)</span>
         <textarea rows={3} value={tasks} onChange={(e) => setTasks(e.target.value)} placeholder={'New client for the v2 API\nUpdate the docs'} />
+      </label>
+      <label className="sw-check">
+        <input type="checkbox" checked={plan} onChange={(e) => setPlan(e.target.checked)} /> Have an agent here read the code and propose tasks
       </label>
       {askPublic ? (
         <div className="sw-ask" role="alert">
@@ -223,8 +229,23 @@ export function SwarmPage() {
 /** Whether this machine's agents take tasks, and how many at once. */
 function Lend({ d, act, busy }: { d: SwarmDetail; act: Act; busy: boolean }) {
   const { taking, max } = d.here
+  const planned = d.swarm.agents.some((a) => a.role === 'coordinator' && !a.retired)
   return (
     <>
+      {!planned && (
+        <button className="btn btn-ghost" disabled={busy} title="An agent here reads the code and proposes tasks for you to approve" onClick={() => void act('plan', {}, 'An agent here splits the goal into tasks')}>
+          Plan with an agent
+        </button>
+      )}
+      <label className="sw-check small muted" title="A second agent checks each finished task before it lands. Saved when your agents run.">
+        <input
+          type="checkbox"
+          checked={d.here.verify !== false}
+          disabled={busy || !taking}
+          onChange={(e) => void act('run', { verify: e.target.checked })}
+        />
+        verify
+      </label>
       <label className="sw-max small muted">
         at once
         <select value={max} disabled={busy} onChange={(e) => void (taking ? act('run', { max: Number(e.target.value) }) : act('run', { max: Number(e.target.value) }, 'Your agents take tasks now'))}>
@@ -282,8 +303,19 @@ function Waiting({ d, act, busy }: { d: SwarmDetail; act: Act; busy: boolean }) 
           </button>
         </TaskAsk>
       ))}
+      {proposed.length > 1 && (
+        <div className="ag-card ag-card-ask">
+          <span className="ag-title">{proposed.length} proposed tasks</span>
+          <span className="ag-where">Read them below, then approve them together or one by one.</span>
+          <div className="ag-acts">
+            <button className="btn" disabled={busy} onClick={() => void act('approve', { tasks: proposed.map((t) => t.id) })}>
+              Approve all {proposed.length}
+            </button>
+          </div>
+        </div>
+      )}
       {proposed.map((t) => (
-        <TaskAsk key={t.id} t={t} lead={`Proposed by ${handle(t.added_by)}. Add it to the swarm?`}>
+        <TaskAsk key={t.id} t={t} lead={`Proposed from ${handle(t.added_by)}’s machine. Add it to the swarm?`}>
           <button className="btn" disabled={busy} onClick={() => void act('approve', { tasks: [t.id] })}>
             Approve
           </button>
@@ -655,14 +687,16 @@ function Tasks({ d, act, busy, can }: { d: SwarmDetail; act: Act; busy: boolean;
 }
 
 function TaskCard({ t, d, act, busy, can }: { t: SwarmTask; d: SwarmDetail; act: Act; busy: boolean; can: boolean }) {
-  const agent = d.swarm.agents.findLast((a) => a.task === t.id && a.owner.id === t.owner?.id)
+  const agent = d.swarm.agents.findLast((a) => a.role === 'worker' && a.task === t.id && a.owner.id === t.owner?.id)
   const local = agent && t.owner?.id === d.me.id ? d.agents[agent.name] : undefined
+  const checker = d.swarm.agents.find((a) => a.role === 'verifier' && a.task === t.id && !a.retired)
   const mine = t.owner?.id === d.me.id
   return (
     <details className={`sw-task ${t.state === 'dropped' ? 'dropped' : ''}`}>
       <summary>
         <span className="sw-task-id muted">{t.id}</span> {t.title}
         <span className="sw-task-meta muted small">
+          {checker && `checked by @${checker.name} · `}
           {t.owner && `${agent ? `@${agent.name} · ` : ''}${handle(t.owner.name)}`}
           {t.pr !== null && ` · PR #${t.pr}`}
           {t.waits_for.length > 0 && `waits for ${t.waits_for.join(', ')}`}

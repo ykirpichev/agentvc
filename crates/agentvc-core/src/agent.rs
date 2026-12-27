@@ -688,6 +688,16 @@ impl Agent {
     /// The rank in "Needs you": 1 blocked on a question or approval, 2
     /// failed or stalled, 3 tests failing, 4 ready for review, 5 ready but stale.
     pub fn compute_urgency(&self) -> Option<u8> {
+        // A swarm's coordinator and verifiers have no work to review, and a
+        // worker's is with its verifier first.
+        if self.state == AgentState::Ready
+            && self
+                .swarm
+                .as_ref()
+                .is_some_and(|l| l.checking || l.role != crate::swarm::Role::Worker)
+        {
+            return None;
+        }
         match self.state {
             AgentState::Asking | AgentState::NeedsApproval => Some(1),
             AgentState::Failed => Some(2),
@@ -3850,6 +3860,21 @@ pub(crate) fn land_finished(cwd: &Path, id: &str) -> Result<Agent> {
     auto_land(&dir, &read_agent(&dir)?, cwd)
 }
 
+/// Note that a verifier looks at a finished swarm agent's work, or no longer.
+pub(crate) fn set_checking(cwd: &Path, id: &str, on: bool) -> Result<()> {
+    let dir = agent_dir(cwd, id)?;
+    let is = |a: &Agent| a.swarm.as_ref().is_some_and(|l| l.checking);
+    if is(&read_agent(&dir)?) != on {
+        update(&dir, |a| {
+            if let Some(l) = &mut a.swarm {
+                l.checking = on;
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
 /// Whether agents of the workspace at `cwd` land by themselves.
 pub(crate) fn lands_by_itself(cwd: &Path) -> Result<bool> {
     let s = settings(cwd, None)?;
@@ -4350,7 +4375,7 @@ fn turn_command(a: &Agent, dir: &Path, exe: &Path, prompt: &str) -> Command {
                 .args(["--permission-prompt-tool", "mcp__agentvc__approve"])
                 .args([
                     "--allowedTools",
-                    "mcp__agentvc__ask_human,mcp__agentvc__commit_review,mcp__agentvc__squash_branch,mcp__agentvc__fold_branch,mcp__agentvc__swarm_read,mcp__agentvc__swarm_post",
+                    "mcp__agentvc__ask_human,mcp__agentvc__commit_review,mcp__agentvc__squash_branch,mcp__agentvc__fold_branch,mcp__agentvc__swarm_read,mcp__agentvc__swarm_post,mcp__agentvc__swarm_add,mcp__agentvc__swarm_verdict",
                 ])
                 .arg("--append-system-prompt")
                 .arg(system_prompt(a));

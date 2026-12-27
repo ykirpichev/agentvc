@@ -6,7 +6,7 @@
 //! - `GET /api/swarms/{id}`: `{swarm, here, agents, me, error?}`; `agents` are
 //!   this machine's, by their name on the board.
 //! - `POST /api/swarms {goal, tasks?: [title], public?}`: `{swarm}`.
-//! - `POST /api/swarms/{id}/{action}`: `run {max?}`, `pause`, `leave`,
+//! - `POST /api/swarms/{id}/{action}`: `run {max?, verify?}`, `plan`, `pause`, `leave`,
 //!   `allow {tasks}`, `trust {member, on?}`, `pass {posts, on?}`, `approve {tasks}`,
 //!   `post {text, task?}`, `add {title, text?, files?, after?}`,
 //!   `release {task, reason?}`, `drop {task, reason?}`, `close`. Taking a
@@ -181,12 +181,18 @@ fn mine(dir: &std::path::Path, here: &Status) -> BTreeMap<String, Local> {
     here.here
         .agents
         .iter()
-        .filter_map(|m| {
-            let a = agent::record(dir, &m.agent).ok()?;
+        .flat_map(|m| {
+            let check = m.check.as_ref().filter(|c| !c.gone);
+            [(&m.name, &m.agent, m.done)]
+                .into_iter()
+                .chain(check.map(|c| (&c.name, &c.agent, false)))
+        })
+        .filter_map(|(name, id, done)| {
+            let a = agent::record(dir, id).ok()?;
             Some((
-                m.name.clone(),
+                name.clone(),
                 Local {
-                    needs_you: !m.done && a.compute_urgency().is_some(),
+                    needs_you: !done && a.compute_urgency().is_some(),
                     id: a.id,
                     state: a.state,
                     last_step: a.last_step,
@@ -272,6 +278,7 @@ async fn start(
 #[serde(default)]
 struct ActBody {
     max: Option<usize>,
+    verify: Option<bool>,
     tasks: Vec<String>,
     posts: Vec<usize>,
     task: Option<String>,
@@ -305,7 +312,8 @@ async fn act(
     let named = move || task.ok_or_else(|| missing("task"));
     type Act = Box<dyn FnOnce(&Board, &std::path::Path, &str) -> agentvc_core::Result<()> + Send>;
     let f: Act = match action.as_str() {
-        "run" => Box::new(move |b, dir, id| swarm_run::run(b, dir, id, a.max).map(drop)),
+        "run" => Box::new(move |b, dir, id| swarm_run::run(b, dir, id, a.max, a.verify).map(drop)),
+        "plan" => Box::new(|b, dir, id| swarm_run::plan(b, dir, id, &agentvc_exe()).map(drop)),
         "pause" => Box::new(|_, dir, id| swarm_run::pause(dir, id)),
         "leave" => Box::new(|b, dir, id| {
             swarm_run::pause(dir, id)?;

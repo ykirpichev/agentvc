@@ -4014,3 +4014,107 @@ fn a_swarm_runs_agents_for_its_tasks() {
     });
     assert_eq!(v["here"]["agents"].as_array().unwrap().len(), 2);
 }
+
+/// A coordinator proposes the task, a verifier sends the first try back and
+/// passes the second.
+#[test]
+#[cfg(unix)]
+fn a_swarm_plans_and_checks() {
+    let tmp = tempdir();
+    let root = tmp.path();
+    let git = |dir: &Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    git(root, &["init", "--bare", "-q", "-b", "main", "origin.git"]);
+    let origin = root.join("origin.git");
+    git(root, &["clone", "-q", origin.to_str().unwrap(), "a"]);
+    let wa = root.join("a");
+    for (k, v) in [("user.name", "Ana"), ("user.email", "a@a")] {
+        git(&wa, &["config", k, v]);
+    }
+    git(&wa, &["checkout", "-q", "-b", "main"]);
+    fs::write(wa.join("a.txt"), "a\n").unwrap();
+    git(&wa, &["add", "."]);
+    git(&wa, &["commit", "-qm", "init"]);
+    git(&wa, &["push", "-q", "origin", "main"]);
+    let command = r#"case "$AGENTVC_AGENT_PROMPT" in
+  Split*) "$AGENTVC_BIN" swarm add "Write one" --text "It has to say good" ;;
+  Check*) if grep -q good one.txt
+    then "$AGENTVC_BIN" swarm verdict --ok "Read it"
+    else "$AGENTVC_BIN" swarm verdict --fix "one.txt has to say good"
+    fi ;;
+  "Take in"*) echo good > one.txt ;;
+  "Every task"*) "$AGENTVC_BIN" swarm post "@ana the goal is reached" ;;
+  *) echo bad > one.txt ;;
+esac"#;
+    let wts = root.join("wts");
+    for (k, v) in [
+        ("agentvc.agent-runner", "command"),
+        ("agentvc.agent-command", command),
+        ("agentvc.agent-worktrees", wts.to_str().unwrap()),
+    ] {
+        git(&wa, &["config", k, v]);
+    }
+    let a = |args: &[&str]| agentvc_home(&root.join("home-a"), &wa, args);
+    let until = |what: &str, ok: &dyn Fn(&Value) -> bool| -> Value {
+        let mut v = Value::Null;
+        for _ in 0..150 {
+            v = a(&["swarm", "run", "--verify"]);
+            if ok(&v) {
+                return v;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        panic!("{what}: {v:#}");
+    };
+
+    a(&["swarm", "start", "One good file"]);
+    assert_eq!(a(&["swarm", "plan"])["agent"], "coordinator");
+    let again = a(&["swarm", "plan"]);
+    assert_eq!(again["error"]["code"], "has_coordinator");
+    let v = until("a task is proposed", &|v| {
+        v["swarm"]["tasks"][0]["state"] == "proposed"
+    });
+    assert_eq!(v["swarm"]["tasks"][0]["text"], "It has to say good");
+    a(&["swarm", "approve", "t1"]);
+    let v = until("t1 in review", &|v| {
+        v["swarm"]["tasks"][0]["state"] == "review"
+    });
+    let feed = v["swarm"]["feed"].to_string();
+    assert!(feed.contains("@write-one please fix: one.txt"), "{feed}");
+    assert!(feed.contains("t1 is fine. Read it"), "{feed}");
+    let branch = v["swarm"]["tasks"][0]["branch"].as_str().unwrap();
+    assert_eq!(git(&wa, &["show", &format!("{branch}:one.txt")]), "good");
+
+    // Both tries squashed into one commit, as GitHub does it.
+    let one = git(&wa, &["rev-parse", &format!("{branch}^{{tree}}")]);
+    let one = git(
+        &wa,
+        &["commit-tree", &one, "-p", "origin/main", "-m", "Write one"],
+    );
+    git(&wa, &["push", "-q", "origin", &format!("{one}:main")]);
+    git(&wa, &["fetch", "-q", "origin"]);
+    let v = until("the coordinator looks back", &|v| {
+        v["swarm"]["feed"].to_string().contains("goal is reached")
+    });
+    // Its worker and both verifiers are let go; the coordinator stays.
+    let left: Vec<&Value> = v["swarm"]["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["retired"] == false)
+        .map(|a| &a["name"])
+        .collect();
+    assert_eq!(left, ["coordinator"]);
+}

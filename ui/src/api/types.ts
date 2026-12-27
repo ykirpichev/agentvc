@@ -1285,6 +1285,8 @@ export interface Swarm {
 export interface SwarmHere {
   taking: boolean
   max: number
+  /** Unset: a verifier checks finished work, unless the workspace runs a plain command. */
+  verify?: boolean
   trusted: string[]
   allowed: string[]
   error?: string
@@ -1333,7 +1335,8 @@ export interface SwarmList {
 }
 
 export interface SwarmAction {
-  run: { max?: number }
+  run: { max?: number; verify?: boolean }
+  plan: Record<string, never>
   pause: Record<string, never>
   leave: Record<string, never>
   allow: { tasks: string[] }

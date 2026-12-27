@@ -6,16 +6,19 @@ joins work on, each on their own machine. It is modelled on Antigravity's
 what `/swarm` does not describe: several people in one swarm, and any coding
 agent.
 
-**State.** The shared board, its commands, agents taking tasks and the page
-in the review UI work. Not
-yet: the coordinator that splits the goal and the verifier that checks the
-work. Tested on local git servers with scripted
-agents, not yet against GitHub or with Claude Code, Codex or Cursor.
+**State.** All parts work: the shared board, agents taking tasks, the
+coordinator and verifiers, and the page in the review UI. Tested on local git
+servers with scripted agents, not yet against GitHub or with a real Claude
+Code, Codex or Cursor.
 
 ## Try it
 
 ```sh
 agentvc swarm start "Move billing to the new API"      # prints its id
+agentvc swarm plan                                     # an agent proposes tasks...
+agentvc swarm approve                                  # ...and you approve them
+
+# or write them yourself:
 agentvc swarm add "New client" --file src/billing --text "Use the v2 client"
 agentvc swarm add "Docs" --file docs --after t1        # waits until t1 is merged
 
@@ -42,7 +45,8 @@ agentvc swarm merged t1                                # t2 can start now
 | `swarm tasks` | Each task: its state, who has it, its PR, what it waits for |
 | `swarm members` | The people, and each one's named agents |
 | `swarm join` / `leave` | Take tasks on this machine, or stop (tasks being worked on go back) |
-| `swarm run [--max N] [--watch]` | Join, and let this machine's agents take tasks |
+| `swarm plan` | Join, and have an agent here split the goal into tasks |
+| `swarm run [--max N] [--no-verify] [--watch]` | Join, and let this machine's agents take tasks |
 | `swarm pause` | Take no more; agents that are working go on |
 | `swarm here` | What this machine does, and what waits for your OK |
 | `swarm allow [T]...` | Tasks written by others may run here |
@@ -60,6 +64,21 @@ agentvc swarm merged t1                                # t2 can start now
 | `swarm close` | End it; the board stays readable |
 
 `--swarm ID` picks one when several are open. All take `--json`.
+
+### Coordinator and verifiers
+
+A swarm has at most one coordinator, on the machine of whoever ran `swarm
+plan`. It reads the code, proposes tasks with `swarm_add` and changes nothing
+itself; nobody starts on a proposed task before a person approves it. Mention
+it (`@coordinator`) to change the plan. When every task is merged or dropped it
+hears so, and says that the goal is reached or proposes what is missing.
+
+A finished task goes to a verifier before it lands: a second agent, on a copy
+of the work, that runs the tests, looks at the change against what was asked,
+and answers with `swarm_verdict`. Work that is not fine goes back to its agent
+with what to fix. After three checks without success a person has to look. This
+costs an extra run per check; `swarm run --no-verify` turns it off on your
+machine. The `command` runner has no verifiers unless you pass `--verify`.
 
 ## In the review UI
 
@@ -152,4 +171,4 @@ for example a private repo beside a public one.
 `task_waits`, `task_closed`, `not_approved`, `not_claimed`, `not_yours`,
 `no_agent`, `has_coordinator`, `goal_required`, `title_required`,
 `text_required`, `branch_required`, `bad_file`, `too_long`, `no_member`, `no_post`,
-`not_in_swarm`, `unread_posts`, `person_only`.
+`not_in_swarm`, `not_a_verifier`, `check_over`, `unread_posts`, `person_only`.

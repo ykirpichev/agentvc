@@ -33,6 +33,9 @@ pub const DEFAULT_MAX: usize = 2;
 const MAX_WAKES: u32 = 30;
 /// How often the trunk is fetched to see what was merged.
 const TRUNK_EVERY: i64 = 60;
+/// How often one task's work goes back from its verifier before a person
+/// has to look.
+const MAX_CHECKS: u32 = 3;
 
 fn run_err(code: &'static str, message: impl Into<String>, details: Value) -> Error {
     Error::Stack {
@@ -52,25 +55,42 @@ pub struct Link {
     pub role: Role,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
+    /// A verifier looks at its finished work: nothing for the person yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub checking: bool,
 }
 
 /// What an agent is told about the swarm it is in.
 pub(crate) fn briefing(l: &Link, tools: bool) -> String {
-    let task = l
-        .task
-        .as_ref()
-        .map(|t| format!(" You work on task {t}; others work on the other tasks at the same time, so change only what yours needs."))
-        .unwrap_or_default();
-    let (read, post) = if tools {
-        ("the swarm_read tool", "the swarm_post tool")
+    let task = l.task.as_deref().unwrap_or("?");
+    let (read, post, add, verdict) = if tools {
+        (
+            "the swarm_read tool",
+            "the swarm_post tool",
+            "the swarm_add tool",
+            "the swarm_verdict tool",
+        )
     } else {
         (
             "`\"$AGENTVC_BIN\" swarm read`",
             "`\"$AGENTVC_BIN\" swarm post TEXT`",
+            "`\"$AGENTVC_BIN\" swarm add TITLE --text TEXT --file PATH --after TASK`",
+            "`\"$AGENTVC_BIN\" swarm verdict --ok TEXT` or `--fix TEXT`",
         )
     };
+    let role = match l.role {
+        Role::Worker => format!(" You work on task {task}; others work on the other tasks at the same time, so change only what yours needs."),
+        Role::Coordinator => format!(" You are its coordinator. You change no files: you read the code and propose tasks with {add}. \
+Make each task one reviewable change that an agent can finish without knowing about the others: say in full what to do and how to tell that it is done. \
+Name the files or folders each will change, and give different tasks different ones where you can, because tasks that share files take turns. \
+Use `after` only where one really needs another's result. Fewer, clearer tasks are better. A person approves them before anybody starts. \
+When they are all proposed, post the plan in a few lines. Later you may be asked about the plan, or told that every task is done: check then whether the goal is reached, and propose what is missing or say that it is done."),
+        Role::Verifier => format!(" You are a verifier: your copy holds the finished work on task {task}, and you decide whether it is good enough to go on. You change no files. \
+Look at the change itself, run the tests and checks that apply, and look for what the task asked for and is missing, what breaks, and what is wrong. \
+Do not send work back over taste. Finish with {verdict}: one call, saying what you ran, or exactly what has to be fixed."),
+    };
     format!(
-        "You are @{} in a swarm: several people's agents, on different machines, working on one goal. The goal: {}{task} \
+        "You are @{} in a swarm: several people's agents, on different machines, working on one goal. The goal: {}{role} \
 They all share one feed. Read it with {read} before you start, and post with {post}: start a post with @name to reach an agent or a person. \
 Post when something you decide or change affects others (an API, a schema, a shared file), when you need something from them, and one short summary when you are done. \
 Keep posts short, and never put secrets, credentials or private data in them. \
@@ -87,7 +107,9 @@ pub struct Mine {
     pub name: String,
     /// The agent's id (`agN`).
     pub agent: String,
-    pub task: String,
+    /// `None` for the coordinator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
     /// The claim it works under. Somebody can take the task away; a later
     /// claim is not this agent's.
     pub claim: String,
@@ -107,9 +129,35 @@ pub struct Mine {
     pub tip: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compared: Option<String>,
+    /// The latest check of its work by a verifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<Check>,
+    /// How many of those there were.
+    #[serde(default)]
+    pub checks: u32,
+    /// The coordinator: how many tasks there were when it last heard that
+    /// all are done.
+    #[serde(default)]
+    pub told_done: usize,
     /// Merged, dropped, or taken away: nothing left to do.
     #[serde(default)]
     pub done: bool,
+}
+
+/// A verifier's look at one state of a task's work.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Check {
+    /// The verifier, by its name on the board and its id here.
+    pub name: String,
+    pub agent: String,
+    /// The commit it looks at.
+    pub commit: String,
+    /// What it found; `None` while it looks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ok: Option<bool>,
+    /// The verifier is let go.
+    #[serde(default)]
+    pub gone: bool,
 }
 
 /// How this checkout takes part in one swarm.
@@ -121,6 +169,10 @@ pub struct Here {
     /// Takes tasks by itself.
     pub taking: bool,
     pub max: usize,
+    /// Have a verifier look at finished work. Unset: yes, unless the
+    /// workspace runs a plain command, which can't tell the two jobs apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify: Option<bool>,
     /// Member ids whose tasks and posts reach agents here without asking.
     #[serde(default)]
     pub trusted: Vec<String>,
@@ -152,6 +204,7 @@ impl Here {
             workspace: workspace.into(),
             taking: false,
             max: DEFAULT_MAX,
+            verify: None,
             trusted: Vec::new(),
             allowed: Vec::new(),
             passed: Vec::new(),
@@ -227,7 +280,14 @@ fn change_mine(cwd: &Path, id: &str, name: &str, f: impl FnOnce(&mut Mine)) -> R
 // ---- what the person does -----------------------------------------------------
 
 /// Join `id` and take its tasks with this machine's agents.
-pub fn run(b: &Board, cwd: &Path, id: &str, max: Option<usize>) -> Result<Here> {
+/// `max` and `verify` stay as they were when not given.
+pub fn run(
+    b: &Board,
+    cwd: &Path,
+    id: &str,
+    max: Option<usize>,
+    verify: Option<bool>,
+) -> Result<Here> {
     if max == Some(0) {
         return Err(run_err(
             "bad_setting",
@@ -248,9 +308,50 @@ pub fn run(b: &Board, cwd: &Path, id: &str, max: Option<usize>) -> Result<Here> 
         h.taking = true;
         h.workspace = ws;
         h.max = max.unwrap_or(h.max);
+        h.verify = verify.or(h.verify);
         h.error = None;
         h.clone()
     })
+}
+
+/// Start the swarm's coordinator here: an agent that splits the goal into
+/// tasks for people to approve. Returns its name.
+pub fn plan(b: &Board, cwd: &Path, id: &str, exe: &Path) -> Result<String> {
+    let s = b.join(id)?;
+    let ws = Window::open(cwd)?.path().to_path_buf();
+    let (runner, model) = agent::runs_with(&ws)?;
+    let (s, name) = b.add_agent(
+        &s.id,
+        "coordinator",
+        Role::Coordinator,
+        None,
+        Some(&runner),
+        model.as_deref(),
+    )?;
+    let link = Link {
+        swarm: s.id.clone(),
+        goal: s.goal.clone(),
+        name: name.clone(),
+        role: Role::Coordinator,
+        task: None,
+        checking: false,
+    };
+    let trunk = Window::open(&ws)?.state.trunk.clone();
+    let prompt = format!("Split this goal into tasks for the swarm\n\n{}", s.goal);
+    match start_linked(&ws, trunk, prompt, link, exe) {
+        Ok(a) => {
+            change(cwd, id, |h| {
+                h.workspace = ws;
+                h.agents.push(Mine::new(&name, &a.id, None, "", &s));
+            })?;
+            Ok(name)
+        }
+        Err(e) => {
+            // Somebody else may have more luck.
+            b.retire_agent(id, &name)?;
+            Err(e)
+        }
+    }
 }
 
 /// Take no more tasks. Agents already working go on.
@@ -407,12 +508,54 @@ pub fn post(cwd: &Path, task: Option<&str>, text: &str) -> Result<Swarm> {
     b.post(&l.swarm, task.or(l.task.as_deref()), text)
 }
 
+/// The verifier running in `cwd` is done: the work is fine, or has to be
+/// fixed as `text` says. Its worker reads that on the feed.
+pub fn verdict(cwd: &Path, ok: bool, text: &str) -> Result<Swarm> {
+    let l = own_link(cwd)
+        .filter(|l| l.role == Role::Verifier)
+        .ok_or_else(|| {
+            run_err(
+                "not_a_verifier",
+                "only a verifier of a swarm's task can do this",
+                Value::Null,
+            )
+        })?;
+    let h = here(cwd, &l.swarm)?.ok_or_else(not_in_swarm)?;
+    let looks = |m: &Mine| m.check.as_ref().is_some_and(|c| c.name == l.name);
+    let worker = h.agents.iter().find(|m| looks(m)).ok_or_else(|| {
+        run_err(
+            "check_over",
+            "this check is over: the work moved on",
+            Value::Null,
+        )
+    })?;
+    let mut b = Board::open(cwd)?;
+    b.agent = Some(l.name.clone());
+    let task = l.task.as_deref();
+    let said = if ok {
+        format!("{} is fine. {text}", task.unwrap_or_default())
+    } else {
+        format!("@{} please fix: {text}", worker.name)
+    };
+    let s = b.post(&l.swarm, task, &said)?;
+    change_mine(cwd, &l.swarm, &worker.name, |m| {
+        if let Some(c) = m.check.as_mut().filter(|c| c.name == l.name) {
+            c.ok = Some(ok);
+        }
+    })?;
+    Ok(s)
+}
+
 fn not_in_swarm() -> Error {
     run_err(
         "not_in_swarm",
         "only an agent that works on a swarm's task can do this",
         Value::Null,
     )
+}
+
+fn text_key(state: AgentState, what: &str) -> String {
+    format!("{state:?}: {what}")
 }
 
 fn quote(posts: &[Post]) -> String {
@@ -432,6 +575,52 @@ fn quote(posts: &[Post]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+impl Mine {
+    fn new(name: &str, agent: &str, task: Option<&str>, claim: &str, s: &Swarm) -> Mine {
+        Mine {
+            name: name.into(),
+            agent: agent.into(),
+            task: task.map(str::to_string),
+            claim: claim.into(),
+            // Its name is new: nothing before now is for it.
+            seen: s.feed.last().map_or(0, |p| p.n),
+            held: Vec::new(),
+            wakes: 0,
+            said: None,
+            tip: None,
+            compared: None,
+            check: None,
+            checks: 0,
+            told_done: 0,
+            done: false,
+        }
+    }
+}
+
+/// Start an agent for a swarm on `from`, with the workspace's own settings.
+fn start_linked(ws: &Path, from: String, prompt: String, link: Link, exe: &Path) -> Result<Agent> {
+    agent::start(
+        ws,
+        &StartRequest {
+            workspace: None,
+            from: Some(from),
+            at: None,
+            prompt,
+            mode: Mode::New,
+            model: None,
+            effort: None,
+            check: None,
+            command: None,
+            runner: None,
+            permissions: None,
+            // The round lands it, once it has read its posts.
+            auto_land: Some(false),
+            swarm: Some(link),
+            exe: exe.to_path_buf(),
+        },
+    )
 }
 
 // ---- a round ------------------------------------------------------------------
@@ -547,7 +736,10 @@ impl Round<'_> {
 
     /// Bring one agent and its task on the board together.
     fn look_after(&mut self, s: &Swarm, h: &Here, m: &Mine, a: Agent) -> Result<()> {
-        let t = s.task(&m.task)?;
+        let Some(task) = &m.task else {
+            return self.look_after_coordinator(s, h, m, a);
+        };
+        let t = s.task(task)?;
         let ours = self.b.mine(t) && t.claim.as_deref() == Some(m.claim.as_str());
         if !ours || !matches!(t.state, TaskState::Working | TaskState::Review) {
             if t.state != TaskState::Merged && a.state.is_active() {
@@ -557,7 +749,7 @@ impl Round<'_> {
                     format!("stopped @{}: {} is no longer yours", m.name, t.id),
                 );
             }
-            return self.finish(m);
+            return self.finish(h, m);
         }
         if a.state == AgentState::Discarded {
             self.b
@@ -565,12 +757,14 @@ impl Round<'_> {
             self.note(Some(&t.id), format!("gave {} back", t.id));
             // The person here did not want it: not taken again by itself.
             change(self.cwd, &self.id, |h| h.taking = false)?;
-            return self.finish(m);
+            return self.finish(h, m);
         }
+        self.let_verifier_go(h, m, false)?;
         let (give, held) = unread(s, h, &self.b.me.id, m);
         if self.deliver(s, h, m, &a, &give, &held)? {
             return Ok(());
         }
+        let mut trouble = |what: &str| self.say(m, Some(t), &text_key(a.state, what), what);
         match a.state {
             AgentState::Queued | AgentState::Running | AgentState::Landing => {
                 if m.said.is_some() {
@@ -579,8 +773,12 @@ impl Round<'_> {
                 Ok(())
             }
             AgentState::Ready => {
+                let ready = held.is_empty() && give.is_empty();
+                if ready && self.checks(h)? && !self.checked(s, h, t, m, &a)? {
+                    return Ok(());
+                }
                 let lands = agent::lands_by_itself(&h.workspace)?;
-                if lands && a.land_error.is_none() && held.is_empty() && give.is_empty() {
+                if lands && a.land_error.is_none() && ready {
                     let a = agent::land_finished(&h.workspace, &a.id)?;
                     if a.state == AgentState::Landed {
                         return self.landed(h, t, m, &a);
@@ -591,16 +789,182 @@ impl Round<'_> {
                     (None, true) if held.is_empty() => "is done and changed no files",
                     _ => "is done; its work waits for your review",
                 };
-                self.say(m, t, a.state, text)
+                self.say(m, Some(t), &text_key(a.state, text), text)
             }
             AgentState::Landed => self.landed(h, t, m, &a),
-            AgentState::Asking => self.say(m, t, a.state, "has a question for you"),
-            AgentState::NeedsApproval => self.say(m, t, a.state, "needs your OK to go on"),
-            AgentState::TestsFailing => self.say(m, t, a.state, "is done, but its checks fail"),
-            AgentState::Failed => self.say(m, t, a.state, "ran into an error"),
-            AgentState::Stopped => self.say(m, t, a.state, "was stopped"),
+            AgentState::Asking => trouble("has a question for you"),
+            AgentState::NeedsApproval => trouble("needs your OK to go on"),
+            AgentState::TestsFailing => trouble("is done, but its checks fail"),
+            AgentState::Failed => trouble("ran into an error"),
+            AgentState::Stopped => trouble("was stopped"),
             AgentState::Discarded => Ok(()),
         }
+    }
+
+    /// The coordinator answers posts, and hears when every task is done.
+    fn look_after_coordinator(&mut self, s: &Swarm, h: &Here, m: &Mine, a: Agent) -> Result<()> {
+        if a.state == AgentState::Discarded {
+            return self.finish(h, m);
+        }
+        let (give, held) = unread(s, h, &self.b.me.id, m);
+        if self.deliver(s, h, m, &a, &give, &held)? {
+            return Ok(());
+        }
+        let done = |t: &Task| matches!(t.state, TaskState::Merged | TaskState::Dropped);
+        if a.state == AgentState::Ready && s.tasks.len() > m.told_done && s.tasks.iter().all(done) {
+            agent::reply(
+                &h.workspace,
+                &a.id,
+                "Every task is merged or dropped\n\nThe trunk has moved since you planned: look at it with `git fetch` and `git log`, not at your own copy. If the goal is reached, post that in one or two lines. If something is missing, propose tasks for it.",
+                self.exe,
+            )?;
+            change_mine(self.cwd, &self.id, &m.name, |m| m.told_done = s.tasks.len())?;
+            self.note(None, format!("told @{} that every task is done", m.name));
+            return Ok(());
+        }
+        let what = match a.state {
+            AgentState::Asking => "has a question for you",
+            AgentState::NeedsApproval => "needs your OK to go on",
+            AgentState::Failed => "ran into an error",
+            _ => return Ok(()),
+        };
+        self.say(m, None, &text_key(a.state, what), what)
+    }
+
+    /// Whether finished work here goes to a verifier.
+    fn checks(&self, h: &Here) -> Result<bool> {
+        Ok(match h.verify {
+            Some(v) => v,
+            None => agent::runs_with(&h.workspace)?.0 != "command",
+        })
+    }
+
+    /// Whether the finished work of `a` passed its check. Starts one when
+    /// there was none of this state of it; says so when a person has to
+    /// look instead.
+    fn checked(&mut self, s: &Swarm, h: &Here, t: &Task, m: &Mine, a: &Agent) -> Result<bool> {
+        let branch = a.stack.last().unwrap_or(&a.branch).clone();
+        let tip = Window::open(&h.workspace)?.branch_tip(&branch);
+        // Nothing changed, nothing to check.
+        let Some(tip) = tip.filter(|t| *t != a.start.commit) else {
+            return Ok(true);
+        };
+        let Some(c) = m.check.as_ref().filter(|c| c.commit == tip) else {
+            if m.checks >= MAX_CHECKS {
+                self.wait_for_check(h, m, false)?;
+                let what = "is done, but its work was sent back too often; please look at it";
+                self.say(m, Some(t), &format!("{tip} {what}"), what)?;
+                return Ok(false);
+            }
+            self.verify(s, h, t, m, &branch, tip)?;
+            return Ok(false);
+        };
+        let what = match c.ok {
+            Some(true) => {
+                self.wait_for_check(h, m, false)?;
+                return Ok(true);
+            }
+            Some(false) => "is done, but did not change what its verifier asked for",
+            None => match agent::record(&h.workspace, &c.agent)?.state {
+                AgentState::Asking => "is being checked, and its verifier has a question for you",
+                AgentState::NeedsApproval => {
+                    "is being checked, and its verifier needs your OK to go on"
+                }
+                s if s.is_active() => return Ok(false),
+                _ => "is done, but its verifier stopped without an answer; please look at it",
+            },
+        };
+        if c.ok.is_some() || what.starts_with("is done") {
+            self.wait_for_check(h, m, false)?;
+        }
+        self.say(m, Some(t), &format!("{tip} {what}"), what)?;
+        Ok(false)
+    }
+
+    /// Keep a finished agent out of "Needs you" while it is checked.
+    fn wait_for_check(&self, h: &Here, m: &Mine, on: bool) -> Result<()> {
+        agent::set_checking(&h.workspace, &m.agent, on)
+    }
+
+    /// Start a verifier on `tip`, the end of `branch`.
+    fn verify(
+        &mut self,
+        s: &Swarm,
+        h: &Here,
+        t: &Task,
+        m: &Mine,
+        branch: &str,
+        tip: String,
+    ) -> Result<()> {
+        self.let_verifier_go(h, m, true)?;
+        let (runner, model) = agent::runs_with(&h.workspace)?;
+        let name = self
+            .b
+            .add_agent(
+                &self.id,
+                "verifier",
+                Role::Verifier,
+                Some(&t.id),
+                Some(&runner),
+                model.as_deref(),
+            )?
+            .1;
+        let link = Link {
+            swarm: self.id.clone(),
+            goal: s.goal.clone(),
+            name: name.clone(),
+            role: Role::Verifier,
+            task: Some(t.id.clone()),
+            checking: false,
+        };
+        let base = Window::open(&h.workspace)?.base_ref();
+        let prompt = format!(
+            "Check @{}'s work on {}: {}\n\nWhat was asked:\n\n{}\n\nSee the change with `git diff {base}...HEAD`.",
+            m.name,
+            t.id,
+            t.title,
+            if t.text.is_empty() { &t.title } else { &t.text },
+        );
+        match start_linked(&h.workspace, branch.to_string(), prompt, link, self.exe) {
+            Ok(v) => {
+                change_mine(self.cwd, &self.id, &m.name, |m| {
+                    m.checks += 1;
+                    m.check = Some(Check {
+                        name: name.clone(),
+                        agent: v.id,
+                        commit: tip,
+                        ok: None,
+                        gone: false,
+                    });
+                })?;
+                self.wait_for_check(h, m, true)?;
+                self.note(Some(&t.id), format!("@{name} checks @{}'s work", m.name));
+                Ok(())
+            }
+            Err(e) => {
+                self.b.retire_agent(&self.id, &name)?;
+                Err(e)
+            }
+        }
+    }
+
+    /// Clean up after a verifier that has answered, or with `now` any.
+    fn let_verifier_go(&mut self, h: &Here, m: &Mine, now: bool) -> Result<()> {
+        let Some(c) = m.check.as_ref().filter(|c| !c.gone) else {
+            return Ok(());
+        };
+        let working = agent::record(&h.workspace, &c.agent).is_ok_and(|a| a.state.is_active());
+        if !now && (c.ok.is_none() || working) {
+            return Ok(());
+        }
+        // Its copy holds nothing of its own. Gone already is fine.
+        let _ = agent::discard(&h.workspace, &c.agent);
+        self.b.retire_agent(&self.id, &c.name)?;
+        change_mine(self.cwd, &self.id, &m.name, |m| {
+            if let Some(c) = &mut m.check {
+                c.gone = true;
+            }
+        })
     }
 
     /// Give agent `a` the posts for it. True when it goes on with them.
@@ -646,7 +1010,7 @@ impl Round<'_> {
         mark_seen(self.cwd, s, &m.name, held, !by_people)?;
         if !gone {
             self.note(
-                Some(&m.task),
+                m.task.as_deref(),
                 format!("gave @{} {}", m.name, from.join(", ")),
             );
         }
@@ -654,18 +1018,20 @@ impl Round<'_> {
     }
 
     /// Tell the board once that an agent needs its person.
-    fn say(&mut self, m: &Mine, t: &Task, state: AgentState, what: &str) -> Result<()> {
-        let key = format!("{state:?}: {what}");
-        if m.said.as_deref() == Some(key.as_str()) {
+    /// `key` tells one trouble from the next.
+    fn say(&mut self, m: &Mine, t: Option<&Task>, key: &str, what: &str) -> Result<()> {
+        if m.said.as_deref() == Some(key) {
             return Ok(());
         }
-        let text = format!("@{} your agent on {} {what}", handle(&self.b.me.name), t.id);
+        let task = t.map(|t| t.id.as_str());
+        let on = task.map(|t| format!(" on {t}")).unwrap_or_default();
+        let text = format!("@{} your agent{on} {what}", handle(&self.b.me.name));
         self.b.agent = Some(m.name.clone());
-        let r = self.b.post(&self.id, Some(&t.id), &text);
+        let r = self.b.post(&self.id, task, &text);
         self.b.agent = None;
         r?;
-        change_mine(self.cwd, &self.id, &m.name, |m| m.said = Some(key))?;
-        self.note(Some(&t.id), format!("@{} {what}", m.name));
+        change_mine(self.cwd, &self.id, &m.name, |m| m.said = Some(key.into()))?;
+        self.note(task, format!("@{} {what}", m.name));
         Ok(())
     }
 
@@ -698,20 +1064,22 @@ impl Round<'_> {
         if merged {
             self.b.merged(&self.id, &t.id, false)?;
             self.note(Some(&t.id), format!("{} is merged", t.id));
-            return self.finish(m);
+            return self.finish(h, m);
         }
         if m.compared != compared {
             change_mine(self.cwd, &self.id, &m.name, |m| {
                 m.tip = Some(tip);
                 m.compared = compared;
                 m.said = None;
+                m.checks = 0;
             })?;
         }
         Ok(())
     }
 
     /// Nothing left for this agent to do in the swarm.
-    fn finish(&mut self, m: &Mine) -> Result<()> {
+    fn finish(&mut self, h: &Here, m: &Mine) -> Result<()> {
+        self.let_verifier_go(h, m, true)?;
         self.b.retire_agent(&self.id, &m.name)?;
         change_mine(self.cwd, &self.id, &m.name, |m| m.done = true)
     }
@@ -795,20 +1163,13 @@ impl Round<'_> {
             Ok(a) => {
                 change(self.cwd, &self.id, |h| {
                     h.starting = None;
-                    h.agents.push(Mine {
-                        name: name.clone(),
-                        agent: a.id.clone(),
-                        task: t.id.clone(),
-                        claim: t.claim.clone().unwrap_or_default(),
-                        // The start of its name's life: nothing for it yet.
-                        seen: s.feed.last().map_or(0, |p| p.n),
-                        held: Vec::new(),
-                        wakes: 0,
-                        said: None,
-                        tip: None,
-                        compared: None,
-                        done: false,
-                    });
+                    h.agents.push(Mine::new(
+                        &name,
+                        &a.id,
+                        Some(&t.id),
+                        t.claim.as_deref().unwrap_or_default(),
+                        s,
+                    ));
                 })?;
                 self.note(
                     Some(task),
@@ -847,32 +1208,15 @@ impl Round<'_> {
         if !t.files.is_empty() {
             prompt += &format!("\n\nExpected to change: {}", t.files.join(", "));
         }
-        agent::start(
-            &h.workspace,
-            &StartRequest {
-                workspace: None,
-                from: Some(w.state.trunk.clone()),
-                at: None,
-                prompt,
-                mode: Mode::New,
-                model: None,
-                effort: None,
-                check: None,
-                command: None,
-                runner: None,
-                permissions: None,
-                // The round lands it, once it has read its posts.
-                auto_land: Some(false),
-                swarm: Some(Link {
-                    swarm: self.id.clone(),
-                    goal: s.goal.clone(),
-                    name: name.into(),
-                    role: Role::Worker,
-                    task: Some(t.id.clone()),
-                }),
-                exe: self.exe.to_path_buf(),
-            },
-        )
+        let link = Link {
+            swarm: self.id.clone(),
+            goal: s.goal.clone(),
+            name: name.into(),
+            role: Role::Worker,
+            task: Some(t.id.clone()),
+            checking: false,
+        };
+        start_linked(&h.workspace, w.state.trunk.clone(), prompt, link, self.exe)
     }
 }
 

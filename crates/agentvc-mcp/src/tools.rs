@@ -199,6 +199,13 @@ impl Argv {
         self
     }
 
+    fn each(&mut self, name: &str, values: Vec<String>) -> &mut Self {
+        for v in values {
+            self.opt(name, Some(v));
+        }
+        self
+    }
+
     fn flag(&mut self, name: &str, on: Option<bool>) -> &mut Self {
         if on == Some(true) {
             self.opts.push(format!("--{name}"));
@@ -224,6 +231,10 @@ impl Argv {
 
 fn s(description: &str) -> Value {
     json!({ "type": "string", "description": description })
+}
+
+fn ss(description: &str) -> Value {
+    json!({ "type": "array", "items": { "type": "string" }, "description": description })
 }
 
 fn b(description: &str) -> Value {
@@ -487,6 +498,52 @@ pub static TOOLS: &[Tool] = &[
         group: Group::Swarm,
         params: || vec![("text", s("The message, short."), true)],
         argv: |a| Ok(Argv::new(&["swarm", "post"]).pos(Some(a.req("text")?)).done()),
+    },
+    Tool {
+        name: "swarm_add",
+        title: "Propose a task",
+        description: "Only for agents in a swarm: propose a task for it. Nobody starts on it before a person approves it. The text becomes the instructions of the agent that takes it, which knows nothing else of your plan: say in full what to do and how to tell that it is done. Returns {task} with its id, for `after` of later ones.",
+        read_only: false,
+        destructive: false,
+        open_world: true,
+        group: Group::Swarm,
+        params: || {
+            vec![
+                ("title", s("A few words, like a commit subject."), true),
+                ("text", s("What to do, in full."), true),
+                ("files", ss("Files, folders or globs it will change, from the repo's root. Tasks that share some take turns."), false),
+                ("after", ss("Ids of tasks that must be merged first, e.g. [\"t1\"]."), false),
+            ]
+        },
+        argv: |a| {
+            Ok(Argv::new(&["swarm", "add"])
+                .opt("text", Some(a.req("text")?))
+                .each("file", a.strings("files")?)
+                .each("after", a.strings("after")?)
+                .pos(Some(a.req("title")?))
+                .done())
+        },
+    },
+    Tool {
+        name: "swarm_verdict",
+        title: "Give your verdict",
+        description: "Only for a swarm's verifiers: say whether the work you checked is fine. With ok false it goes back to its agent, which gets your text and nothing else. Call it once, at the end. Returns {ok, post}.",
+        read_only: false,
+        destructive: false,
+        open_world: true,
+        group: Group::Swarm,
+        params: || {
+            vec![
+                ("ok", b("True when the work can go on as it is."), true),
+                ("text", s("What you ran and saw, or exactly what has to be fixed."), true),
+            ]
+        },
+        argv: |a| {
+            let flag = if a.bool("ok")? == Some(true) { "ok" } else { "fix" };
+            Ok(Argv::new(&["swarm", "verdict"])
+                .opt(flag, Some(a.req("text")?))
+                .done())
+        },
     },
     Tool {
         name: "approve",
@@ -1286,15 +1343,37 @@ mod tests {
         });
         assert!(all.contains(&"fork") && all.contains(&"stack_create"));
         assert!(!all.contains(&"ask_human"));
-        assert_eq!(all.len(), TOOLS.len() - 7);
+        assert_eq!(all.len(), TOOLS.len() - 9);
         // One on a swarm's task reads and posts on its feed.
         let more = names(Profile {
             agent: true,
             swarm: true,
             attempts: false,
         });
-        assert_eq!(more.len(), agent.len() + 2);
+        assert_eq!(more.len(), agent.len() + 4);
         assert!(more.contains(&"swarm_read") && more.contains(&"swarm_post"));
+    }
+
+    #[test]
+    fn swarm_argv() {
+        let task = json!({ "title": "Docs", "text": "Say it", "files": ["docs", "a.md"], "after": ["t1"] });
+        assert_eq!(
+            argv("swarm_add", task).unwrap(),
+            [
+                "swarm",
+                "add",
+                "--text=Say it",
+                "--file=docs",
+                "--file=a.md",
+                "--after=t1",
+                "--",
+                "Docs"
+            ]
+        );
+        assert_eq!(
+            argv("swarm_verdict", json!({ "ok": false, "text": "no tests" })).unwrap(),
+            ["swarm", "verdict", "--fix=no tests"]
+        );
     }
 
     #[test]

@@ -2091,7 +2091,31 @@ impl Window {
                 pushed: None,
             },
         };
-        self.is_merged_at(&b, tip.to_string(), base)
+        if self.is_merged_at(&b, tip.to_string(), base)? {
+            return Ok(true);
+        }
+        // Several commits squashed into one don't replay one by one: see
+        // whether all of them together change anything.
+        let Some(fork) = self.merge_base(tip, base) else {
+            return Ok(false);
+        };
+        if self.tree_of(tip)? == self.tree_of(&fork)? {
+            return Ok(false);
+        }
+        let sides = Sides {
+            ours: base.into(),
+            theirs: branch.into(),
+            theirs_first: false,
+        };
+        let m = merge_commits(
+            &self.repo,
+            Some(&fork),
+            base,
+            tip,
+            &Rules::disabled(),
+            &sides,
+        )?;
+        Ok(m.conflicts.is_empty() && m.tree == self.tree_of(base)?)
     }
 
     fn is_merged_at(&self, b: &Tracked, tip: String, base: &str) -> Result<bool> {

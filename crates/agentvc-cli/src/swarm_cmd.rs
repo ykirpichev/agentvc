@@ -69,9 +69,22 @@ pub enum SwarmCmd {
         /// How many tasks at once. Defaults to what it was, or 2.
         #[arg(long, value_name = "N")]
         max: Option<usize>,
+        /// Have a second agent check each finished task before it lands (the
+        /// default, except for the `command` runner).
+        #[arg(long, overrides_with = "no_verify")]
+        verify: bool,
+        /// Land finished tasks without that.
+        #[arg(long)]
+        no_verify: bool,
         /// Stay and keep going until interrupted.
         #[arg(long)]
         watch: bool,
+        #[command(flatten)]
+        which: Which,
+    },
+    /// Join, and start the coordinator here: an agent that reads the code and
+    /// splits the goal into tasks, for you to `approve`.
+    Plan {
         #[command(flatten)]
         which: Which,
     },
@@ -114,6 +127,16 @@ pub enum SwarmCmd {
     },
     /// For agents: posts for you, unread until now, and who does what.
     Read,
+    /// For verifiers: the work is fine, or has to be fixed.
+    #[command(group(clap::ArgGroup::new("found").required(true).args(["ok", "fix"])))]
+    Verdict {
+        /// It is fine; say what you ran.
+        #[arg(long, value_name = "TEXT")]
+        ok: Option<String>,
+        /// It goes back; say exactly what to fix.
+        #[arg(long, value_name = "TEXT")]
+        fix: Option<String>,
+    },
     /// Stop taking tasks; the ones being worked on here go back.
     Leave {
         #[command(flatten)]
@@ -340,9 +363,16 @@ pub fn run(cwd: &Path, c: SwarmCmd) -> anyhow::Result<(Value, String)> {
             );
             done(s, text)
         }
-        SwarmCmd::Run { max, watch, which } => {
+        SwarmCmd::Run {
+            max,
+            verify,
+            no_verify,
+            watch,
+            which,
+        } => {
             let id = id(which)?;
-            swarm_run::run(&b, cwd, &id, max)?;
+            let verify = (verify || no_verify).then_some(verify);
+            swarm_run::run(&b, cwd, &id, max, verify)?;
             let exe = std::env::current_exe()?;
             let mut did = swarm_run::tick(cwd, &exe)?;
             loop {
@@ -374,6 +404,22 @@ pub fn run(cwd: &Path, c: SwarmCmd) -> anyhow::Result<(Value, String)> {
                 json!({ "swarm": s, "here": st, "did": did, "me": b.me }),
                 text,
             ))
+        }
+        SwarmCmd::Plan { which } => {
+            let id = id(which)?;
+            let name = swarm_run::plan(&b, cwd, &id, &std::env::current_exe()?)?;
+            let s = b.load(&id)?;
+            let text = format!(
+                "@{name} splits the goal into tasks; look at them with `agentvc swarm tasks` and approve them with `agentvc swarm approve`\n"
+            );
+            Ok((json!({ "swarm": s, "agent": name, "me": b.me }), text))
+        }
+        SwarmCmd::Verdict { ok, fix } => {
+            let good = ok.is_some();
+            let s = swarm_run::verdict(cwd, good, &ok.or(fix).unwrap_or_default())?;
+            let last = s.feed.last();
+            let line = last.map(post_line).unwrap_or_default();
+            Ok((json!({ "ok": good, "post": last }), line))
         }
         SwarmCmd::Pause { which } => {
             let id = id(which)?;
@@ -467,7 +513,11 @@ pub fn run(cwd: &Path, c: SwarmCmd) -> anyhow::Result<(Value, String)> {
                 after,
             };
             let (s, task) = b.add(&id(which)?, new, propose || b.agent.is_some())?;
-            let text = task_line(s.task(&task)?, false);
+            let t = s.task(&task)?;
+            let text = task_line(t, false);
+            if own.is_some() {
+                return Ok((json!({ "task": t }), text));
+            }
             Ok((json!({ "swarm": s, "task": task, "me": b.me }), text))
         }
         SwarmCmd::Approve { tasks, which } => {
@@ -559,6 +609,7 @@ impl SwarmCmd {
                 | SwarmCmd::Tasks { .. }
                 | SwarmCmd::Members { .. }
                 | SwarmCmd::Read
+                | SwarmCmd::Verdict { .. }
                 | SwarmCmd::Post { .. }
                 | SwarmCmd::Add { .. }
         )
@@ -580,9 +631,12 @@ fn status_text(s: &Swarm, st: &Status) -> String {
         text += &format!("  stopped: {e}\n");
     }
     for m in h.agents.iter().filter(|m| !m.done) {
-        text += &format!("  @{}  {}  {}", m.name, m.agent, m.task);
-        if let Ok(t) = s.task(&m.task) {
-            text += &format!("  {}  {}", t.state.as_str(), t.title);
+        text += &format!("  @{}  {}", m.name, m.agent);
+        if let Some(t) = m.task.as_ref().and_then(|t| s.task(t).ok()) {
+            text += &format!("  {}  {}  {}", t.id, t.state.as_str(), t.title);
+        }
+        if let Some(c) = m.check.as_ref().filter(|c| c.ok.is_none() && !c.gone) {
+            text += &format!("  (checked by @{})", c.name);
         }
         text += "\n";
     }

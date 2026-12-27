@@ -59,7 +59,7 @@
   font: inherit;
   resize: vertical;
 }
-.sw-form .sw-check { display: flex; gap: 6px; align-items: baseline; }
+.sw-check, .sw-form .sw-check { display: flex; gap: 6px; align-items: baseline; }
 .sw-ask { padding: 10px 14px; border: 1px solid var(--promoted); border-radius: var(--radius); background: var(--promoted-bg); }
 .sw-ask p { margin: 0 0 10px; overflow-wrap: anywhere; }
 .sw-text { margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
