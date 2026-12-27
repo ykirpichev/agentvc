@@ -344,6 +344,12 @@ fn short(s: &str) -> &str {
 
 fn restack_text(r: &RestackResult) -> String {
     let mut t = String::new();
+    for h in &r.rehomed {
+        t += &format!(
+            "{} now sits on {}: another workspace merged, renamed or folded {}\n",
+            h.branch, h.to, h.from
+        );
+    }
     for u in &r.updated {
         t += &format!(
             "restacked {} onto {} ({} commit{}{})\n",

@@ -24,14 +24,17 @@ pub const EVENTS: &[(&str, &str)] = &[
 
 /// Marker on the first line of the rule body, so `--remove` only deletes a
 /// rule file we wrote.
-const RULE_MARKER: &str = "<!-- written by agentvc integrate cursor -->";
+const RULE_MARKER: &str = "<!-- written by agentvc integrate ";
 
-const RULE: &str = r#"---
+const RULE_HEAD: &str = "---
 description: agentvc stack workflow. Applies whenever this repository uses agentvc.
 alwaysApply: true
 ---
 <!-- written by agentvc integrate cursor -->
-# Working on an agentvc stack
+";
+
+/// The rule's text, the same for every editor.
+pub(crate) const WORKFLOW: &str = r#"# Working on an agentvc stack
 
 This repository uses agentvc. Each checkout has its own **stack**: branches on
 top of each other, one pull request per branch, each based on the one below.
@@ -102,7 +105,7 @@ pub fn integrate(root: &Path, exe: &str, remove: bool) -> Result<IntegrateResult
         vec![
             write_json(&mcp_path(root), |v| add_mcp(v, exe))?,
             write_json(&hooks_path(root), |v| add_hooks(v, exe))?,
-            write_text(&rule_path(root), RULE)?,
+            write_text(&rule_path(root), &format!("{RULE_HEAD}{WORKFLOW}"))?,
         ]
     };
     if remove {
@@ -137,7 +140,7 @@ fn add_mcp(v: &mut Value, exe: &str) {
     });
 }
 
-fn strip_mcp(v: &mut Value) {
+pub(crate) fn strip_mcp(v: &mut Value) {
     if let Some(s) = v.get_mut("mcpServers").and_then(Value::as_object_mut) {
         s.remove("agentvc");
         if s.is_empty() {
@@ -197,7 +200,7 @@ fn strip_hooks(v: &mut Value) {
     }
 }
 
-fn obj(v: &mut Value) -> &mut serde_json::Map<String, Value> {
+pub(crate) fn obj(v: &mut Value) -> &mut serde_json::Map<String, Value> {
     if !v.is_object() {
         *v = json!({});
     }
@@ -220,7 +223,7 @@ fn pretty(v: &Value) -> String {
     serde_json::to_string_pretty(v).expect("json serializes") + "\n"
 }
 
-fn write_json(path: &Path, f: impl FnOnce(&mut Value)) -> Result<FileChange> {
+pub(crate) fn write_json(path: &Path, f: impl FnOnce(&mut Value)) -> Result<FileChange> {
     let before = read_json(path)?;
     let mut v = before.clone().unwrap_or_else(|| json!({}));
     f(&mut v);
@@ -238,7 +241,7 @@ fn write_json(path: &Path, f: impl FnOnce(&mut Value)) -> Result<FileChange> {
     })
 }
 
-fn write_text(path: &Path, text: &str) -> Result<FileChange> {
+pub(crate) fn write_text(path: &Path, text: &str) -> Result<FileChange> {
     let before = fs::read_to_string(path).ok();
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).at(dir)?;
@@ -257,7 +260,7 @@ fn write_text(path: &Path, text: &str) -> Result<FileChange> {
     })
 }
 
-fn remove_json(path: &Path, strip: fn(&mut Value)) -> Result<FileChange> {
+pub(crate) fn remove_json(path: &Path, strip: fn(&mut Value)) -> Result<FileChange> {
     let Some(mut v) = read_json(path)? else {
         return Ok(FileChange {
             path: path.to_path_buf(),
@@ -281,7 +284,7 @@ fn remove_json(path: &Path, strip: fn(&mut Value)) -> Result<FileChange> {
     })
 }
 
-fn remove_rule(path: &Path) -> Result<FileChange> {
+pub(crate) fn remove_rule(path: &Path) -> Result<FileChange> {
     let action = match fs::read_to_string(path) {
         Ok(t) if t.contains(RULE_MARKER) => {
             fs::remove_file(path).at(path)?;

@@ -9,7 +9,7 @@ shows all of them in **one space**, and lets you hand any branch to an
 ## 1. Install (once per machine, 2 minutes)
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ykirpichev/agentvc/main/scripts/get.sh | sh -s -- --vscode
+curl --retry 5 -fsSL https://raw.githubusercontent.com/ykirpichev/agentvc/main/scripts/get.sh | sh -s -- --vscode
 export GITHUB_TOKEN=...    # repo scope; or have `gh auth token` work
 ```
 

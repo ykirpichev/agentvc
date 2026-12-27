@@ -10,6 +10,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
@@ -152,6 +153,13 @@ pub(crate) struct HostRepo {
     pub workdir: PathBuf,
 }
 
+/// Whether git's error says another git process moved or held a ref (or the
+/// packed refs) this one was about to write.
+fn lost_ref_race(stderr: &str) -> bool {
+    stderr.contains("cannot lock ref")
+        || (stderr.contains(".lock'") && stderr.contains("File exists"))
+}
+
 impl HostRepo {
     /// The repo whose top level is `workdir`.
     pub fn open(workdir: &Path) -> Result<HostRepo> {
@@ -192,7 +200,28 @@ impl HostRepo {
         self.run(args, None, &[])
     }
 
+    /// Run git, trying a fetch again when it lost a race for a ref: the
+    /// worktrees of a repository share `origin/main`, so two of them fetching
+    /// at once can fail with "cannot lock ref". A fetch can be repeated, and
+    /// the next one sees what the other wrote.
     fn run(&self, args: &[&str], stdin: Option<&str>, env: &[(&str, &str)]) -> Result<String> {
+        let mut wait = Duration::from_millis(50);
+        loop {
+            match self.run_once(args, stdin, env) {
+                Err(Error::Git { stderr, .. })
+                    if args.first() == Some(&"fetch")
+                        && lost_ref_race(&stderr)
+                        && wait <= Duration::from_secs(2) =>
+                {
+                    std::thread::sleep(wait);
+                    wait *= 2;
+                }
+                r => return r,
+            }
+        }
+    }
+
+    fn run_once(&self, args: &[&str], stdin: Option<&str>, env: &[(&str, &str)]) -> Result<String> {
         let mut cmd = Command::new("git");
         cmd.arg("-C")
             .arg(&self.workdir)

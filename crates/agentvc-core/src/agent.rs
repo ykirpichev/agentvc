@@ -3504,6 +3504,13 @@ fn land_as(cwd: &Path, id: &str, automatic: bool) -> Result<(Agent, EditOutcome)
             ops.push(Op::Adopt {
                 branch: p.clone(),
                 parent: parent.clone(),
+                // The start branch may have been amended or restacked since:
+                // only what the agent added is its own.
+                base: Some(if i == 0 {
+                    a.start.commit.clone()
+                } else {
+                    tips[i - 1].clone()
+                }),
             });
             parent = p.clone();
         }
@@ -5633,6 +5640,30 @@ mod tests {
     }
 
     #[test]
+    fn landing_on_a_branch_amended_meanwhile_brings_only_the_agents_commit() {
+        let (_t, work) = repo();
+        let a = start_inline(&work, req("Add c", "echo c > c.txt"));
+        // feat is rewritten while the agent works.
+        fs::write(work.join("b.txt"), "feat, amended\n").unwrap();
+        git(
+            &work,
+            &["commit", "--quiet", "-a", "--amend", "-m", "feat 2"],
+        );
+        land(&work, &a.id).unwrap();
+        let mut w = Window::open(&work).unwrap();
+        w.restack(None, false).unwrap();
+        let own = w
+            .repo
+            .git(
+                &["log", "--format=%s", &format!("feat..{}", a.branch)],
+                None,
+            )
+            .unwrap();
+        assert_eq!(own.lines().count(), 1, "{own}");
+        assert!(w.repo.is_ancestor("feat", &a.branch));
+    }
+
+    #[test]
     fn revise_moves_the_start_branch_and_failing_checks_need_you() {
         let (_t, work) = repo();
         let old_tip = Window::open(&work).unwrap().branch_tip("feat").unwrap();
@@ -6423,6 +6454,7 @@ mod tests {
             let op = Op::Adopt {
                 branch: b.into(),
                 parent: p.into(),
+                base: None,
             };
             workspace::edit(&work, &ws, op, None, false).unwrap();
         }

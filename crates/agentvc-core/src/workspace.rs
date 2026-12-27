@@ -450,10 +450,13 @@ pub enum Op {
         new_branch: Option<String>,
     },
     /// Track an existing branch as a child of `parent` (an agent's result
-    /// landing as a new branch).
+    /// landing as a new branch). Its own commits are those after `base`,
+    /// the commit it was started from, when given.
     Adopt {
         branch: String,
         parent: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
     },
     /// Move `branch` from `base` to `commit`, a descendant of it, and
     /// restack the branches above (an agent's result landing as a new
@@ -533,7 +536,7 @@ impl Op {
             Op::Commit {
                 new_branch: None, ..
             } => "modify -a --commit".into(),
-            Op::Adopt { branch, parent } => format!("adopt {branch} --parent {parent}"),
+            Op::Adopt { branch, parent, .. } => format!("adopt {branch} --parent {parent}"),
             Op::Revise { branch, commit, .. } => {
                 format!("revise {branch} --to {}", &commit[..commit.len().min(10)])
             }
@@ -787,7 +790,16 @@ fn run_op(w: &mut Window, op: &Op, keep: bool) -> Result<Value> {
                 }
             }
         }
-        Op::Adopt { branch, parent } => Ok(json!(w.adopt(branch, Some(parent), false)?)),
+        Op::Adopt {
+            branch,
+            parent,
+            base,
+        } => Ok(json!(w.adopt_from(
+            branch,
+            Some(parent),
+            false,
+            base.as_deref()
+        )?)),
         Op::Revise {
             branch,
             commit,
