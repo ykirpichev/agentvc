@@ -154,10 +154,15 @@ pub(crate) struct HostRepo {
 }
 
 /// Whether git's error says another git process moved or held a ref (or the
-/// packed refs) this one was about to write.
+/// packed refs) this one was about to write. On Windows, two fetches of the
+/// same commits also collide on the object files: replacing one the other has
+/// open is refused.
 fn lost_ref_race(stderr: &str) -> bool {
     stderr.contains("cannot lock ref")
         || (stderr.contains(".lock'") && stderr.contains("File exists"))
+        || (cfg!(windows)
+            && stderr.contains("unable to write file")
+            && stderr.contains("Permission denied"))
 }
 
 impl HostRepo {
