@@ -512,6 +512,9 @@ pub enum Watched {
     Done,
 }
 
+/// How long [`watch`] trusts unchanged files before it looks anyway.
+const LOOK_AGAIN: Duration = Duration::from_secs(5);
+
 /// Wait in the background for feedback for the idle editor session that
 /// `input` (the hook's JSON) names; see the module docs. Gives up after
 /// `max` and checks every `poll`.
@@ -560,6 +563,7 @@ pub fn watch(input: &Value, fallback_cwd: &Path, max: Duration, poll: Duration) 
     let comments = crate::comments::store_path(&cwd).ok();
     let stamp = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
     let start = std::time::Instant::now();
+    let mut looked = start;
     let mut last: Option<(Option<std::time::SystemTime>, Option<std::time::SystemTime>)> = None;
     let release = || {
         let _ = change(&file, |s| {
@@ -582,15 +586,18 @@ pub fn watch(input: &Value, fallback_cwd: &Path, max: Duration, poll: Duration) 
             return Ok(Watched::Done);
         }
         if rec.state == SessionState::Idle {
-            // Only look again when one of the stores changed.
+            // Only look again when one of the stores changed, or after a
+            // while: two writes in one clock tick have the same stamp.
             let now_stamp = (stamp(&file), comments.as_deref().and_then(stamp));
-            if last.as_ref() != Some(&now_stamp) {
+            if last.as_ref() != Some(&now_stamp) || looked.elapsed() >= LOOK_AGAIN {
                 if let Some(text) = take(&rec.path, "wake")? {
                     release();
                     return Ok(Watched::Wake(text));
                 }
-                // `take` may have rewritten a store without delivering.
-                last = Some((stamp(&file), comments.as_deref().and_then(stamp)));
+                // The stamp from before the look: feedback written while
+                // `take` ran is newer than it, and is found next time.
+                last = Some(now_stamp);
+                looked = std::time::Instant::now();
             }
         }
         if start.elapsed() >= max {
