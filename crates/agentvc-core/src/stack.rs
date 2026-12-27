@@ -583,8 +583,9 @@ pub struct Window {
     pub hand_off: bool,
 }
 
+/// The real path of `p`, in a form git accepts on Windows too.
 pub(crate) fn canon(p: &Path) -> PathBuf {
-    p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+    crate::view::canonical(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
 pub(crate) fn state_path(git_dir: &Path) -> PathBuf {

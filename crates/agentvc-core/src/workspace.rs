@@ -1710,8 +1710,7 @@ pub fn create(cwd: &Path, dir: &Path, o: &NewOptions) -> Result<Created> {
             .unwrap_or_else(|_| cwd.to_path_buf())
             .join(dir)
     };
-    // Tidy `../x` so the folder shown (and recorded) is the real one. Not
-    // `canon`: git rejects Windows verbatim (`\\?\`) paths.
+    // Tidy `../x` so the folder shown (and recorded) is the real one.
     let dir = match (dir.parent(), dir.file_name()) {
         (Some(p), Some(n)) => crate::view::canonical(p)
             .map(|p| p.join(n))
