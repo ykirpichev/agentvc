@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 mod agent_cmd;
 mod comment_cmd;
 mod stack_cmd;
+mod swarm_cmd;
 mod workspace_cmd;
 
 use agentvc_core::snapshot::ChangeKind;
@@ -278,6 +279,14 @@ enum Cmd {
     /// with a prompt, see which need you, answer, review and land them.
     #[command(subcommand, display_order = 3)]
     Agent(agent_cmd::AgentCmd),
+    /// One goal, shared by several people's agents: tasks, feed, who does what.
+    ///
+    /// A swarm splits a goal into tasks that the agents of everyone who joins
+    /// work on, each on their own machine. Its board lives in the git remote
+    /// (refs/agentvc/swarm/<id>), so there is no server, and two machines
+    /// never get the same task. See docs/swarm.md.
+    #[command(subcommand, display_order = 5)]
+    Swarm(swarm_cmd::SwarmCmd),
     /// Review comments pinned to lines; send them to the agent as a review.
     ///
     /// Review comments on a branch, an agent or a try, pinned to lines of a
@@ -1490,6 +1499,10 @@ fn run(cli: Cli) -> anyhow::Result<Out> {
         let (json, text) = stack_cmd::run(&cwd, c)?;
         return Ok(Out { json, text });
     }
+    if let Cmd::Swarm(c) = cli.cmd {
+        let (json, text) = swarm_cmd::run(&cwd, c)?;
+        return Ok(Out { json, text });
+    }
     if let Cmd::Workspace(c) = cli.cmd {
         let (json, text) = workspace_cmd::run(&cwd, c)?;
         return Ok(Out { json, text });
@@ -1673,6 +1686,7 @@ fn run(cli: Cli) -> anyhow::Result<Out> {
         | Cmd::Restack { .. }
         | Cmd::Stack(_)
         | Cmd::Workspace(_)
+        | Cmd::Swarm(_)
         | Cmd::BuildLock { .. }
         | Cmd::Space { .. }
         | Cmd::Agent(_)

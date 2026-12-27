@@ -3804,3 +3804,79 @@ fn a_closed_stdout_exits_quietly() {
     assert!(!stderr.contains("panicked"), "{stderr}");
     assert_eq!(out.status.code(), Some(0), "{stderr}");
 }
+
+/// Two people with their own machines (homes) and clones share a swarm
+/// through the remote, with the commands alone.
+#[test]
+fn a_swarm_is_shared_through_the_remote() {
+    let tmp = tempdir();
+    let root = tmp.path();
+    let origin = root.join("origin.git");
+    let git = |dir: &Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}");
+    };
+    git(
+        root,
+        &[
+            "init",
+            "--bare",
+            "-q",
+            "-b",
+            "main",
+            origin.to_str().unwrap(),
+        ],
+    );
+    for (who, dir) in [("Ana", "a"), ("Ben", "b")] {
+        git(root, &["clone", "-q", origin.to_str().unwrap(), dir]);
+        git(&root.join(dir), &["config", "user.name", who]);
+    }
+    let a = |args: &[&str]| agentvc_home(&root.join("home-a"), &root.join("a"), args);
+    let b = |args: &[&str]| agentvc_home(&root.join("home-b"), &root.join("b"), args);
+
+    let s = a(&["swarm", "start", "Move billing", "--task", "New API"]);
+    let id = s["swarm"]["id"].as_str().unwrap().to_string();
+    let t = a(&[
+        "swarm",
+        "add",
+        "Docs",
+        "--text",
+        "Say what changed",
+        "--file",
+        "docs",
+        "--after",
+        "t1",
+    ]);
+    assert_eq!(t["task"], "t2");
+    assert_eq!(b(&["swarm", "claim"])["error"]["code"], "not_joined");
+    b(&["swarm", "join"]);
+    let c = b(&["swarm", "claim"]);
+    assert_eq!(c["task"], "t1");
+    assert_ne!(c["me"]["id"], s["me"]["id"]);
+    let e = a(&["swarm", "claim", "t1"]);
+    assert_eq!(e["error"]["code"], "task_taken");
+    assert_eq!(e["error"]["owner"]["name"], "human:ben");
+    a(&["swarm", "post", "@ben keep the old route", "--task", "t1"]);
+    b(&["swarm", "submit", "t1", "--branch", "api", "--pr", "4"]);
+    let f = b(&["swarm", "board", "--task", "t1", "--after", "2"]);
+    let kinds: Vec<&str> = f["posts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["claimed", "posted", "submitted"]);
+    assert_eq!(f["posts"][1]["to"][0], "ben");
+    b(&["swarm", "merged", "t1"]);
+    assert_eq!(a(&["swarm", "claim"])["task"], "t2");
+    a(&["swarm", "close"]);
+    assert_eq!(b(&["swarm", "tasks"])["error"]["code"], "no_swarm");
+    let l = b(&["swarm", "ls"]);
+    assert_eq!(l["swarms"][0]["id"], *id);
+    assert_eq!(l["swarms"][0]["closed"], true);
+}
