@@ -3978,13 +3978,17 @@ fn a_swarm_runs_agents_for_its_tasks() {
     let v = a(&["swarm", "run"]);
     let held = v["here"]["held_posts"].as_array().unwrap();
     assert_eq!(held.len(), 1, "{v:#}");
-    a(&["swarm", "trust", "ben"]);
+    let n = held[0].to_string();
+    let v = a(&["swarm", "pass", &n, "--never"]);
+    assert_eq!(v["here"]["held_posts"], serde_json::json!([]));
+    a(&["swarm", "pass", &n]);
     until("the agent had the post", &|v| said(v, "write-one") == 2);
     until("its new version landed", &|_| {
         out(&branch, &id).contains("say hello too")
     });
 
-    // Trust covers Ben's tasks as well.
+    // Trust is about everything of Ben's.
+    a(&["swarm", "trust", "ben"]);
     let v = until("t2 in review", &|v| {
         v["swarm"]["tasks"][1]["state"] == "review"
     });

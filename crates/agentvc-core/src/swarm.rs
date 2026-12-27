@@ -1060,12 +1060,25 @@ impl Board {
         Ok((tip, s))
     }
 
+    /// Ask the remote for news of every swarm. Whether there was some.
+    pub fn refresh(&self) -> Result<bool> {
+        let _l = self.locked()?;
+        let before = self.copies()?;
+        self.fetch(None)?;
+        Ok(self.copies()? != before)
+    }
+
+    /// Swarm `id` as this clone last read it, without asking the remote.
+    pub fn last_seen(&self, id: &str) -> Result<Swarm> {
+        check_id(id)?;
+        Ok(self.read(id)?.1)
+    }
+
     /// Every swarm on the remote, newest first. With `offline`, as this
     /// clone last saw them.
     pub fn list(&self, offline: bool) -> Result<Vec<Swarm>> {
-        let _l = self.locked()?;
         if !offline {
-            self.fetch(None)?;
+            self.refresh()?;
         }
         let mut all: Vec<Swarm> = self
             .copies()?

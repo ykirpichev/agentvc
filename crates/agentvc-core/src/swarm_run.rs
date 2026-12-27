@@ -127,6 +127,12 @@ pub struct Here {
     /// Tasks by others the person here allowed.
     #[serde(default)]
     pub allowed: Vec<String>,
+    /// Posts by others the person here passed on, or turned away, one by
+    /// one.
+    #[serde(default)]
+    pub passed: Vec<usize>,
+    #[serde(default)]
+    pub ignored: Vec<usize>,
     #[serde(default)]
     pub agents: Vec<Mine>,
     /// The task being claimed or started, to go on with after a crash.
@@ -148,6 +154,8 @@ impl Here {
             max: DEFAULT_MAX,
             trusted: Vec::new(),
             allowed: Vec::new(),
+            passed: Vec::new(),
+            ignored: Vec::new(),
             agents: Vec::new(),
             starting: None,
             error: None,
@@ -273,6 +281,26 @@ pub fn allow(b: &Board, cwd: &Path, s: &Swarm, tasks: &[String]) -> Result<Vec<S
     })
 }
 
+/// Give agents here these held back posts, or with `on` false never.
+pub fn pass_on(cwd: &Path, s: &Swarm, posts: &[usize], on: bool) -> Result<()> {
+    if let Some(n) = posts.iter().find(|n| !s.feed.iter().any(|p| p.n == **n)) {
+        return Err(run_err(
+            "no_post",
+            format!("swarm {} has no post #{n}", s.id),
+            json!({ "swarm": s.id, "post": n }),
+        ));
+    }
+    change(cwd, &s.id, |h| {
+        let (to, from) = if on {
+            (&mut h.passed, &mut h.ignored)
+        } else {
+            (&mut h.ignored, &mut h.passed)
+        };
+        from.retain(|n| !posts.contains(n));
+        to.extend(posts);
+    })
+}
+
 /// Let tasks and posts of `who` (a name or member id) reach agents here
 /// without asking, or no longer. Returns the member ids it is about.
 pub fn trust(cwd: &Path, s: &Swarm, who: &str, on: bool) -> Result<Vec<String>> {
@@ -315,7 +343,8 @@ fn unread<'a>(s: &'a Swarm, h: &Here, me: &str, m: &Mine) -> (Vec<&'a Post>, Vec
         .filter(|p| p.kind == "posted" && (p.n > m.seen || m.held.contains(&p.n)))
         .filter(|p| !(p.member == me && p.agent.as_deref() == Some(m.name.as_str())))
         .filter(|p| p.to.iter().any(|t| *t == m.name || t == "all"))
-        .partition(|p| h.trusts(me, &p.member))
+        .filter(|p| !h.ignored.contains(&p.n))
+        .partition(|p| h.trusts(me, &p.member) || h.passed.contains(&p.n))
 }
 
 /// Note that `m` had every post of `s` meant for it, except `held`.

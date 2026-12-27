@@ -207,6 +207,7 @@ export type DaemonEvent =
   | { type: 'comments_changed'; targets: string[] }
   /** A background ask of the tools for their models finished: GET /api/agent-models again. */
   | { type: 'agent_models_changed' }
+  | { type: 'swarms_changed' }
   | { type: 'resync' }
 
 export interface ApiErrorBody {
@@ -1210,4 +1211,138 @@ export interface SearchResponse {
   files: number
   searched: number
   truncated: boolean
+}
+
+// ---- swarms (crates/agentvcd/src/swarms.rs) --------------------------------
+
+export type SwarmTaskState = 'proposed' | 'open' | 'working' | 'review' | 'merged' | 'dropped'
+export type SwarmRole = 'coordinator' | 'worker' | 'verifier'
+
+/** One person's machine: `name` is `human:<name>`. */
+export interface SwarmMember {
+  id: string
+  name: string
+}
+
+export interface SwarmTask {
+  id: string
+  title: string
+  text: string
+  files: string[]
+  after: string[]
+  state: SwarmTaskState
+  added_by: string
+  added_member: string
+  added_at: number
+  owner: SwarmMember | null
+  claimed_at: number | null
+  branch: string | null
+  pr: number | null
+  reason: string | null
+  waits_for: string[]
+}
+
+export interface SwarmPost {
+  /** Its number in the log, the same on every machine. */
+  n: number
+  at: number
+  by: string
+  member: string
+  agent: string | null
+  /** `posted`, or what happened: `claimed`, `submitted`, ... */
+  kind: string
+  task: string | null
+  to: string[]
+  text: string
+}
+
+export interface SwarmAgent {
+  name: string
+  role: SwarmRole
+  owner: SwarmMember
+  task: string | null
+  runner: string | null
+  model: string | null
+  added_at: number
+  retired: boolean
+  last_post: number | null
+}
+
+export interface Swarm {
+  id: string
+  goal: string
+  started_by: string
+  started_at: number
+  updated_at: number
+  closed: boolean
+  tasks: SwarmTask[]
+  members: (SwarmMember & { joined_at: number; active: boolean })[]
+  agents: SwarmAgent[]
+  feed: SwarmPost[]
+}
+
+/** This machine's part in a swarm. */
+export interface SwarmHere {
+  taking: boolean
+  max: number
+  trusted: string[]
+  allowed: string[]
+  error?: string
+  needs_ok: string[]
+  held_posts: number[]
+}
+
+export interface SwarmLocalAgent {
+  id: string
+  state: AgentState
+  needs_you: boolean
+  last_step: string | null
+  seconds: number
+  cost_usd: number
+}
+
+export interface SwarmDetail {
+  swarm: Swarm
+  here: SwarmHere
+  /** This machine's agents, by their name on the board. */
+  agents: Record<string, SwarmLocalAgent>
+  me: SwarmMember
+  /** Why the remote could not be asked for news. */
+  error?: string
+}
+
+export interface SwarmSummary {
+  id: string
+  goal: string
+  closed: boolean
+  started_by: string
+  updated_at: number
+  tasks: number
+  merged: number
+  working: number
+  people: number
+  joined: boolean
+  needs_you: number
+}
+
+export interface SwarmList {
+  swarms: SwarmSummary[]
+  /** Absent when the repo has no remote to share a swarm on. */
+  me?: SwarmMember
+  error?: string
+}
+
+export interface SwarmAction {
+  run: { max?: number }
+  pause: Record<string, never>
+  leave: Record<string, never>
+  allow: { tasks: string[] }
+  trust: { member: string; on?: boolean }
+  pass: { posts: number[]; on?: boolean }
+  approve: { tasks: string[] }
+  post: { text: string; task?: string }
+  add: { title: string; text?: string; files?: string[]; after?: string[] }
+  release: { task: string; reason?: string }
+  drop: { task: string; reason?: string }
+  close: Record<string, never>
 }

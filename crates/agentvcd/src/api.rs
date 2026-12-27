@@ -44,6 +44,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .merge(review::routes())
         .merge(crate::workspaces::routes())
         .merge(crate::agents::routes())
+        .merge(crate::swarms::routes())
         .merge(crate::comments::routes())
         .merge(graph::routes())
         .merge(crate::code::routes())
@@ -80,6 +81,10 @@ impl ApiError {
 
     pub(crate) fn internal(message: String) -> ApiError {
         ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", message)
+    }
+
+    pub(crate) fn message(&self) -> String {
+        self.message.clone()
     }
 
     fn bad_request(code: &'static str, message: String) -> ApiError {

@@ -92,6 +92,16 @@ pub enum SwarmCmd {
         #[command(flatten)]
         which: Which,
     },
+    /// Give your agents these held back posts (`swarm here` lists them).
+    Pass {
+        #[arg(required = true, value_name = "N")]
+        posts: Vec<usize>,
+        /// Never give them these.
+        #[arg(long)]
+        never: bool,
+        #[command(flatten)]
+        which: Which,
+    },
     /// Let somebody's tasks and posts reach your agents without asking.
     Trust {
         /// Their name or member id (`swarm members`).
@@ -389,6 +399,17 @@ pub fn run(cwd: &Path, c: SwarmCmd) -> anyhow::Result<(Value, String)> {
             };
             Ok((json!({ "swarm": s, "allowed": ok, "me": b.me }), text))
         }
+        SwarmCmd::Pass {
+            posts,
+            never,
+            which,
+        } => {
+            let s = b.load(&id(which)?)?;
+            swarm_run::pass_on(cwd, &s, &posts, !never)?;
+            let st = swarm_run::status(&b, cwd, &s)?;
+            let text = status_text(&s, &st);
+            Ok((json!({ "swarm": s, "here": st, "me": b.me }), text))
+        }
         SwarmCmd::Trust { who, remove, which } => {
             let s = b.load(&id(which)?)?;
             let ids = swarm_run::trust(cwd, &s, &who, !remove)?;
@@ -576,10 +597,11 @@ fn status_text(s: &Swarm, st: &Status) -> String {
     }
     for p in s.feed.iter().filter(|p| st.held_posts.contains(&p.n)) {
         text += &format!(
-            "  held back from your agents: #{} by {} (`agentvc swarm trust {}`)\n",
+            "  held back from your agents: #{} by {}: {} (`agentvc swarm pass {}`)\n",
             p.n,
             handle(&p.by),
-            p.member
+            first_line(&p.text),
+            p.n
         );
     }
     text

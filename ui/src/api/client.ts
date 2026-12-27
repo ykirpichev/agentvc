@@ -53,6 +53,9 @@ import type {
   SubmittedReview,
   TreeResponse,
   SearchResponse,
+  SwarmAction,
+  SwarmDetail,
+  SwarmList,
 } from './types'
 import { apiUrl } from '../core/base'
 import { tokenHeaders } from '../core/token'
@@ -190,6 +193,13 @@ export const api = {
   agentFixChecks: (workspace: string, branch: string) => post<{ agent: Agent }>('/agents/fix-checks', { workspace, branch }),
   agentLand: (id: string) => post<{ agent: Agent; edit: WsEditOutcome }>(`/agents/${encodeURIComponent(id)}/land`),
   agentDiscard: (id: string) => post<{ agent: Agent }>(`/agents/${encodeURIComponent(id)}/discard`),
+  swarms: () => get<SwarmList>('/swarms'),
+  swarm: (id: string) => get<SwarmDetail>(`/swarms/${encodeURIComponent(id)}`),
+  /** `isPublic`: fine that everyone who can read the repo can read the swarm. */
+  startSwarm: (goal: string, tasks: string[], isPublic: boolean) =>
+    post<SwarmDetail>('/swarms', { goal, tasks, public: isPublic }),
+  swarmAct: <A extends keyof SwarmAction>(id: string, action: A, body: SwarmAction[A]) =>
+    post<SwarmDetail>(`/swarms/${encodeURIComponent(id)}/${action}`, body),
   /** What agents may do: per workspace, per open agent, and agentvc's guard rails. */
   agentPermissions: () => get<PermissionsReport>('/agent-permissions'),
   /** The models each installed tool offers (Claude Code, Codex, Cursor); `refresh` asks the tools again. */

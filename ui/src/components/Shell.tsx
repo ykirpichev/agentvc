@@ -12,6 +12,7 @@ import { ShortcutHelp } from './ShortcutHelp'
 import { SidebarResizer } from './SidebarResizer'
 import { useSidebarWidth } from './useSidebarWidth'
 import { StackPanel } from './StackPanel'
+import { SwarmLinks } from './SwarmLinks'
 import { ToastProvider } from './Toaster'
 import { LinkFallback } from './LinkFallback'
 import { embedMode, onHost, routeExternalLinks, toHost } from '../core/embed'
@@ -20,6 +21,7 @@ import type { ReviewContext } from '../pages/reviewContext'
 // No tabs: the sidebar is the stack; these stay as shortcuts and in Ctrl+K.
 const NAV: { to: string; label: string; keys: string }[] = [
   { to: '/review', label: 'Home', keys: 'g r' },
+  { to: '/swarm', label: 'Swarms', keys: 'g s' },
 ]
 
 export function Shell() {
@@ -141,6 +143,7 @@ export function Shell() {
           <Kbd keys="mod+k" />
         </button>
 
+        <SwarmLinks />
 
         <div className="tree-scroll">{graphBox}</div>
 

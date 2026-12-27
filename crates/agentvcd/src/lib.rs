@@ -35,6 +35,7 @@ mod history;
 mod live;
 mod rebase;
 mod review;
+mod swarms;
 mod take;
 mod workspaces;
 
@@ -103,6 +104,9 @@ struct Inner {
     workspace_poke: Notify,
     /// Same for the agent poller.
     agent_poke: Notify,
+    /// Same for the rounds of the swarms joined here.
+    swarm_poke: Notify,
+    swarm_look: Mutex<swarms::Look>,
     token: String,
     token_file: Option<PathBuf>,
 }
@@ -135,6 +139,8 @@ impl AppState {
                 poke: Notify::new(),
                 workspace_poke: Notify::new(),
                 agent_poke: Notify::new(),
+                swarm_poke: Notify::new(),
+                swarm_look: Mutex::default(),
                 token: config.token.clone().unwrap_or_else(auth::new_token),
                 token_file: config.token_file.clone(),
             }),
@@ -155,7 +161,7 @@ impl AppState {
             state.workdir().to_path_buf(),
             config.poll_interval * 2,
         );
-        spawn_swarm_rounds(state.clone());
+        swarms::spawn_rounds(state.clone());
         if let Some(every) = config.pr_poll {
             spawn_pr_poller(state.clone(), every);
         }
@@ -208,6 +214,19 @@ impl AppState {
 
     pub(crate) async fn agents_poked(&self) {
         self.inner.agent_poke.notified().await;
+    }
+
+    /// Start the next round of the swarms joined here now.
+    pub(crate) fn poke_swarms(&self) {
+        self.inner.swarm_poke.notify_one();
+    }
+
+    pub(crate) async fn swarms_poked(&self) {
+        self.inner.swarm_poke.notified().await;
+    }
+
+    pub(crate) fn swarm_look(&self) -> &Mutex<swarms::Look> {
+        &self.inner.swarm_look
     }
 
     /// Broadcast an event to every connected client.
@@ -285,36 +304,6 @@ fn spawn_pr_poller(state: AppState, every: Duration) {
                     tokio::time::sleep(Duration::from_secs(wait.min(3600))).await;
                 }
             }
-        }
-    });
-}
-
-/// How often this machine's side of its swarms gets a round.
-const SWARM_EVERY: Duration = Duration::from_secs(10);
-
-/// Take tasks of swarms joined here with `swarm run`, and look after their
-/// agents. Off the network while there is no such swarm.
-fn spawn_swarm_rounds(state: AppState) {
-    tokio::spawn(async move {
-        let mut wait = SWARM_EVERY;
-        loop {
-            tokio::time::sleep(wait).await;
-            let workdir = state.workdir().to_path_buf();
-            let round = tokio::task::spawn_blocking(move || {
-                agentvc_core::swarm_run::tick(&workdir, &agentvc_core::agent::agentvc_program())
-            })
-            .await;
-            wait = match round {
-                Ok(Ok(did)) => {
-                    if !did.is_empty() {
-                        state.poke_agents();
-                        state.poke();
-                    }
-                    SWARM_EVERY
-                }
-                // Offline, or the remote refuses: ask less often.
-                _ => (wait * 2).min(Duration::from_secs(300)),
-            };
         }
     });
 }
