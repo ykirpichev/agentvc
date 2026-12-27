@@ -638,10 +638,8 @@ mod tests {
         assert!(rec(SessionState::Working, at).reachable());
         let mut r = rec(SessionState::Idle, 0);
         r.watcher = Some(std::process::id() as i64);
-        // A waiting watcher is seen by its pid (`run::pid_alive`, Unix only).
-        if cfg!(unix) {
-            assert!(r.live(at) && r.reachable());
-        }
+        // A waiting watcher is seen by its pid (`run::pid_alive`).
+        assert!(r.live(at) && r.reachable());
         assert_eq!(r.current_branch().as_deref(), Some("feat"));
     }
 }

@@ -158,7 +158,8 @@ fn row_to_run(r: &rusqlite::Row<'_>) -> rusqlite::Result<Run> {
 /// Whether a process with this pid exists.
 #[cfg(unix)]
 pub fn pid_alive(pid: i64) -> bool {
-    let Ok(pid) = libc::pid_t::try_from(pid) else {
+    // 0 and below name process groups, or every process.
+    let Some(pid) = libc::pid_t::try_from(pid).ok().filter(|p| *p > 0) else {
         return false;
     };
     // Signal 0 checks for existence without sending anything.
@@ -166,7 +167,36 @@ pub fn pid_alive(pid: i64) -> bool {
     rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub fn pid_alive(pid: i64) -> bool {
+    use std::ffi::c_void;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn WaitForSingleObject(handle: *mut c_void, millis: u32) -> u32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const WAIT_TIMEOUT: u32 = 258;
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    let Some(pid) = u32::try_from(pid).ok().filter(|p| *p != 0) else {
+        return false;
+    };
+    // SAFETY: plain calls; the handle is checked, and closed once.
+    unsafe {
+        let h = OpenProcess(SYNCHRONIZE, 0, pid);
+        if h.is_null() {
+            // Another user's process: there, but not ours to wait for.
+            return std::io::Error::last_os_error().raw_os_error() == Some(ERROR_ACCESS_DENIED);
+        }
+        // An exited process someone still has open is signalled.
+        let running = WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
+        CloseHandle(h);
+        running
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn pid_alive(_pid: i64) -> bool {
     false
 }
@@ -498,6 +528,20 @@ mod tests {
 
     fn sh(script: &str) -> Vec<String> {
         vec!["sh".into(), "-c".into(), script.into()]
+    }
+
+    #[test]
+    fn a_process_is_alive_until_it_exits() {
+        assert!(pid_alive(i64::from(std::process::id())));
+        assert!(!pid_alive(-1));
+        let mut c = std::process::Command::new("git")
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = i64::from(c.id());
+        c.wait().unwrap();
+        assert!(!pid_alive(pid));
     }
 
     #[test]

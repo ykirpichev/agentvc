@@ -6,7 +6,7 @@
 - A branch stacked on another workspace's branch follows it when that one is merged, renamed or folded. Every sync used to stop with `parent_missing`.
 - An agent that finishes after its start branch was amended or restacked lands only its own commit. Its branch used to get a copy of the old commits below it, and later syncs stopped on conflicts with them. `stack adopt` does the same.
 - A review sent to an idle Claude Code session in your editor always wakes it. One sent at the wrong moment could wait until the next change.
-- Agents work on Windows. Every one failed with "could not make the agent's worktree".
+- Agents work on Windows: they start, looking at a running one no longer marks it failed, and Stop stops it.
 - The first branch made in a new worktree (`git worktree add -b name`) goes on the trunk instead of on that empty branch, which could not be submitted.
 - The installer tries downloads again when GitHub fails for a moment, never installs without checking the checksum of a release that has one, and finds VS Code and Cursor on a Mac when their commands are not on the `PATH`.
 - Antigravity: the installer adds the extension to the Antigravity IDE, and `agentvc integrate antigravity` sets up its agent and the `agy` CLI (from Google's docs, not tried with the real app yet).

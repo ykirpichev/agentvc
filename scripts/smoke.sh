@@ -67,13 +67,27 @@ step "an agent lands on the stack"
 cd "$t/one"
 "$av" agent start --from one-2 --json --auto-land \
   --command 'echo working; echo agent > agent.txt' --check 'test -f agent.txt' "Add agent.txt" >/dev/null
-state=""
-for _ in $(seq 1 60); do
-  state=$("$av" agent show ag1 --json | tr -d ' \n' | sed -n 's/.*"state":"\([a-z_]*\)".*/\1/p')
-  case "$state" in landed) break ;; failed | tests_failing | stopped) break ;; esac
-  sleep 1
-done
-[ "$state" = landed ] || { "$av" agent show ag1 >&2; fail "the agent is $state, not landed"; }
+# Wait until agent $1 is in state $2, or in another one it stays in.
+wait_agent() {
+  state=""
+  for _ in $(seq 1 60); do
+    state=$("$av" agent show "$1" --json | tr -d ' \n' | sed -n 's/.*"state":"\([a-z_]*\)".*/\1/p')
+    case "$state" in "$2") return 0 ;; failed | tests_failing | stopped | landed) break ;; esac
+    sleep 1
+  done
+  "$av" agent show "$1" >&2
+  fail "agent $1 is $state, not $2"
+}
+wait_agent ag1 landed
+
+step "an agent can be watched and stopped"
+"$av" agent start --from one-2 --json --command 'echo waiting; sleep 300' "Take long" >/dev/null
+wait_agent ag2 running
+sleep 2
+"$av" agent ls --json >/dev/null
+wait_agent ag2 running
+"$av" agent stop ag2 --json >/dev/null
+wait_agent ag2 stopped
 
 step "the daemon and the review UI"
 "$avd" start --port 0 --pr-poll-secs 0 --json >"$t/daemon.json"
