@@ -29,7 +29,7 @@ jobs:
       - run: cargo fmt --all --check
         if: runner.os == 'Linux'
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - run: cargo test --workspace --no-fail-fast
       - name: Smoke test (stack, agent and daemon, as a person uses them)
         run: cargo build -p agentvc-cli -p agentvcd && scripts/smoke.sh target/debug
       - name: Overlay tests

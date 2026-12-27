@@ -3447,7 +3447,7 @@ impl Window {
             ));
         }
         // New commits for each owner, made with a scratch index.
-        // Ask git for the path: on Windows `git_dir` is a `\\?\` path,
+        // Ask git for the path: on Windows `git_dir` can be a `\\?\` path,
         // which git cannot lock files under.
         let index_s = self
             .repo
