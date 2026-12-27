@@ -198,6 +198,14 @@ pub struct Here {
 }
 
 impl Here {
+    /// Whether finished work here goes to a verifier.
+    fn verifies(&self) -> Result<bool> {
+        Ok(match self.verify {
+            Some(v) => v,
+            None => agent::runs_with(&self.workspace)?.0 != "command",
+        })
+    }
+
     fn new(swarm: &str, workspace: &Path) -> Here {
         Here {
             swarm: swarm.into(),
@@ -774,7 +782,7 @@ impl Round<'_> {
             }
             AgentState::Ready => {
                 let ready = held.is_empty() && give.is_empty();
-                if ready && self.checks(h)? && !self.checked(s, h, t, m, &a)? {
+                if ready && h.verifies()? && !self.checked(s, h, t, m, &a)? {
                     return Ok(());
                 }
                 let lands = agent::lands_by_itself(&h.workspace)?;
@@ -829,14 +837,6 @@ impl Round<'_> {
             _ => return Ok(()),
         };
         self.say(m, None, &text_key(a.state, what), what)
-    }
-
-    /// Whether finished work here goes to a verifier.
-    fn checks(&self, h: &Here) -> Result<bool> {
-        Ok(match h.verify {
-            Some(v) => v,
-            None => agent::runs_with(&h.workspace)?.0 != "command",
-        })
     }
 
     /// Whether the finished work of `a` passed its check. Starts one when
@@ -1225,6 +1225,8 @@ impl Round<'_> {
 pub struct Status {
     #[serde(flatten)]
     pub here: Here,
+    /// Whether a verifier checks finished work here, chosen or by default.
+    pub verifies: bool,
     /// Tasks by others that could start once allowed.
     pub needs_ok: Vec<String>,
     /// Posts for agents here from people not trusted, by number.
@@ -1243,6 +1245,7 @@ pub fn status(b: &Board, cwd: &Path, s: &Swarm) -> Result<Status> {
     held.sort_unstable();
     held.dedup();
     Ok(Status {
+        verifies: h.verifies()?,
         needs_ok: s
             .tasks
             .iter()

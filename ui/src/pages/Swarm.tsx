@@ -237,15 +237,12 @@ function Lend({ d, act, busy }: { d: SwarmDetail; act: Act; busy: boolean }) {
           Plan with an agent
         </button>
       )}
-      <label className="sw-check small muted" title="A second agent checks each finished task before it lands. Saved when your agents run.">
-        <input
-          type="checkbox"
-          checked={d.here.verify !== false}
-          disabled={busy || !taking}
-          onChange={(e) => void act('run', { verify: e.target.checked })}
-        />
-        verify
-      </label>
+      {taking && (
+        <label className="sw-check small muted" title="A second agent checks each finished task before it lands">
+          <input type="checkbox" checked={d.here.verifies} disabled={busy} onChange={(e) => void act('run', { verify: e.target.checked })} />
+          check finished work
+        </label>
+      )}
       <label className="sw-max small muted">
         at once
         <select value={max} disabled={busy} onChange={(e) => void (taking ? act('run', { max: Number(e.target.value) }) : act('run', { max: Number(e.target.value) }, 'Your agents take tasks now'))}>
@@ -696,7 +693,7 @@ function TaskCard({ t, d, act, busy, can }: { t: SwarmTask; d: SwarmDetail; act:
       <summary>
         <span className="sw-task-id muted">{t.id}</span> {t.title}
         <span className="sw-task-meta muted small">
-          {checker && `checked by @${checker.name} · `}
+          {checker && `being checked by @${checker.name} · `}
           {t.owner && `${agent ? `@${agent.name} · ` : ''}${handle(t.owner.name)}`}
           {t.pr !== null && ` · PR #${t.pr}`}
           {t.waits_for.length > 0 && `waits for ${t.waits_for.join(', ')}`}

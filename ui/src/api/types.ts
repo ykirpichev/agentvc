@@ -1285,8 +1285,8 @@ export interface Swarm {
 export interface SwarmHere {
   taking: boolean
   max: number
-  /** Unset: a verifier checks finished work, unless the workspace runs a plain command. */
-  verify?: boolean
+  /** Whether a verifier checks finished work before it lands. */
+  verifies: boolean
   trusted: string[]
   allowed: string[]
   error?: string
