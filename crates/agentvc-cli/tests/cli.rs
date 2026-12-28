@@ -3861,6 +3861,10 @@ fn a_swarm_is_shared_through_the_remote() {
     assert_eq!(e["error"]["code"], "task_taken");
     assert_eq!(e["error"]["owner"]["name"], "human:ben");
     a(&["swarm", "post", "@ben keep the old route", "--task", "t1"]);
+    let here = b(&["swarm", "here"])["here"].clone();
+    assert_eq!(here["for_me"].as_array().unwrap().len(), 1, "{here}");
+    let invite = a(&["swarm", "invite"])["invite"].clone();
+    assert!(invite.as_str().unwrap().contains(&id), "{invite}");
     b(&["swarm", "submit", "t1", "--branch", "api", "--pr", "4"]);
     let f = b(&["swarm", "board", "--task", "t1", "--after", "2"]);
     let kinds: Vec<&str> = f["posts"]
@@ -3948,6 +3952,14 @@ fn a_swarm_runs_agents_for_its_tasks() {
     let v = until("t1 in review", &|v| {
         v["swarm"]["tasks"][0]["state"] == "review"
     });
+    // The other machine sees how the agent here is doing.
+    let live = b(&["swarm", "members"])["live"].clone();
+    let live: Vec<&Value> = live.as_object().unwrap().values().collect();
+    assert_eq!(live.len(), 1, "{live:?}");
+    assert!(
+        live[0]["agents"]["write-one"]["state"].is_string(),
+        "{live:?}"
+    );
     assert_eq!(v["swarm"]["tasks"][1]["state"], "open");
     assert_eq!(v["here"]["needs_ok"], serde_json::json!(["t2"]));
     assert_eq!(v["swarm"]["agents"][0]["name"], "write-one");

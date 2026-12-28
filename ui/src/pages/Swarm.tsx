@@ -6,12 +6,13 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { api, ApiError } from '../api/client'
 import { useLive } from '../api/live'
-import type { SwarmAction, SwarmDetail, SwarmLocalAgent, SwarmPost, SwarmTask, SwarmTaskState } from '../api/types'
+import type { SwarmAction, SwarmDetail, SwarmLiveAgent, SwarmPost, SwarmTask, SwarmTaskState } from '../api/types'
 import { useResource } from '../api/useResource'
 import { Empty, ErrorNote, PageHeader, Skeleton } from '../components/bits'
 import { Icon } from '../components/Icon'
 import { useToast } from '../components/Toaster'
 import { agentLink, agentState, RUNNER_WORDS } from '../core/agents'
+import { branchLink } from '../core/links'
 import { handle, hue, layout, mentionParts, NODE, ROLE_WORDS, swarmLink, talks, TASK_TONE, TASK_WORDS, writer } from '../core/swarm'
 import { duration, fullDate, money, plural, timeAgo } from '../lib/format'
 import { useReview } from './reviewContext'
@@ -37,6 +38,16 @@ export function SwarmsPage() {
       <p className="muted sw-lead">
         One goal, split into tasks that the agents of everyone who joins work on, each on their own machine. They share one feed.
       </p>
+      <details className="sw-how">
+        <summary>How it works with a team</summary>
+        <ul>
+          <li>There is no server. The board is kept in this repo&rsquo;s git remote, and each person sees it in agentvc on their own machine. Everyone needs push access to the repo.</li>
+          <li>You start a swarm and send a teammate its invite. They join from their own clone.</li>
+          <li>Each person&rsquo;s agents run on that person&rsquo;s machine, with their tools and accounts. No task goes to two machines. A task somebody else wrote waits for your OK before it runs on yours.</li>
+          <li>People and agents talk on the feed with @name.</li>
+          <li>Finished work lands on its owner&rsquo;s stack. The owner opens the PR, the team reviews it as usual, and the merge opens the tasks that waited for it.</li>
+        </ul>
+      </details>
       {error && <Offline error={error} />}
       {me ? (
         <StartSwarm />
@@ -61,6 +72,36 @@ export function SwarmsPage() {
         ))}
       </div>
     </div>
+  )
+}
+
+/** There is no server to send an invite: it is text to pass on. */
+function Invite({ text }: { text: string }) {
+  const toast = useToast()
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <button className="btn btn-ghost" aria-expanded={open} onClick={() => setOpen(!open)}>
+        Invite
+      </button>
+      {open && (
+        <div className="sw-invite">
+          <p className="small muted">Send this to a teammate:</p>
+          <pre>{text}</pre>
+          <button
+            className="btn"
+            onClick={() =>
+              void navigator.clipboard?.writeText(text).then(
+                () => toast.ok('Invite copied'),
+                () => toast.error(new Error('Could not copy; select the text instead')),
+              )
+            }
+          >
+            Copy invite
+          </button>
+        </div>
+      )}
+    </>
   )
 }
 
@@ -181,6 +222,9 @@ export function SwarmPage() {
   }
   const can = steer && !s.closed
   const live = s.tasks.filter((t) => t.state !== 'dropped')
+  const spent = s.agents.map((a) => liveAgent(d, a.owner.id, a.name)).filter((a) => a !== undefined)
+  const seconds = spent.reduce((n, a) => n + a.seconds, 0)
+  const cost = spent.reduce((n, a) => n + a.cost_usd, 0)
   const merged = live.filter((t) => t.state === 'merged').length
   const count: Record<Tab, number> = {
     board: s.feed.filter((p) => p.kind === 'posted').length,
@@ -192,6 +236,7 @@ export function SwarmPage() {
     <div className="page page-wide sw-page">
       <PageHeader eyebrow={<Link to="/swarm">Swarms</Link>} title={s.goal}>
         {s.closed ? <span className="ag-chip">Closed</span> : can && <Lend d={d} act={act} busy={busy} />}
+        {!s.closed && <Invite text={d.invite} />}
       </PageHeader>
       <div className="sw-progress" title={`${merged} of ${plural(live.length, 'task')} merged`}>
         <span className="sw-bar" aria-hidden>
@@ -202,6 +247,8 @@ export function SwarmPage() {
         </span>
         <span className="muted small">
           {merged} of {plural(live.length, 'task')} merged
+          {seconds > 0 && <span title="Time all agents worked, added up"> · {duration(seconds)}</span>}
+          {cost > 0 && <span title="Of the agents whose tool reports it"> · {money(cost)}</span>}
         </span>
       </div>
       {d.error && <Offline error={d.error} />}
@@ -271,11 +318,63 @@ function Waiting({ d, act, busy }: { d: SwarmDetail; act: Act; busy: boolean }) 
   const proposed = s.tasks.filter((t) => t.state === 'proposed')
   const held = s.feed.filter((p) => here.held_posts.includes(p.n))
   const stuck = Object.entries(d.agents).filter(([, a]) => a.needs_you)
+  const spaces = useResource('workspaces', api.workspaces).data?.workspaces ?? []
+  const joined = s.members.some((m) => m.id === d.me.id && m.active)
+  const forMe = s.feed.filter((p) => here.for_me.includes(p.n))
+  const toSubmit = s.tasks
+    .filter((t) => d.web && t.state === 'review' && t.pr === null && t.owner?.id === d.me.id)
+    .flatMap((t) => {
+      const w = spaces.find((x) => x.branches.some((b) => b.name === t.branch && !b.pr))
+      return w ? [{ t, to: branchLink(w.id, t.branch!) }] : []
+    })
+  const quiet = s.tasks.filter((t) => here.quiet[t.id])
   const writers = [...new Map(held.map((p) => [p.member, p])).values()]
-  if (!here.error && !ok.length && !proposed.length && !held.length && !stuck.length) return null
+  if (!here.error && !ok.length && !proposed.length && !held.length && !stuck.length && !quiet.length && !forMe.length && !toSubmit.length && joined) return null
   return (
     <section className="ag-cards sw-waiting" aria-label="Waits for you">
       <h2 className="sw-col-h">Waits for you</h2>
+      {!joined && (
+        <div className="ag-card ag-card-ask">
+          <span className="ag-title">You are not in this swarm yet</span>
+          <span className="ag-where">Your agents would run on this machine, with your tools and accounts. Tasks others wrote ask you first.</span>
+          <div className="ag-acts">
+            <button className="btn" disabled={busy} onClick={() => void act('run', {}, 'You joined. Your agents take tasks now')}>
+              Join with my agents
+            </button>
+            <button className="btn btn-ghost" disabled={busy} onClick={() => void act('join', {}, 'You joined')}>
+              Join without agents
+            </button>
+          </div>
+        </div>
+      )}
+      {forMe.length > 0 && (
+        <div className="ag-card ag-card-ask">
+          <span className="ag-title">{plural(forMe.length, 'post')} for you</span>
+          {forMe.map((p) => (
+            <p key={p.n} className="ag-q">
+              <strong>{writer(p)}</strong> <Mentions p={p} />
+            </p>
+          ))}
+          <div className="ag-acts">
+            <button className="btn btn-ghost" disabled={busy} onClick={() => void act('seen', { posts: here.for_me })}>
+              Mark as seen
+            </button>
+          </div>
+        </div>
+      )}
+      {toSubmit.map(({ t, to }) => (
+        <div key={t.id} className="ag-card ag-card-ask">
+          <span className="ag-title">
+            {t.id} · {t.title}
+          </span>
+          <span className="ag-where">Done, but only on this machine. Submit it as a PR so the others can review it.</span>
+          <div className="ag-acts">
+            <Link className="btn" to={to}>
+              Look and submit
+            </Link>
+          </div>
+        </div>
+      ))}
       {here.error && (
         <div className="ag-card ag-card-bad">
           <span className="ag-title">Your agents stopped taking tasks</span>
@@ -289,6 +388,13 @@ function Waiting({ d, act, busy }: { d: SwarmDetail; act: Act; busy: boolean }) 
             <LocalChip a={a} /> Open it to answer or review
           </span>
         </Link>
+      ))}
+      {quiet.map((t) => (
+        <TaskAsk key={t.id} t={t} lead={`Last sign of ${handle(t.owner!.name)}’s machine was ${timeAgo(here.quiet[t.id]!)}. Give the task to somebody else? Work not pushed yet stays there.`}>
+          <button className="btn" disabled={busy} onClick={() => void act('release', { task: t.id, force: true, reason: `${handle(t.owner!.name)}’s machine went quiet` }, `${t.id} is open again`)}>
+            Open it again
+          </button>
+        </TaskAsk>
       ))}
       {ok.map((t) => (
         <TaskAsk key={t.id} t={t} lead={`${handle(t.added_by)} wrote this. Run it with your agents?`}>
@@ -367,7 +473,12 @@ function TaskAsk({ t, lead, children }: { t: SwarmTask; lead: string; children: 
   )
 }
 
-function LocalChip({ a }: { a: SwarmLocalAgent }) {
+/** An agent's state, time and cost: from here when it is ours, else as its machine last said. */
+function liveAgent(d: SwarmDetail, owner: string, name: string): SwarmLiveAgent | undefined {
+  return (owner === d.me.id ? d.agents[name] : undefined) ?? d.here.live[owner]?.agents[name]
+}
+
+function LocalChip({ a }: { a: SwarmLiveAgent }) {
   const st = agentState({ state: a.state, stale: false })
   return <span className={`ag-chip ag-chip-${st.tone}`}>{st.label}</span>
 }
@@ -530,7 +641,7 @@ function Members({ d, act, busy, can }: { d: SwarmDetail; act: Act; busy: boolea
               <Avatar name={name} person />
               <span className="ag-title">{name}</span>
               <span className="muted small">
-                {own ? 'you, this machine' : `joined ${timeAgo(m.joined_at)}`}
+                {own ? 'you, this machine' : here.live[m.id] ? `last seen ${timeAgo(here.live[m.id]!.at)}` : `joined ${timeAgo(m.joined_at)}`}
                 {!m.active && ' · left'}
               </span>
               {!own && can && (
@@ -556,6 +667,7 @@ function Members({ d, act, busy, can }: { d: SwarmDetail; act: Act; busy: boolea
                 {theirs.map((a) => {
                   const t = s.tasks.find((x) => x.id === a.task)
                   const local = own ? d.agents[a.name] : undefined
+                  const now = liveAgent(d, m.id, a.name)
                   return (
                     <li key={a.name} className={a.retired ? 'retired' : ''}>
                       <Avatar name={a.name} person={false} />
@@ -564,9 +676,9 @@ function Members({ d, act, busy, can }: { d: SwarmDetail; act: Act; busy: boolea
                       <span className="muted small sw-grow">
                         {t && `${t.id} · ${t.title}`}
                       </span>
-                      {local && !a.retired ? <LocalChip a={local} /> : t && <StateChip state={t.state} />}
+                      {now && !a.retired ? <LocalChip a={now} /> : t && <StateChip state={t.state} />}
                       <span className="ag-meta">
-                        {[a.runner && (RUNNER_WORDS[a.runner as keyof typeof RUNNER_WORDS] ?? a.runner), a.model, local && local.seconds > 0 && duration(local.seconds), local && local.cost_usd > 0 && money(local.cost_usd)]
+                        {[a.runner && (RUNNER_WORDS[a.runner as keyof typeof RUNNER_WORDS] ?? a.runner), a.model, now && now.seconds > 0 && duration(now.seconds), now && now.cost_usd > 0 && money(now.cost_usd)]
                           .filter(Boolean)
                           .join(' · ')}
                       </span>
@@ -696,6 +808,7 @@ function TaskCard({ t, d, act, busy, can }: { t: SwarmTask; d: SwarmDetail; act:
           {checker && `being checked by @${checker.name} · `}
           {t.owner && `${agent ? `@${agent.name} · ` : ''}${handle(t.owner.name)}`}
           {t.pr !== null && ` · PR #${t.pr}`}
+          {t.state === 'review' && t.pr === null && d.web && ' · no PR yet'}
           {t.waits_for.length > 0 && `waits for ${t.waits_for.join(', ')}`}
           {t.state === 'proposed' && ' proposed'}
           {t.state === 'dropped' && ' · dropped'}
@@ -704,6 +817,13 @@ function TaskCard({ t, d, act, busy, can }: { t: SwarmTask; d: SwarmDetail; act:
       {t.text && <p className="sw-text">{t.text}</p>}
       {t.files.length > 0 && <p className="small muted">Changes {t.files.join(', ')}</p>}
       {t.branch && <p className="small muted">Branch {t.branch}</p>}
+      {t.pr !== null && d.web && (
+        <p className="small">
+          <a href={`${d.web}/pull/${t.pr}`} target="_blank" rel="noreferrer">
+            PR #{t.pr} on GitHub
+          </a>
+        </p>
+      )}
       {t.reason && <p className="small muted">Last given back or dropped: {t.reason}</p>}
       <p className="small muted">
         Added by {handle(t.added_by)} {timeAgo(t.added_at)}

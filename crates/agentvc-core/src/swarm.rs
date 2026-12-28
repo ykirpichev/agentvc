@@ -30,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
 
+use crate::agent::AgentState;
 use crate::error::{Error, IoContext, Result};
 use crate::export::HostRepo;
 use crate::filelock::{self, FileLock};
@@ -41,6 +42,11 @@ use crate::stack::Window;
 pub const REF_PREFIX: &str = "refs/agentvc/swarm/";
 /// This clone's copy of the logs, per remote.
 const LOCAL_PREFIX: &str = "refs/agentvc/remote-swarm/";
+/// Where each machine says how its agents are doing: one commit per swarm
+/// and machine, replaced each time. Not part of the log, and lost without
+/// harm.
+pub const LIVE_PREFIX: &str = "refs/agentvc/swarm-live/";
+const LOCAL_LIVE_PREFIX: &str = "refs/agentvc/remote-swarm-live/";
 /// `git config`: the remote (name or URL) that holds the logs, when it is
 /// not the stack's remote, e.g. a private repo beside a public one.
 pub const REMOTE_CONFIG: &str = "agentvc.swarm-remote";
@@ -49,6 +55,7 @@ const TITLE_MAX: usize = 200;
 const TEXT_MAX: usize = 20_000;
 const POST_MAX: usize = 4_000;
 const FILES_MAX: usize = 100;
+const LIVE_MAX: usize = 200;
 /// How long a write keeps trying while others write too.
 const APPEND_FOR: Duration = Duration::from_secs(90);
 const LOCK_WAIT: Duration = Duration::from_secs(120);
@@ -852,6 +859,27 @@ fn random_hex(n: usize) -> String {
     hex::encode(h.finalize())[..n].to_string()
 }
 
+/// How one machine's agents in a swarm were doing at `at`. No step or path:
+/// those can hold what was said in a conversation, which stays local.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Live {
+    pub at: i64,
+    #[serde(default)]
+    pub agents: BTreeMap<String, LiveAgent>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct LiveAgent {
+    pub state: AgentState,
+    /// Waits for its person.
+    #[serde(default)]
+    pub needs_you: bool,
+    #[serde(default)]
+    pub seconds: i64,
+    #[serde(default)]
+    pub cost_usd: f64,
+}
+
 /// Who can read what goes into the log.
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -869,8 +897,11 @@ pub struct Board {
     repo: HostRepo,
     /// A remote's name or URL.
     pub remote: String,
+    /// The remote the code itself is on.
+    code: String,
     lock: PathBuf,
     local: String,
+    local_live: String,
     pub me: Member,
     /// Write as this agent of ours instead of as the person.
     pub agent: Option<String>,
@@ -907,6 +938,8 @@ impl Board {
         Ok(Board {
             lock: w.common_dir.join("agentvc").join("swarm.lock"),
             local: format!("{LOCAL_PREFIX}{}/", &key[..8]),
+            local_live: format!("{LOCAL_LIVE_PREFIX}{}/", &key[..8]),
+            code: w.state.remote.clone(),
             repo: w.repo,
             remote,
             me,
@@ -929,9 +962,56 @@ impl Board {
     }
 
     fn url(&self) -> String {
+        self.url_of(&self.remote)
+    }
+
+    fn url_of(&self, remote: &str) -> String {
         self.repo
-            .git(&["remote", "get-url", &self.remote], None)
-            .unwrap_or_else(|_| self.remote.clone())
+            .git(&["remote", "get-url", remote], None)
+            .unwrap_or_else(|_| remote.to_string())
+    }
+
+    /// The code's page on github.com, to link PRs to.
+    pub fn web(&self) -> Option<String> {
+        let url = self.url_of(&self.code);
+        (github::remote_host(&url).as_deref() == Some("github.com"))
+            .then(|| github::parse_remote(&url))?
+            .map(|r| format!("https://github.com/{r}"))
+    }
+
+    /// What to send somebody so that they can join: there is no server that
+    /// could invite them.
+    pub fn invite(&self, s: &Swarm) -> String {
+        let board = without_login(&self.url());
+        let code = if self.code.is_empty() {
+            board.clone()
+        } else {
+            without_login(&self.url_of(&self.code))
+        };
+        let folder = code.trim_end_matches('/').trim_end_matches(".git");
+        let folder = folder.rsplit(['/', ':']).next().unwrap_or("repo");
+        let elsewhere = if board == code {
+            String::new()
+        } else {
+            format!("   git config {REMOTE_CONFIG} {board}\n")
+        };
+        format!(
+            "Join the swarm \"{goal}\" with your own agents:
+
+1. You need push access to {board}. That is where the board lives.
+2. Install agentvc:
+   curl --retry 5 -fsSL https://raw.githubusercontent.com/ykirpichev/agentvc/main/scripts/get.sh | sh
+   (Windows: https://github.com/ykirpichev/agentvc/releases/latest)
+3. In your clone of the repo:
+   git clone {code} && cd {folder}
+{elsewhere}   agentvcd start
+4. Open Swarms on the page it names, or run: agentvc swarm run --swarm {id}
+
+Your agents run on your machine, with your tools and accounts. A task somebody else wrote waits there for your OK.
+",
+            goal = line(&s.goal, 200),
+            id = s.id,
+        )
     }
 
     pub fn visibility(&self) -> Visibility {
@@ -968,6 +1048,10 @@ impl Board {
         let one = id.unwrap_or("*");
         let before = self.copies()?;
         let (from, to) = (format!("{REF_PREFIX}{one}"), format!("{}{one}", self.local));
+        let live = match id {
+            Some(id) => format!("{id}/*"),
+            None => "*".to_string(),
+        };
         let args = [
             "fetch",
             "--quiet",
@@ -976,6 +1060,7 @@ impl Board {
             "--prune",
             &self.remote,
             &format!("+{from}:{to}"),
+            &format!("+{LIVE_PREFIX}{live}:{}{live}", self.local_live),
         ];
         match self.repo.git(&args, None) {
             Ok(_) => {}
@@ -1063,9 +1148,76 @@ impl Board {
     /// Ask the remote for news of every swarm. Whether there was some.
     pub fn refresh(&self) -> Result<bool> {
         let _l = self.locked()?;
-        let before = self.copies()?;
+        let before = self.version()?;
         self.fetch(None)?;
-        Ok(self.copies()? != before)
+        Ok(self.version()? != before)
+    }
+
+    /// Changes whenever this clone's copy of the logs or of the machines'
+    /// signs of life does.
+    pub fn version(&self) -> Result<String> {
+        self.repo.git(
+            &[
+                "for-each-ref",
+                "--format=%(objectname) %(refname)",
+                &self.local,
+                &self.local_live,
+            ],
+            None,
+        )
+    }
+
+    /// Tell the others how this machine's agents in `id` are doing.
+    pub fn say_live(&self, id: &str, live: &Live) -> Result<()> {
+        check_id(id)?;
+        let tree = self.repo.git(&["mktree"], Some(""))?;
+        let body = serde_json::to_string(live).expect("serializes");
+        let c = self.repo.git(
+            &[
+                "-c",
+                "user.name=agentvc",
+                "-c",
+                "user.email=agentvc@localhost",
+                "commit-tree",
+                &tree,
+            ],
+            Some(&format!("swarm: live\n\n{body}\n")),
+        )?;
+        let r = format!("{LIVE_PREFIX}{id}/{}", self.me.id);
+        // Only this machine writes here, so there is nothing to lose.
+        let to = format!("+{c}:{r}");
+        self.repo
+            .git(&["push", "--quiet", "--no-verify", &self.remote, &to], None)
+            .map_err(|e| self.remote_error(e, &r))?;
+        let local = format!("{}{id}/{}", self.local_live, self.me.id);
+        self.repo.git(&["update-ref", &local, &c], None)?;
+        Ok(())
+    }
+
+    /// The machines' last signs of life in `id`, by member id, as this clone
+    /// last read them. Like the log, it is what others wrote: one that can't
+    /// be read is left out, and none is from the future.
+    pub fn live(&self, id: &str) -> Result<BTreeMap<String, Live>> {
+        check_id(id)?;
+        let from = format!("{}{id}/", self.local_live);
+        let out = self.repo.git(
+            &[
+                "for-each-ref",
+                "--format=%(refname) %(contents:body)",
+                &from,
+            ],
+            None,
+        )?;
+        Ok(out
+            .lines()
+            .filter_map(|l| {
+                let (who, body) = l.strip_prefix(&from)?.split_once(' ')?;
+                let mut l: Live = serde_json::from_str(body).ok()?;
+                l.at = l.at.min(now());
+                l.agents = l.agents.into_iter().take(LIVE_MAX).collect();
+                Some((who.to_string(), l))
+            })
+            .collect())
     }
 
     /// Swarm `id` as this clone last read it, without asking the remote.
@@ -1642,6 +1794,19 @@ fn task_closed(t: &Task) -> Error {
     )
 }
 
+/// `url` without a user name or token for http(s), which are nobody else's.
+fn without_login(url: &str) -> String {
+    if let Some((scheme, rest)) = url.split_once("://") {
+        if scheme.starts_with("http") {
+            let host = rest.split('/').next().unwrap_or_default();
+            if let Some(at) = host.rfind('@') {
+                return format!("{scheme}://{}", &rest[at + 1..]);
+            }
+        }
+    }
+    url.to_string()
+}
+
 /// Ids go into ref names and refspecs.
 fn check_id(id: &str) -> Result<()> {
     if !id.is_empty() && id.len() <= 40 && id.chars().all(|c| c.is_ascii_alphanumeric()) {
@@ -1802,6 +1967,39 @@ mod tests {
 
     fn code<T: std::fmt::Debug>(r: Result<T>) -> &'static str {
         r.unwrap_err().code()
+    }
+
+    #[test]
+    fn an_invite_holds_no_token() {
+        assert_eq!(
+            without_login("https://me:ghp_x@github.com/o/r.git"),
+            "https://github.com/o/r.git"
+        );
+        assert_eq!(
+            without_login("git@github.com:o/r.git"),
+            "git@github.com:o/r.git"
+        );
+        let f = team(1);
+        let b = Board::open(&f.clones[0]).unwrap();
+        let s = b.start("Move billing", vec![], false).unwrap();
+        let url = "https://me:ghp_x@github.com/o/r.git";
+        git(&f.clones[0], &["remote", "set-url", "origin", url]);
+        let text = b.invite(&s);
+        assert!(!text.contains("ghp_x"), "{text}");
+        assert!(text.contains("git clone https://github.com/o/r.git && cd r\n"));
+        assert!(!text.contains(REMOTE_CONFIG), "{text}");
+        assert_eq!(b.web().as_deref(), Some("https://github.com/o/r"));
+        git(
+            &f.clones[0],
+            &[
+                "config",
+                REMOTE_CONFIG,
+                "https://x:tok@github.com/o/private",
+            ],
+        );
+        let text = Board::open(&f.clones[0]).unwrap().invite(&s);
+        assert!(!text.contains("tok"), "{text}");
+        assert!(text.contains("git config agentvc.swarm-remote https://github.com/o/private\n"));
     }
 
     #[test]

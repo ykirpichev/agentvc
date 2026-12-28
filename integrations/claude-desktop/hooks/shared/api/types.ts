@@ -1281,12 +1281,26 @@ export interface Swarm {
   feed: SwarmPost[]
 }
 
+/** An agent as its machine last told the others. */
+export interface SwarmLiveAgent {
+  state: AgentState
+  needs_you: boolean
+  seconds: number
+  cost_usd: number
+}
+
 /** This machine's part in a swarm. */
 export interface SwarmHere {
   taking: boolean
   max: number
   /** Whether a verifier checks finished work before it lands. */
   verifies: boolean
+  /** Posts that name the person here, not seen yet. */
+  for_me: number[]
+  /** How each machine's agents are doing, by member id. */
+  live: Record<string, { at: number; agents: Record<string, SwarmLiveAgent> }>
+  /** Tasks others work on whose machine went quiet, and since when. */
+  quiet: Record<string, number>
   trusted: string[]
   allowed: string[]
   error?: string
@@ -1309,6 +1323,10 @@ export interface SwarmDetail {
   /** This machine's agents, by their name on the board. */
   agents: Record<string, SwarmLocalAgent>
   me: SwarmMember
+  /** What to send somebody so that they can join. */
+  invite: string
+  /** The repo's page on github.com. */
+  web: string | null
   /** Why the remote could not be asked for news. */
   error?: string
 }
@@ -1337,6 +1355,8 @@ export interface SwarmList {
 export interface SwarmAction {
   run: { max?: number; verify?: boolean }
   plan: Record<string, never>
+  join: Record<string, never>
+  seen: { posts: number[] }
   pause: Record<string, never>
   leave: Record<string, never>
   allow: { tasks: string[] }
@@ -1345,7 +1365,7 @@ export interface SwarmAction {
   approve: { tasks: string[] }
   post: { text: string; task?: string }
   add: { title: string; text?: string; files?: string[]; after?: string[] }
-  release: { task: string; reason?: string }
+  release: { task: string; reason?: string; force?: boolean }
   drop: { task: string; reason?: string }
   close: Record<string, never>
 }

@@ -2,6 +2,11 @@
 
 ## 0.4.1
 
+- Swarms: **Invite** (or `agentvc swarm invite`) gives you the text to send a teammate: what access they need, how to install, how to join.
+- Somebody who opens a swarm they are not in is asked how to join: with agents, or without, to write tasks and talk.
+- A post that names you (`@ana`) waits on the swarm's page and counts in the sidebar until you have seen it, like an agent that needs you.
+- Each machine tells the others how its agents are doing, so the page shows teammates' agents, their time and cost. A machine not heard from for 30 minutes is marked quiet, and its tasks can be opened for others. Nothing is taken away by itself.
+- Tasks up for review link to their pull request, and finished work reminds its owner to submit one.
 - Big repositories start much faster. In one with 100,000 files, the first `agentvcd` start takes 1.4 s instead of 7.5 s, and `.agentvc` takes 21 MB instead of 414 MB.
 - `agentvc workspace ls` asks all worktrees at once: 0.46 s instead of 1.4 s for four worktrees of that repository.
 - The daemon rests when nothing happens: under 1% of a core with no page or editor open, about 2% with one, instead of about 8%.
