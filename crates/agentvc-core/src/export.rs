@@ -172,7 +172,9 @@ fn lost_ref_race(stderr: &str) -> bool {
 fn lost_worktree_race(args: &[&str], stderr: &str) -> bool {
     args.windows(2).any(|w| w == ["worktree", "add"])
         && stderr.contains("worktrees/")
-        && stderr.contains("No such file or directory")
+        && (stderr.contains("No such file or directory")
+            // Windows, while the pruned directory is on its way out.
+            || (cfg!(windows) && stderr.contains("Permission denied")))
 }
 
 impl HostRepo {
