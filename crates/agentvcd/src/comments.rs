@@ -357,8 +357,11 @@ pub(crate) fn spawn_poller(state: AppState, dir: PathBuf, every: Duration) {
             .ok()
             .flatten();
         let mut since = agentvc_core::space::now();
+        let mut tick = tokio::time::interval(every);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut skipped = 0;
         loop {
-            tokio::time::sleep(every).await;
+            state.poll_due(&mut tick, &mut skipped).await;
             let d = dir.clone();
             let Ok(now) = tokio::task::spawn_blocking(move || comments::fingerprint(&d)).await
             else {

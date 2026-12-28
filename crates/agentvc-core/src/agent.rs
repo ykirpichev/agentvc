@@ -1172,9 +1172,7 @@ pub fn config_value(w: &Window, key: &str) -> Option<String> {
 }
 
 fn config(w: &Window, key: &str) -> Option<String> {
-    w.repo
-        .git(&["config", "--get", key], None)
-        .ok()
+    w.ask_config(&["config", "--get", key])
         .filter(|s| !s.is_empty())
 }
 

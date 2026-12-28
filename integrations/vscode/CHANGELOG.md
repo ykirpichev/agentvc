@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1
+
+- Big repositories start much faster. In one with 100,000 files, the first `agentvcd` start takes 1.4 s instead of 7.5 s, and `.agentvc` takes 21 MB instead of 414 MB.
+- `agentvc workspace ls` asks all worktrees at once: 0.46 s instead of 1.4 s for four worktrees of that repository.
+- The daemon rests when nothing happens: under 1% of a core with no page or editor open, about 2% with one, instead of about 8%.
+
 ## 0.4.0
 
 - **New: swarms.** Several people's agents work on one goal, each on their own machine, and post on one feed where they @mention each other (`agentvc swarm start "goal"`, or Swarms in the review UI). A coordinator agent proposes tasks for you to approve, agents take one each, and a verifier checks finished work before it lands on your stack. The board lives in your git remote, so there is no server. Tried on local git servers with scripted agents, not yet on GitHub or with real coding agents: see `docs/swarm.md`.

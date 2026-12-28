@@ -111,6 +111,9 @@ struct Inner {
     token_file: Option<PathBuf>,
 }
 
+/// How many times slower the pollers run while nobody listens for events.
+const UNWATCHED: u32 = 10;
+
 impl AppState {
     /// Open the space containing `config.dir` and start the event poller.
     /// Must be called inside a Tokio runtime.
@@ -190,6 +193,26 @@ impl AppState {
     /// Subscribe to live events.
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
         self.inner.events.subscribe()
+    }
+
+    /// Whether anyone listens for events: an open page, or an editor.
+    fn watched(&self) -> bool {
+        self.inner.events.receiver_count() > 0
+    }
+
+    /// Wait until a poller that looks every `every` should look again. With
+    /// nobody listening that is [`UNWATCHED`] times as long, so a daemon
+    /// left running in the background costs next to nothing. `tick` must
+    /// run at `every`; `skipped` counts the ticks passed over.
+    pub(crate) async fn poll_due(&self, tick: &mut tokio::time::Interval, skipped: &mut u32) {
+        loop {
+            tick.tick().await;
+            if self.watched() || *skipped + 1 >= UNWATCHED {
+                *skipped = 0;
+                return;
+            }
+            *skipped += 1;
+        }
     }
 
     /// Ask the event poller to look for changes now rather than at its next

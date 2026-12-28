@@ -448,9 +448,10 @@ pub(crate) fn spawn_poller(state: AppState, dir: PathBuf, every: Duration) {
         };
         let mut tick = tokio::time::interval(every);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut skipped = 0;
         loop {
             tokio::select! {
-                _ = tick.tick() => {}
+                _ = state.poll_due(&mut tick, &mut skipped) => {}
                 _ = state.agents_poked() => {}
             }
             let d = dir.clone();

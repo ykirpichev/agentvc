@@ -249,9 +249,10 @@ pub(crate) fn spawn_poller(state: AppState, dir: PathBuf, every: Duration) {
         let Ok(Ok(mut last)) = probe else { return };
         let mut tick = tokio::time::interval(every);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut skipped = 0;
         loop {
             tokio::select! {
-                _ = tick.tick() => {}
+                _ = state.poll_due(&mut tick, &mut skipped) => {}
                 _ = state.workspaces_poked() => {}
             }
             let d = dir.clone();
