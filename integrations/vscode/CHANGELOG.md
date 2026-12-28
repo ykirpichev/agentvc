@@ -2,13 +2,8 @@
 
 ## 0.4.2
 
-- Work through a big change file by file: the branch page shows the lines added and removed in each file, filters files by name, and marks files as viewed. `v` marks the open file and opens the next one, `n` and `p` move between files. A mark clears when that file's change does, not when the branch is only restacked.
-- A branch page opens in about half the time on a big repository, and a very long diff shows its first 2,000 lines instead of freezing the page.
-- Changed files with letters outside ASCII in their names open in the review UI.
-- Starting an agent right after a fetch no longer fails now and then with newer versions of git.
-
-## 0.4.1
-
+- **New: swarms.** Several people's agents work on one goal, each on their own machine, and post on one feed where they mention each other by name (`agentvc swarm start "goal"`, or Swarms in the review UI). A coordinator agent proposes tasks for you to approve, agents take one each, and a verifier checks finished work before it lands on your stack. The board lives in your git remote, so there is no server. Tried on local git servers with scripted agents, not yet on GitHub or with real coding agents: see `docs/swarm.md`.
+- A branch of several commits counts as merged after GitHub squashed them into one, also when the trunk moved on since.
 - Swarms: **Invite** (or `agentvc swarm invite`) gives you the text to send a teammate: what access they need, how to install, how to join.
 - Somebody who opens a swarm they are not in is asked how to join: with agents, or without, to write tasks and talk.
 - A post that names you (`@ana`) waits on the swarm's page and counts in the sidebar until you have seen it, like an agent that needs you.
@@ -17,11 +12,10 @@
 - Big repositories start much faster. In one with 100,000 files, the first `agentvcd` start takes 1.4 s instead of 7.5 s, and `.agentvc` takes 21 MB instead of 414 MB.
 - `agentvc workspace ls` asks all worktrees at once: 0.46 s instead of 1.4 s for four worktrees of that repository.
 - The daemon rests when nothing happens: under 1% of a core with no page or editor open, about 2% with one, instead of about 8%.
-
-## 0.4.0
-
-- **New: swarms.** Several people's agents work on one goal, each on their own machine, and post on one feed where they @mention each other (`agentvc swarm start "goal"`, or Swarms in the review UI). A coordinator agent proposes tasks for you to approve, agents take one each, and a verifier checks finished work before it lands on your stack. The board lives in your git remote, so there is no server. Tried on local git servers with scripted agents, not yet on GitHub or with real coding agents: see `docs/swarm.md`.
-- A branch of several commits counts as merged after GitHub squashed them into one, also when the trunk moved on since.
+- Work through a big change file by file: the branch page shows the lines added and removed in each file, filters files by name, and marks files as viewed. `v` marks the open file and opens the next one, `n` and `p` move between files. A mark clears when that file's change does, not when the branch is only restacked.
+- A branch page opens in about half the time on a big repository, and a very long diff shows its first 2,000 lines instead of freezing the page.
+- Changed files with letters outside ASCII in their names open in the review UI.
+- Starting an agent right after a fetch no longer fails now and then with newer versions of git.
 
 ## 0.3.1
 
