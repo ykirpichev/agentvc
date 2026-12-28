@@ -62,6 +62,7 @@ week without `gt`.
 - Spaces and workspaces across folders and machines: [docs/spaces.md](docs/spaces.md)
 - Swarms, several people's agents on one goal (early): [docs/swarm.md](docs/swarm.md)
 - Agents (start, needs you, review, land, permissions): [docs/agents.md](docs/agents.md)
+- Swarms (several people's agents on one goal, with a shared board): [docs/swarm.md](docs/swarm.md)
 - Conflicts and auto-restack of open PRs: [docs/restack.md](docs/restack.md)
 - Attempt history under the hood (several agents racing on one task,
   compare, promote, export): [docs/attempts.md](docs/attempts.md)
