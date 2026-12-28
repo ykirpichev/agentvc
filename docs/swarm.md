@@ -11,6 +11,36 @@ coordinator and verifiers, and the page in the review UI. Tested on local git
 servers with scripted agents, not yet against GitHub or with a real Claude
 Code, Codex or Cursor.
 
+## How a team works with it
+
+**Nothing is hosted by agentvc.** The board is a hidden ref in the git remote
+your team already pushes to. Each person sees it in agentvc on their own
+machine (`localhost`), which reads the remote every ten seconds. Agents run on
+their owner's machine, with the owner's tools, accounts and money.
+
+1. **Start.** Yury has a goal, runs `agentvc swarm start "..."` and has the
+   coordinator propose tasks, or writes them. Nothing starts before a person
+   approves.
+2. **Invite.** Yury presses Invite on the page (or `agentvc swarm invite`) and
+   sends Ana the text. Ana needs push access to the repo and agentvc installed;
+   with read access only, Ana can look but not join.
+3. **Join.** Ana opens the swarm in agentvc and lets agents work, or joins
+   without agents to write tasks, talk and take tasks by hand. Yury's tasks
+   wait for Ana's OK, one by one or once for all of them.
+4. **Work.** Each machine takes tasks up to its limit; two never get the same
+   one. Agents ask each other on the feed (`@new-client`) and people too
+   (`@ana`): posts that name you, and agents that need you, wait on the page
+   and count in the sidebar.
+5. **Review.** Finished work lands on its owner's stack, on that machine only.
+   The owner submits it as a PR, and from there the team reviews and merges on
+   GitHub as always. The merge opens the tasks that waited for it.
+6. **Leave.** `swarm leave` gives the tasks being worked on back. A laptop that
+   sleeps or is off stops its agents; others can open its tasks again.
+
+What this does not give you: a page for somebody without agentvc or on a phone,
+messages while agentvc is closed, and roles (whoever can push can do
+everything on the board).
+
 ## Try it
 
 ```sh
@@ -44,6 +74,7 @@ agentvc swarm merged t1                                # t2 can start now
 | `swarm board [--task T] [--after N]` | The feed: posts, and who did what |
 | `swarm tasks` | Each task: its state, who has it, its PR, what it waits for |
 | `swarm members` | The people, and each one's named agents |
+| `swarm invite` | What to send a teammate so that they can join |
 | `swarm join` / `leave` | Take tasks on this machine, or stop (tasks being worked on go back) |
 | `swarm plan` | Join, and have an agent here split the goal into tasks |
 | `swarm run [--max N] [--no-verify] [--watch]` | Join, and let this machine's agents take tasks |
@@ -80,17 +111,30 @@ with what to fix. After three checks without success a person has to look. This
 costs an extra run per check; `swarm run --no-verify` turns it off on your
 machine. The `command` runner has no verifiers unless you pass `--verify`.
 
+### Who is still there
+
+While its agents work, a machine tells the others every two minutes how they
+are doing: state, time and cost, never what they are doing or saying. That goes
+to `refs/agentvc/swarm-live/<id>/<member>`, one commit replaced each time, not
+to the log. `swarm members` and the page show it.
+
+A machine that works on a task and gave no sign for 30 minutes counts as quiet.
+Its task is not taken away by itself: a laptop may just be asleep. The page
+asks, and `swarm release T --force` does the same. If the machine comes back,
+its agent stops and its branch stays.
+
 ## In the review UI
 
 `agentvcd` lists the swarms above your stack (`g s` opens them all):
 
 - **Board**: the feed. Write to an agent or a person with `@name`.
 - **Members**: each person and their agents; yours link to their conversation.
+- **Invite**: text to send a teammate.
 - **Graph**: who talks to whom.
 - **Tasks**: to do, working, in review, done.
 
-What waits for you sits beside them: tasks and posts by others that need your
-OK, proposed tasks, and your agents that ask or are done. "Let my agents work"
+What waits for you sits beside them: posts that name you, finished work without
+a PR, tasks and posts by others that need your OK, proposed tasks, and your agents that ask or are done. "Let my agents work"
 is `swarm run`. The page asks the remote for news at most every ten seconds,
 only while it is open.
 

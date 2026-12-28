@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use agentvc_core::space::now;
-use agentvc_core::swarm::{handle, Board, NewTask, Post, Swarm, Task, TaskState};
+use agentvc_core::swarm::{handle, Board, LiveAgent, NewTask, Post, Swarm, Task, TaskState};
 use agentvc_core::swarm_run::{self, Status};
 use clap::{Args, Subcommand};
 use serde_json::{json, Value};
@@ -54,6 +54,11 @@ pub enum SwarmCmd {
     },
     /// Its people and their agents.
     Members {
+        #[command(flatten)]
+        which: Which,
+    },
+    /// What to send somebody so that they can join.
+    Invite {
         #[command(flatten)]
         which: Which,
     },
@@ -326,6 +331,7 @@ pub fn run(cwd: &Path, c: SwarmCmd) -> anyhow::Result<(Value, String)> {
         }
         SwarmCmd::Members { which } => {
             let s = b.load(&id(which)?)?;
+            let live = b.live(&s.id)?;
             let mut text = String::new();
             for p in &s.members {
                 text += &format!(
@@ -348,10 +354,17 @@ pub fn run(cwd: &Path, c: SwarmCmd) -> anyhow::Result<(Value, String)> {
                     about.extend(a.task.as_deref());
                     about.extend(a.runner.as_deref());
                     about.extend(a.model.as_deref());
-                    text += &format!("  @{}  {}\n", a.name, about.join("  "));
+                    let now = live.get(&p.member.id).and_then(|l| l.agents.get(&a.name));
+                    let now = now.map(live_words).unwrap_or_default();
+                    text += &format!("  @{}  {}{now}\n", a.name, about.join("  "));
                 }
             }
-            done(s, text)
+            Ok((json!({ "swarm": s, "live": live, "me": b.me }), text))
+        }
+        SwarmCmd::Invite { which } => {
+            let s = b.load(&id(which)?)?;
+            let text = b.invite(&s);
+            Ok((json!({ "swarm": s, "invite": text, "me": b.me }), text))
         }
         SwarmCmd::Join { which } => {
             let s = b.join(&id(which)?)?;
@@ -649,6 +662,18 @@ fn status_text(s: &Swarm, st: &Status) -> String {
             t.id
         );
     }
+    for p in s.feed.iter().filter(|p| st.for_me.contains(&p.n)) {
+        text += "  for you: ";
+        text += &post_line(p);
+    }
+    for (t, since) in &st.quiet {
+        let who = s.task(t).ok().and_then(|t| t.owner.as_ref());
+        text += &format!(
+            "  {t}: nothing heard from {}'s machine for {} min (`agentvc swarm release {t} --force` lets others take it)\n",
+            who.map(|o| handle(&o.name)).unwrap_or_default(),
+            (agentvc_core::space::now() - since) / 60
+        );
+    }
     for p in s.feed.iter().filter(|p| st.held_posts.contains(&p.n)) {
         text += &format!(
             "  held back from your agents: #{} by {}: {} (`agentvc swarm pass {}`)\n",
@@ -657,6 +682,21 @@ fn status_text(s: &Swarm, st: &Status) -> String {
             first_line(&p.text),
             p.n
         );
+    }
+    text
+}
+
+fn live_words(a: &LiveAgent) -> String {
+    let state = serde_json::to_value(a.state).expect("serializes");
+    let mut text = format!("  {}", state.as_str().unwrap_or_default().replace('_', " "));
+    if a.needs_you {
+        text += ", needs its person";
+    }
+    if a.seconds >= 60 {
+        text += &format!(", {} min", a.seconds / 60);
+    }
+    if a.cost_usd > 0.0 {
+        text += &format!(", ${:.2}", a.cost_usd);
     }
     text
 }

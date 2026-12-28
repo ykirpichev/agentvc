@@ -13,6 +13,7 @@
 //! What agents say to their person stays on the machine. The board only
 //! gets what they post and short notes on where their task stands.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -24,7 +25,7 @@ use crate::error::{Error, IoContext, Result};
 use crate::filelock;
 use crate::space::now;
 use crate::stack::Window;
-use crate::swarm::{handle, Board, Post, Role, Swarm, Task, TaskState};
+use crate::swarm::{handle, Board, Live, LiveAgent, Post, Role, Swarm, Task, TaskState};
 
 /// Tasks worked on here at once when `swarm run` does not say.
 pub const DEFAULT_MAX: usize = 2;
@@ -33,6 +34,14 @@ pub const DEFAULT_MAX: usize = 2;
 const MAX_WAKES: u32 = 30;
 /// How often the trunk is fetched to see what was merged.
 const TRUNK_EVERY: i64 = 60;
+/// Seconds between a machine's signs of life: when something changed, while
+/// an agent works, and while all of them wait. GitHub asks for no more than
+/// 6 pushes a minute per repository, from everyone together.
+const LIVE_SOON: i64 = 30;
+const LIVE_EVERY: i64 = 120;
+const LIVE_IDLE: i64 = 600;
+/// A machine silent for this long, some missed signs, counts as quiet.
+const QUIET_AFTER: i64 = 1800;
 /// How often one task's work goes back from its verifier before a person
 /// has to look.
 const MAX_CHECKS: u32 = 3;
@@ -195,6 +204,12 @@ pub struct Here {
     pub error: Option<String>,
     #[serde(default)]
     pub trunk_at: i64,
+    /// The last post the person here has seen, of those that name them.
+    #[serde(default)]
+    pub seen_by_me: usize,
+    /// What this machine last told the others about its agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said_live: Option<Live>,
 }
 
 impl Here {
@@ -203,6 +218,15 @@ impl Here {
         Ok(match self.verify {
             Some(v) => v,
             None => agent::runs_with(&self.workspace)?.0 != "command",
+        })
+    }
+
+    /// The agents here that are not done, verifiers too: name and id.
+    fn names(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.agents.iter().filter(|m| !m.done).flat_map(|m| {
+            let check = m.check.as_ref().filter(|c| !c.gone);
+            std::iter::once((m.name.as_str(), m.agent.as_str()))
+                .chain(check.map(|c| (c.name.as_str(), c.agent.as_str())))
         })
     }
 
@@ -221,6 +245,8 @@ impl Here {
             starting: None,
             error: None,
             trunk_at: 0,
+            seen_by_me: 0,
+            said_live: None,
         }
     }
 
@@ -408,6 +434,11 @@ pub fn pass_on(cwd: &Path, s: &Swarm, posts: &[usize], on: bool) -> Result<()> {
         from.retain(|n| !posts.contains(n));
         to.extend(posts);
     })
+}
+
+/// The person here has seen the posts up to `post`.
+pub fn seen(cwd: &Path, id: &str, post: usize) -> Result<()> {
+    change(cwd, id, |h| h.seen_by_me = h.seen_by_me.max(post))
 }
 
 /// Let tasks and posts of `who` (a name or member id) reach agents here
@@ -736,10 +767,61 @@ impl Round<'_> {
                 failed.get_or_insert(e);
             }
         }
-        if self.here()?.taking {
-            self.take()?;
-        }
+        let took = if self.here()?.taking {
+            self.take()
+        } else {
+            Ok(())
+        };
+        // Nice to have: a remote that refuses it does not stop the work.
+        let _ = self.say_live();
+        took?;
         failed.map_or(Ok(()), Err)
+    }
+
+    /// Tell the others how the agents here are doing, and with that that
+    /// this machine is there.
+    fn say_live(&self) -> Result<()> {
+        let h = self.here()?;
+        let was = h.said_live.clone().unwrap_or_default();
+        let open: Vec<(&str, &str)> = h.names().collect();
+        // Finished ones too: their time and cost count.
+        let agents: BTreeMap<String, LiveAgent> = agent::list(&h.workspace, true)?
+            .agents
+            .iter()
+            .filter_map(|a| Some((a, a.swarm.as_ref().filter(|l| l.swarm == self.id)?)))
+            .map(|(a, l)| {
+                let on = open.contains(&(l.name.as_str(), a.id.as_str()));
+                let live = LiveAgent {
+                    state: a.state,
+                    needs_you: on && a.compute_urgency().is_some(),
+                    seconds: a.seconds,
+                    cost_usd: a.cost_usd,
+                };
+                (l.name.clone(), live)
+            })
+            .collect();
+        let busy = agents.values().any(|a| a.state.is_active());
+        let states = |l: &BTreeMap<String, LiveAgent>| -> Vec<(String, AgentState, bool)> {
+            l.iter()
+                .map(|(n, a)| (n.clone(), a.state, a.needs_you))
+                .collect()
+        };
+        let every = if states(&agents) != states(&was.agents) {
+            LIVE_SOON
+        } else if open.is_empty() {
+            return Ok(());
+        } else if busy {
+            LIVE_EVERY
+        } else {
+            LIVE_IDLE
+        };
+        if now() - was.at < every {
+            return Ok(());
+        }
+        let live = Live { at: now(), agents };
+        // Noted first: a remote that refuses is not asked every round.
+        change(self.cwd, &self.id, |h| h.said_live = Some(live.clone()))?;
+        self.b.say_live(&self.id, &live)
     }
 
     /// Bring one agent and its task on the board together.
@@ -1231,6 +1313,33 @@ pub struct Status {
     pub needs_ok: Vec<String>,
     /// Posts for agents here from people not trusted, by number.
     pub held_posts: Vec<usize>,
+    /// Posts that name the person here, not seen yet, by number.
+    pub for_me: Vec<usize>,
+    /// How each machine's agents are doing, by member id.
+    pub live: BTreeMap<String, Live>,
+    /// Tasks others are working on whose machine went quiet: since when.
+    pub quiet: BTreeMap<String, i64>,
+}
+
+/// When `t`'s machine last gave a sign of life, if that is long ago.
+fn quiet_since(s: &Swarm, live: &BTreeMap<String, Live>, me: &str, t: &Task) -> Option<i64> {
+    let owner = t.owner.as_ref().filter(|o| o.id != me)?;
+    // A person who took it by hand has no agent to give signs.
+    let agent = s
+        .agents
+        .iter()
+        .any(|a| !a.retired && a.task.as_ref() == Some(&t.id) && a.owner.id == owner.id);
+    if t.state != TaskState::Working || !agent {
+        return None;
+    }
+    let posted = s.feed.iter().rev().find(|p| p.member == owner.id);
+    let last = [
+        t.claimed_at,
+        posted.map(|p| p.at),
+        live.get(&owner.id).map(|l| l.at),
+    ];
+    let last = last.into_iter().flatten().max()?;
+    (now() - last >= QUIET_AFTER).then_some(last)
 }
 
 pub fn status(b: &Board, cwd: &Path, s: &Swarm) -> Result<Status> {
@@ -1244,7 +1353,26 @@ pub fn status(b: &Board, cwd: &Path, s: &Swarm) -> Result<Status> {
         .collect();
     held.sort_unstable();
     held.dedup();
+    let live = b.live(&s.id)?;
+    let my_name = handle(&b.me.name).to_lowercase();
+    let joined = s.members.iter().find(|p| p.member.id == b.me.id);
+    let for_me = s
+        .feed
+        .iter()
+        .filter(|p| p.kind == "posted" && p.n > h.seen_by_me)
+        .filter(|p| joined.is_some_and(|m| m.active && p.at >= m.joined_at))
+        .filter(|p| p.member != b.me.id || p.agent.is_some())
+        .filter(|p| p.to.iter().any(|t| t.to_lowercase() == my_name))
+        .map(|p| p.n)
+        .collect();
     Ok(Status {
+        for_me,
+        quiet: s
+            .tasks
+            .iter()
+            .filter_map(|t| Some((t.id.clone(), quiet_since(s, &live, &b.me.id, t)?)))
+            .collect(),
+        live,
         verifies: h.verifies()?,
         needs_ok: s
             .tasks
@@ -1255,4 +1383,83 @@ pub fn status(b: &Board, cwd: &Path, s: &Swarm) -> Result<Status> {
         held_posts: held,
         here: h,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::swarm::NewTask;
+    use std::process::Command;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let ok = Command::new("git").arg("-C").arg(dir).args(args).status();
+        assert!(ok.unwrap().success(), "git {args:?}");
+    }
+
+    #[test]
+    fn machines_show_signs_of_life() {
+        let tmp = crate::testutil::tempdir();
+        let root = tmp.path();
+        git(root, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+        let open = |n: &str| {
+            git(root, &["clone", "-q", "origin.git", n]);
+            git(&root.join(n), &["config", "user.name", n]);
+            Board::open(&root.join(n)).unwrap()
+        };
+        let (a, b) = (open("a"), open("b"));
+        let task = |t: &str| NewTask {
+            title: t.into(),
+            ..Default::default()
+        };
+        let id = a
+            .start("Goal", vec![task("one"), task("two")], false)
+            .unwrap()
+            .id;
+        b.join(&id).unwrap();
+        b.claim(&id, Some("t1"), false).unwrap();
+        b.claim(&id, Some("t2"), false).unwrap();
+        // An agent has t1; its person took t2 by hand.
+        b.add_agent(&id, "one", Role::Worker, Some("t1"), None, None)
+            .unwrap();
+
+        let v = a.version().unwrap();
+        let mut live = Live {
+            at: now() + 9999,
+            agents: BTreeMap::new(),
+        };
+        live.agents.insert(
+            "one".into(),
+            LiveAgent {
+                state: AgentState::Running,
+                needs_you: false,
+                seconds: 60,
+                cost_usd: 0.5,
+            },
+        );
+        b.say_live(&id, &live).unwrap();
+        b.say_live(&id, &live).unwrap();
+        assert!(a.refresh().unwrap());
+        assert_ne!(a.version().unwrap(), v);
+        assert_eq!(a.list(true).unwrap().len(), 1, "no swarm of its own");
+
+        let got = a.live(&id).unwrap();
+        assert_eq!(got[&b.me.id].agents, live.agents);
+        assert!(got[&b.me.id].at <= now(), "not from the future");
+
+        let mut s = a.load(&id).unwrap();
+        let quiet = |s: &Swarm, live: &BTreeMap<String, Live>, me: &str| -> Vec<String> {
+            let q = s
+                .tasks
+                .iter()
+                .filter(|t| quiet_since(s, live, me, t).is_some());
+            q.map(|t| t.id.clone()).collect()
+        };
+        assert!(quiet(&s, &got, &a.me.id).is_empty());
+        // Hours later on the board, with and without a sign of life.
+        s.feed.iter_mut().for_each(|p| p.at -= 9999);
+        s.tasks.iter_mut().for_each(|t| t.claimed_at = Some(1));
+        assert!(quiet(&s, &got, &a.me.id).is_empty());
+        assert_eq!(quiet(&s, &BTreeMap::new(), &a.me.id), ["t1"]);
+        assert!(quiet(&s, &BTreeMap::new(), &b.me.id).is_empty());
+    }
 }

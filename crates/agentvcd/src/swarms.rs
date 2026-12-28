@@ -3,14 +3,15 @@
 //!
 //! - `GET /api/swarms`: `{swarms, me, error?}`, newest first, as this clone
 //!   last read them; `error` says why the remote could not be asked.
-//! - `GET /api/swarms/{id}`: `{swarm, here, agents, me, error?}`; `agents` are
+//! - `GET /api/swarms/{id}`: `{swarm, here, agents, me, invite, web, error?}`; `agents` are
 //!   this machine's, by their name on the board.
 //! - `POST /api/swarms {goal, tasks?: [title], public?}`: `{swarm}`.
-//! - `POST /api/swarms/{id}/{action}`: `run {max?, verify?}`, `plan`, `pause`, `leave`,
+//! - `POST /api/swarms/{id}/{action}`: `run {max?, verify?}`, `plan`, `join`, `pause`, `leave`,
+//!   `seen {posts}`,
 //!   `allow {tasks}`, `trust {member, on?}`, `pass {posts, on?}`, `approve {tasks}`,
 //!   `post {text, task?}`, `add {title, text?, files?, after?}`,
-//!   `release {task, reason?}`, `drop {task, reason?}`, `close`. Taking a
-//!   task from somebody else is left to the command line's `--force`.
+//!   `release {task, reason?, force?}`, `drop {task, reason?}`, `close`.
+//!   `force` takes a task from somebody else, whose machine went quiet.
 //!
 //! Reads never wait for the network: they answer from the copy in this clone
 //! and have it brought up to date behind the scenes, at most every ten
@@ -49,6 +50,8 @@ const EVERY: Duration = Duration::from_secs(10);
 pub(crate) struct Look {
     at: Option<Instant>,
     error: Option<String>,
+    /// What was read when pages were last told of news.
+    told: String,
 }
 
 pub(crate) fn routes() -> Router<AppState> {
@@ -86,12 +89,25 @@ fn refresh(st: &AppState) -> Option<String> {
             let r = blocking(move || Board::open(&dir)?.refresh()).await;
             let error = r.as_ref().err().map(ApiError::message);
             let was = std::mem::replace(&mut look(&st).error, error.clone());
-            if matches!(r, Ok(true)) || was != error {
+            if was != error {
                 st.send(Event::SwarmsChanged);
             }
+            tell(&st).await;
         });
     }
     l.error.clone()
+}
+
+/// Tell open pages when this clone's copy changed since they last heard,
+/// whoever fetched it: a look, a round, or a command in a terminal.
+async fn tell(st: &AppState) {
+    let dir = st.workdir().to_path_buf();
+    let Ok(v) = blocking(move || Board::open(&dir)?.version()).await else {
+        return;
+    };
+    if std::mem::replace(&mut look(st).told, v.clone()) != v {
+        st.send(Event::SwarmsChanged);
+    }
 }
 
 #[derive(Serialize)]
@@ -141,10 +157,13 @@ async fn list(State(st): State<AppState>) -> ApiResult<ListResponse> {
                 working: of(TaskState::Working),
                 people: s.members.iter().filter(|p| p.active).count(),
                 joined: s.is_member(&b.me.id),
-                needs_you: if s.closed || !here.here.taking {
+                needs_you: if s.closed {
                     0
+                } else if !here.here.taking {
+                    here.for_me.len()
                 } else {
-                    here.needs_ok.len()
+                    here.for_me.len()
+                        + here.needs_ok.len()
                         + here.held_posts.len()
                         + agents.values().filter(|a| a.needs_you).count()
                 },
@@ -210,6 +229,10 @@ struct ShowResponse {
     here: Status,
     agents: BTreeMap<String, Local>,
     me: Member,
+    /// What to send somebody so that they can join.
+    invite: String,
+    /// The repo's page on github.com.
+    web: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
@@ -219,6 +242,8 @@ fn shown(dir: &std::path::Path, b: Board, s: Swarm) -> agentvc_core::Result<Show
     Ok(ShowResponse {
         agents: mine(dir, &here),
         here,
+        invite: b.invite(&s),
+        web: b.web(),
         swarm: s,
         me: b.me,
         error: None,
@@ -289,6 +314,7 @@ struct ActBody {
     files: Vec<String>,
     after: Vec<String>,
     reason: String,
+    force: bool,
 }
 
 fn missing(what: &str) -> ApiError {
@@ -314,6 +340,12 @@ async fn act(
     let f: Act = match action.as_str() {
         "run" => Box::new(move |b, dir, id| swarm_run::run(b, dir, id, a.max, a.verify).map(drop)),
         "plan" => Box::new(|b, dir, id| swarm_run::plan(b, dir, id, &agentvc_exe()).map(drop)),
+        "join" => Box::new(|b, _, id| b.join(id).map(drop)),
+        "seen" => {
+            let last = a.posts.iter().max().copied();
+            let last = last.ok_or_else(|| missing("list of posts"))?;
+            Box::new(move |_, dir, id| swarm_run::seen(dir, id, last))
+        }
         "pause" => Box::new(|_, dir, id| swarm_run::pause(dir, id)),
         "leave" => Box::new(|b, dir, id| {
             swarm_run::pause(dir, id)?;
@@ -355,7 +387,7 @@ async fn act(
         }),
         "release" => {
             let t = named()?;
-            Box::new(move |b, _, id| b.release(id, &t, &a.reason, false).map(drop))
+            Box::new(move |b, _, id| b.release(id, &t, &a.reason, a.force).map(drop))
         }
         "drop" => {
             let t = named()?;
@@ -401,6 +433,7 @@ pub(crate) fn spawn_rounds(state: AppState) {
                         state.poke_agents();
                         state.send(Event::SwarmsChanged);
                     }
+                    tell(&state).await;
                     EVERY
                 }
                 // Offline, or the remote refuses: ask less often.
