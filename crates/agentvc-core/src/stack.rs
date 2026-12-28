@@ -31,9 +31,11 @@
 //!   `git rebase` instead, for the editor's conflict UI; the next command
 //!   picks up where it stopped.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -867,6 +869,21 @@ fn find_open_pr(api: &Api, repo: &str, branch: &str) -> Result<Option<u64>> {
         .and_then(|v| v["number"].as_u64()))
 }
 
+/// How long [`Window::ask_config`] trusts an answer.
+const CONFIG_TTL: Duration = Duration::from_secs(30);
+
+/// Changes when a file is written or replaced; `None` when it is missing.
+type FileStamp = Option<(u64, std::time::SystemTime, u64)>;
+
+fn file_stamp(p: &Path) -> FileStamp {
+    let m = fs::metadata(p).ok()?;
+    #[cfg(unix)]
+    let ino = std::os::unix::fs::MetadataExt::ino(&m);
+    #[cfg(not(unix))]
+    let ino = 0;
+    Some((m.len(), m.modified().ok()?, ino))
+}
+
 impl Window {
     /// The worktree containing `cwd` and its stack (empty if none yet).
     pub fn open(cwd: &Path) -> Result<Window> {
@@ -918,6 +935,39 @@ impl Window {
             rules: Rules::new(),
             hand_off: false,
         })
+    }
+
+    /// The answer of a git command that only the configuration decides
+    /// (`config --get`, `remote get-url`), `None` when it fails. Kept until
+    /// the repository's config changes, and [`CONFIG_TTL`] at most, since the
+    /// user's own config counts too: `agentvcd` asks every second.
+    pub(crate) fn ask_config(&self, args: &[&str]) -> Option<String> {
+        type Key = (PathBuf, Vec<String>);
+        type Kept = (Instant, [FileStamp; 2], Option<String>);
+        static KEPT: Mutex<BTreeMap<Key, Kept>> = Mutex::new(BTreeMap::new());
+
+        let key = (
+            self.git_dir.clone(),
+            args.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+        );
+        // Before asking, so a change made meanwhile is seen next time.
+        let stamps = [
+            file_stamp(&self.common_dir.join("config")),
+            file_stamp(&self.git_dir.join("config.worktree")),
+        ];
+        if let Some((at, then, answer)) = KEPT.lock().expect("lock").get(&key) {
+            if *then == stamps && at.elapsed() < CONFIG_TTL {
+                return answer.clone();
+            }
+        }
+        let answer = self.repo.git(args, None).ok();
+        // `config --get` fails for a key that is not set, which is an answer.
+        if answer.is_some() || args[0] == "config" {
+            KEPT.lock()
+                .expect("lock")
+                .insert(key, (Instant::now(), stamps, answer.clone()));
+        }
+        answer
     }
 
     /// This worktree's directory.
@@ -1461,10 +1511,9 @@ impl Window {
     /// the main worktree first. Worktrees whose directory is gone are left
     /// out.
     pub(crate) fn worktrees(&self) -> Vec<(PathBuf, PathBuf)> {
+        // Only the first line is read: the main worktree, which stays put.
         let main_path = self
-            .repo
-            .git(&["worktree", "list", "--porcelain"], None)
-            .ok()
+            .ask_config(&["worktree", "list", "--porcelain"])
             .and_then(|o| {
                 o.lines()
                     .next()
@@ -5950,6 +5999,24 @@ mod tests {
         git(&f.w2, &["push", "-q", "origin", "release"]);
         let (t, _) = w.create(Some("hotfix"), None, false).unwrap();
         assert_eq!(t.parent, "release");
+    }
+
+    #[test]
+    fn a_kept_config_answer_follows_the_config() {
+        let f = setup();
+        let ask = || {
+            Window::open(&f.w1)
+                .unwrap()
+                .ask_config(&["config", "--get", "agentvc.x"])
+        };
+        assert_eq!(ask(), None);
+        for v in ["one", "two", "six"] {
+            git(&f.w1, &["config", "agentvc.x", v]);
+            assert_eq!(ask().as_deref(), Some(v));
+            assert_eq!(ask().as_deref(), Some(v));
+        }
+        git(&f.w1, &["config", "--unset", "agentvc.x"]);
+        assert_eq!(ask(), None);
     }
 
     #[test]
