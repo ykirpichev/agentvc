@@ -7,6 +7,7 @@ import { ref } from '../api/client'
 import type { Agent, ChangeKind, CommentThread, Ref } from '../api/types'
 import { joinPath, openInEditor } from '../core/editor'
 import type { PlanItem } from '../core/plan'
+import { useViewed } from '../core/viewed'
 import { plural } from '../lib/format'
 import { DiffView } from './DiffView'
 import { ReviewBar, ThreadList } from './Comments'
@@ -58,6 +59,8 @@ interface FileChange {
   kind: ChangeKind
   insertions?: number
   deletions?: number
+  /** Names this exact change; missing while the agent works. */
+  change?: string
 }
 
 /**
@@ -86,6 +89,8 @@ export function ChangesPanel({
 }) {
   const [filter, setFilter] = useState('')
   const target = `agent:${a.id}`
+  const { isViewed, mark } = useViewed(target)
+  const viewed = files.filter(isViewed).length
   // Its worktree as it is now while it works; its last commit after.
   const head: Ref | null = active ? (target as Ref) : a.result?.commit ? ref.git(a.result.commit) : null
   const local = a.state !== 'landed' && a.state !== 'discarded'
@@ -95,6 +100,11 @@ export function ChangesPanel({
     if (next.has(p)) next.delete(p)
     else next.add(p)
     setOpen(next)
+  }
+  // Marked viewed, it folds away.
+  const setViewed = (f: FileChange, on: boolean) => {
+    mark(f, on)
+    if (on === open.has(f.path)) toggle(f.path)
   }
   const allOpen = shown.length > 0 && shown.every((f) => open.has(f.path))
   return (
@@ -126,6 +136,7 @@ export function ChangesPanel({
                   <span className="ag-ins">+{a.result.insertions}</span> <span className="ag-del">−{a.result.deletions}</span>
                 </>
               ) : null}
+              {viewed > 0 && ` · ${viewed} viewed`}
             </span>
             {head && (
               <button
@@ -147,8 +158,9 @@ export function ChangesPanel({
           <div className="rv-files">
             {shown.map((f) => {
               const isOpen = open.has(f.path)
+              const done = isViewed(f)
               return (
-                <div key={f.path} className="rv-file" id={`agf-${f.path}`}>
+                <div key={f.path} className={`rv-file ${done ? 'bf-viewed' : ''}`} id={`agf-${f.path}`}>
                   <div className="ag-file-row">
                     <button type="button" className="rv-file-head" onClick={() => head && toggle(f.path)} disabled={!head} aria-expanded={isOpen}>
                       <span className="ag-caret">{head ? (isOpen ? '▾' : '▸') : ''}</span>
@@ -167,6 +179,11 @@ export function ChangesPanel({
                       <button type="button" className="st-link ag-file-open" onClick={() => openInEditor(joinPath(a.worktree, f.path))} title="Open the agent's copy in your editor">
                         Open
                       </button>
+                    )}
+                    {f.change && (
+                      <label className="bf-mark" title="Your own mark, kept in this browser until the agent changes this file again">
+                        <input type="checkbox" checked={done} onChange={(e) => setViewed(f, e.target.checked)} /> Viewed
+                      </label>
                     )}
                   </div>
                   {isOpen && head && (

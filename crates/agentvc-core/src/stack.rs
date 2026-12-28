@@ -7122,10 +7122,10 @@ mod tests {
         let mut w = Window::open(&f.w1).unwrap();
         fs::write(f.w1.join("low.txt"), "low\n").unwrap();
         w.create(Some("low"), Some("low"), true).unwrap();
-        fs::write(f.w1.join("high.txt"), "high\n").unwrap();
+        fs::write(f.w1.join("hïgh.txt"), "high\n").unwrap();
         w.create(Some("high"), Some("high"), true).unwrap();
         fs::write(f.w1.join("low.txt"), "low fixed\n").unwrap();
-        fs::write(f.w1.join("high.txt"), "high fixed\n").unwrap();
+        fs::write(f.w1.join("hïgh.txt"), "high fixed\n").unwrap();
         fs::write(f.w1.join("new.txt"), "new\n").unwrap();
         let r = w.absorb(true, false).unwrap();
         let mut got: Vec<_> = r
@@ -7137,13 +7137,13 @@ mod tests {
         assert_eq!(
             got,
             vec![
-                ("high".to_string(), vec!["high.txt".to_string()]),
+                ("high".to_string(), vec!["hïgh.txt".to_string()]),
                 ("low".to_string(), vec!["low.txt".to_string()])
             ]
         );
         assert_eq!(r.left, vec!["new.txt".to_string()]);
         assert_eq!(git(&f.w1, &["show", "low:low.txt"]), "low fixed");
-        assert_eq!(git(&f.w1, &["show", "high:high.txt"]), "high fixed");
+        assert_eq!(git(&f.w1, &["show", "high:hïgh.txt"]), "high fixed");
         assert_eq!(git(&f.w1, &["rev-list", "--count", "low..high"]), "1");
         assert_eq!(
             git(&f.w1, &["rev-list", "--count", "origin/main..low"]),

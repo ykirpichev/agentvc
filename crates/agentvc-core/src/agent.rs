@@ -501,6 +501,10 @@ pub struct FileKind {
     pub insertions: usize,
     #[serde(default)]
     pub deletions: usize,
+    /// Names this exact change (the blob ids before and after). None while
+    /// the agent works: its files have no ids until they are committed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<String>,
 }
 
 /// How the result went onto the stack.
@@ -4518,52 +4522,35 @@ fn changes_of(a: &Agent, live: bool) -> AgentResult {
         commit: head.clone().filter(|h| *h != a.start.commit),
         ..Default::default()
     };
-    let to: &[&str] = if live { &[] } else { &["HEAD"] };
-    // Lines per path, for each file in `changes`.
-    let mut per_file: std::collections::HashMap<String, (usize, usize)> = Default::default();
-    let numstat: Vec<&str> = ["diff", "--numstat", "--no-renames", &a.start.commit]
-        .into_iter()
-        .chain(to.iter().copied())
-        .collect();
-    if let Ok(out) = g.git(&numstat, None) {
-        for l in out.lines() {
-            let mut it = l.splitn(3, '\t');
-            let ins = it.next().and_then(|n| n.parse::<usize>().ok()).unwrap_or(0);
-            let del = it.next().and_then(|n| n.parse::<usize>().ok()).unwrap_or(0);
-            if let Some(p) = it.next() {
-                r.files += 1;
-                r.insertions += ins;
-                r.deletions += del;
-                r.paths.push(p.to_string());
-                per_file.insert(p.to_string(), (ins, del));
-            }
+    let tip = (!live).then_some("HEAD");
+    let mut seen = std::collections::HashSet::new();
+    for f in crate::workspace::changed_files(&g, &a.start.commit, tip).unwrap_or_default() {
+        use crate::snapshot::ChangeKind;
+        // A file in conflict is listed twice: unmerged, and as it is now.
+        if !seen.insert(f.path.clone()) {
+            continue;
         }
-    }
-    let names: Vec<&str> = ["diff", "--name-status", "--no-renames", &a.start.commit]
-        .into_iter()
-        .chain(to.iter().copied())
-        .collect();
-    if let Ok(out) = g.git(&names, None) {
-        for l in out.lines() {
-            if let Some((st, p)) = l.split_once('\t') {
-                let kind = match st {
-                    "A" => "added",
-                    "D" => "removed",
-                    _ => "modified",
-                };
-                let (insertions, deletions) = per_file.get(p).copied().unwrap_or((0, 0));
-                r.changes.push(FileKind {
-                    path: p.to_string(),
-                    kind: kind.into(),
-                    insertions,
-                    deletions,
-                });
+        let (insertions, deletions) = (f.insertions.unwrap_or(0), f.deletions.unwrap_or(0));
+        r.files += 1;
+        r.insertions += insertions;
+        r.deletions += deletions;
+        r.paths.push(f.path.clone());
+        r.changes.push(FileKind {
+            path: f.path,
+            kind: match f.kind {
+                ChangeKind::Added => "added",
+                ChangeKind::Removed => "removed",
+                _ => "modified",
             }
-        }
+            .into(),
+            insertions,
+            deletions,
+            change: (!live).then_some(f.change),
+        });
     }
     if live {
-        if let Ok(out) = g.git(&["ls-files", "--others", "--exclude-standard"], None) {
-            for p in out.lines().filter(|l| !l.is_empty()) {
+        if let Ok(out) = g.git_raw(&["ls-files", "--others", "--exclude-standard", "-z"]) {
+            for p in out.split('\0').filter(|l| !l.is_empty()) {
                 let lines = fs::read(a.worktree.join(p))
                     .map(|b| b.iter().filter(|c| **c == b'\n').count())
                     .unwrap_or(0);
@@ -4575,6 +4562,7 @@ fn changes_of(a: &Agent, live: bool) -> AgentResult {
                     kind: "added".into(),
                     insertions: lines,
                     deletions: 0,
+                    change: None,
                 });
             }
         }
@@ -6825,6 +6813,17 @@ mod tests {
             .map(|c| (c.path.as_str(), c.kind.as_str()))
             .collect();
         assert!(kinds.contains(&("new.txt", "added")) && kinds.contains(&("b.txt", "modified")));
+        assert!(r.changes.iter().all(|c| c.change.is_none()));
+        // Committed, each file's change has a name; paths stay as they are.
+        fs::write(a.worktree.join("naïve.txt"), "1\n").unwrap();
+        let live = changes_of(&a, true);
+        assert!(live.paths.contains(&"naïve.txt".to_string()), "{live:?}");
+        git(&a.worktree, &["add", "-A"]);
+        git(&a.worktree, &["commit", "-q", "-m", "work"]);
+        let done = changes_of(&a, false);
+        assert!(done.paths.contains(&"naïve.txt".to_string()), "{done:?}");
+        assert_eq!((done.files, done.insertions), (3, 5));
+        assert!(done.changes.iter().all(|c| c.change.is_some()));
         // Only the turn under way counts on read; the record is unchanged.
         assert_eq!(read_agent(&dir).unwrap().seconds, 10);
     }

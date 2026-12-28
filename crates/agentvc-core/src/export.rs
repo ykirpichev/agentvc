@@ -254,6 +254,9 @@ impl HostRepo {
         let mut cmd = Command::new("git");
         cmd.arg("-C")
             .arg(&self.workdir)
+            // Paths with letters outside ASCII as they are, not "\303\257":
+            // they are shown to people and opened as files.
+            .args(["-c", "core.quotePath=false"])
             .args(args)
             // Set when agentvc runs from a git hook (a view's post-commit);
             // they would point this command at the view's git directory.

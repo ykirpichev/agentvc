@@ -795,7 +795,7 @@ export interface Agent {
   last_step: string | null
   question: AgentQuestion | null
   tests: { command: string; exit_code: number | null; passed: boolean; tail: string[]; duration_ms: number } | null
-  result: { commit: string | null; files: number; insertions: number; deletions: number; paths: string[]; changes?: { path: string; kind: ChangeKind; insertions?: number; deletions?: number }[] } | null
+  result: { commit: string | null; files: number; insertions: number; deletions: number; paths: string[]; changes?: { path: string; kind: ChangeKind; insertions?: number; deletions?: number; change?: string }[] } | null
   error: string | null
   /** `automatic`: auto-land put it there when the agent finished. */
   landed: { outcome: 'applied' | 'queued'; request_id: string; branch: string; at: number; automatic?: boolean; from?: AgentState; head?: string } | null
