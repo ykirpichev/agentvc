@@ -87,39 +87,19 @@ jobs:
               rm -rf "$name"
             )
           done
+      # Use the packaged build before anything is published. On the machine
+      # that made it: a job of its own waits for a second Mac.
+      - name: Smoke test the package
+        run: |
+          name="agentvc-${VERSION_IN#v}-${{ matrix.target }}"
+          mkdir unpacked && cd unpacked
+          if [ "${{ runner.os }}" = Windows ]; then 7z x "../dist/$name.zip" >/dev/null; else tar xzf "../dist/$name.tar.gz"; fi
+          cd ..
+          SMOKE_UI=1 scripts/smoke.sh "unpacked/$name"
       - uses: actions/upload-artifact@v4
         with:
           name: bin-${{ matrix.target }}
           path: dist/*
-
-  # Use each platform's packaged build before anything is published.
-  smoke:
-    needs: [binaries]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: macos-latest, target: aarch64-apple-darwin }
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
-          - { os: windows-latest, target: x86_64-pc-windows-msvc }
-    runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: bin-${{ matrix.target }}
-          path: dist
-      - name: Unpack and use it
-        run: |
-          name="agentvc-${VERSION_IN#v}-${{ matrix.target }}"
-          cd dist
-          if [ "${{ runner.os }}" = Windows ]; then 7z x "$name.zip" >/dev/null; else tar xzf "$name.tar.gz"; fi
-          cd ..
-          SMOKE_UI=1 scripts/smoke.sh "dist/$name"
 
   vscode:
     runs-on: ubuntu-latest
@@ -171,7 +151,7 @@ jobs:
           path: dist/*
 
   release:
-    needs: [binaries, smoke, vscode, plugins]
+    needs: [binaries, vscode, plugins]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
