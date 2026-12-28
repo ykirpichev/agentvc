@@ -374,6 +374,8 @@ fn merge_commit(
         .arg("-C")
         .arg(&repo.workdir)
         .args([
+            "-c",
+            "core.quotePath=false",
             "merge-tree",
             "--write-tree",
             "--name-only",

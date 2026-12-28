@@ -1,4 +1,4 @@
-// Files a reviewer has marked as viewed, per branch, kept in this browser. A
+// Files a reviewer has marked as viewed, per branch or agent, kept in this browser. A
 // mark names the change it was made on (`old..new` blob ids), so it holds when
 // the branch is only restacked, and goes away when the file's change does.
 
