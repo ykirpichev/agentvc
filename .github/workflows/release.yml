@@ -37,8 +37,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-latest, target: aarch64-apple-darwin }
-          - { os: macos-latest, target: x86_64-apple-darwin }
+          # Both Mac builds in one job: GitHub often has no second Mac free,
+          # and gives up on a job that waited 15 minutes for one.
+          - { os: macos-latest, target: aarch64-apple-darwin, also: x86_64-apple-darwin }
           - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
           - { os: windows-latest, target: x86_64-pc-windows-msvc }
@@ -50,7 +51,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.target }}${{ matrix.also && format(',{0}', matrix.also) }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-${{ matrix.target }}
@@ -63,22 +64,29 @@ jobs:
         working-directory: ui
         run: npm ci && npm run build
       - name: Build agentvc and agentvcd
-        run: cargo build --release --locked --target ${{ matrix.target }} -p agentvc-cli -p agentvcd
+        run: |
+          for t in ${{ matrix.target }} ${{ matrix.also }}; do
+            cargo build --release --locked --target "$t" -p agentvc-cli -p agentvcd
+          done
       - name: Package
         run: |
           v="${VERSION_IN#v}"
-          name="agentvc-$v-${{ matrix.target }}"
-          mkdir -p "dist/$name"
           ext=""; [ "${{ runner.os }}" = Windows ] && ext=.exe
-          cp "target/${{ matrix.target }}/release/agentvc$ext" "target/${{ matrix.target }}/release/agentvcd$ext" "dist/$name/"
-          cp README.md LICENSE-MIT LICENSE-APACHE docs/install.md "dist/$name/"
-          cd dist
-          if [ "${{ runner.os }}" = Windows ]; then
-            7z a -tzip "$name.zip" "$name" >/dev/null
-          else
-            tar czf "$name.tar.gz" "$name"
-          fi
-          rm -rf "$name"
+          for t in ${{ matrix.target }} ${{ matrix.also }}; do
+            name="agentvc-$v-$t"
+            mkdir -p "dist/$name"
+            cp "target/$t/release/agentvc$ext" "target/$t/release/agentvcd$ext" "dist/$name/"
+            cp README.md LICENSE-MIT LICENSE-APACHE docs/install.md "dist/$name/"
+            (
+              cd dist
+              if [ "${{ runner.os }}" = Windows ]; then
+                7z a -tzip "$name.zip" "$name" >/dev/null
+              else
+                tar czf "$name.tar.gz" "$name"
+              fi
+              rm -rf "$name"
+            )
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: bin-${{ matrix.target }}

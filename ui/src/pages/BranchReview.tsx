@@ -3,7 +3,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useLocation, useParams } from 'react-router'
-import { api, ref } from '../api/client'
+import { api } from '../api/client'
 import { useLive } from '../api/live'
 import type { ConflictHunk, HunkTake, PrBrief, WorkspaceInfo, WsConflicts, WsOp } from '../api/types'
 import { useResource } from '../api/useResource'
@@ -12,7 +12,7 @@ import { BrowseCode } from '../components/BrowseCode'
 import { ErrorNote, Skeleton } from '../components/bits'
 import { Icon } from '../components/Icon'
 import { HunkList } from '../components/ConflictResolver'
-import { DiffView } from '../components/DiffView'
+import { BranchFiles } from '../components/BranchFiles'
 import { ShipBox } from '../components/ShipBox'
 import { ReviewBar, ThreadList } from '../components/Comments'
 import { scrollToThread, useGithubSync, useThreads } from '../core/comments'
@@ -25,7 +25,6 @@ import { agentLink, agentsOn, agentState, agentWorkingOn, resolverOf, resolvingW
 import { AgentSettingsForm, AgentsFrom, BranchConversation, StartAgent } from './Agents'
 import { ChecksPanel } from '../components/AgentPanels'
 import { branchLink, useGo } from '../core/links'
-import { joinPath } from '../core/editor'
 import { useReview } from './reviewContext'
 
 export function BranchReview() {
@@ -258,36 +257,7 @@ export function BranchReview() {
               />
             </div>
 
-            {d && d.files.length > 0 && (
-              <section>
-                <h2 className="rv-h2">
-                  Files <span className="muted">· {plural(d.files.length, 'file')}</span>
-                </h2>
-                <div className="rv-files">
-                  {d.files.map((f) => (
-                    <div key={f.path} className="rv-file">
-                      <button type="button" className="rv-file-head" onClick={() => setOpen((o) => (o === f.path ? null : f.path))}>
-                        <span className={`change change-${f.kind}`}>{f.kind}</span>
-                        <span className="mono">{f.path}</span>
-                        <FileComments n={threads.filter((t) => t.anchor?.path === f.path && t.state !== 'resolved').length} />
-                        <span className="muted">{open === f.path ? '▾' : '▸'}</span>
-                      </button>
-                      {open === f.path && (
-                        <DiffView
-                          base={ref.git(d.base)}
-                          head={ref.git(d.tip)}
-                          path={f.path}
-                          kind={f.kind}
-                          codeRef={readOnly ? undefined : `branch:${w.id}/${b.name}`}
-                          localFile={!readOnly && w.this_machine !== false && b.current ? joinPath(w.folder ?? w.path, f.path) : undefined}
-                          comments={{ target, threads, readOnly }}
-                        />
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </section>
-            )}
+            {d && d.files.length > 0 && <BranchFiles key={target} d={d} w={w} target={target} threads={threads} readOnly={readOnly} open={open} setOpen={setOpen} />}
 
             <section>
               <h2 className="rv-h2">
@@ -360,16 +330,6 @@ function BranchTabs({
         </button>
       ))}
     </div>
-  )
-}
-
-/** How many open threads a file has, beside its name. */
-function FileComments({ n }: { n: number }) {
-  if (n === 0) return null
-  return (
-    <span className="file-ncomments" title={`${n} open comment${n === 1 ? '' : 's'}`}>
-      <Icon name="comment" size={12} /> {n}
-    </span>
   )
 }
 

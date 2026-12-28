@@ -732,7 +732,8 @@ export interface BranchDetail {
   tip: string
   current: boolean
   commits: { commit: string; subject: string; author: string; time: number }[]
-  files: { path: string; kind: ChangeKind }[]
+  /** `change` names the file's exact change (blob ids); no counts for binaries. */
+  files: { path: string; kind: ChangeKind; insertions?: number; deletions?: number; change?: string }[]
 }
 
 // ---- agents (crates/agentvcd/src/agents.rs) ---------------------------------
