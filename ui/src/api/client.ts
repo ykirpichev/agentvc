@@ -78,8 +78,19 @@ export class ApiError extends Error {
 async function get<T>(path: string, params?: Record<string, string | undefined>): Promise<T> {
   const qs = new URLSearchParams()
   for (const [k, v] of Object.entries(params ?? {})) if (v !== undefined) qs.set(k, v)
-  return request<T>(`${apiUrl(path)}${qs.size ? `?${qs}` : ''}`)
+  const url = `${apiUrl(path)}${qs.size ? `?${qs}` : ''}`
+  // Several components ask for the same thing when a page opens or changes.
+  // Reads made in the same moment share one request; a later one, which may
+  // follow a write, gets its own.
+  const same = asked.get(url)
+  if (same) return same as Promise<T>
+  const answer = request<T>(url)
+  asked.set(url, answer)
+  setTimeout(() => asked.delete(url), 0)
+  return answer
 }
+
+const asked = new Map<string, Promise<unknown>>()
 
 async function post<T>(path: string, body?: unknown): Promise<T> {
   return request<T>(apiUrl(path), {

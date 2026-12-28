@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ApiError } from './client'
 import { useLive } from './live'
 
@@ -19,23 +19,52 @@ export function useResource<T>(key: string | null, load: () => Promise<T>): Reso
     key: null,
   })
 
+  // The request on its way, and whether the space changed since it left. One
+  // at a time: when changes come faster than answers, each answer still
+  // shows, and the last change is always followed by a request.
+  const flight = useRef<{ key: string; again: boolean } | null>(null)
+  const latest = useRef(load)
+
   useEffect(() => {
-    if (key === null) return
-    let cancelled = false
-    load().then(
-      (data) => !cancelled && setState({ key, data }),
-      (e: unknown) => {
-        if (cancelled) return
-        const error = e instanceof ApiError ? e : new ApiError(0, 'client', String(e))
-        setState((s) => ({ key, data: s.key === key ? s.data : undefined, error }))
-      },
-    )
-    return () => {
-      cancelled = true
+    latest.current = load
+    if (key === null) {
+      flight.current = null
+      return
     }
+    if (flight.current?.key === key) {
+      flight.current.again = true
+      return
+    }
+    const run = () => {
+      const mine = { key, again: false }
+      flight.current = mine
+      const settle = (set: () => void) => {
+        // Another key took over, or the component is gone.
+        if (flight.current !== mine) return
+        flight.current = null
+        set()
+        if (mine.again) run()
+      }
+      latest.current().then(
+        (data) => settle(() => setState({ key, data })),
+        (e: unknown) =>
+          settle(() => {
+            const error = e instanceof ApiError ? e : new ApiError(0, 'client', String(e))
+            setState((s) => ({ key, data: s.key === key ? s.data : undefined, error }))
+          }),
+      )
+    }
+    run()
     // `load` is expected to be an inline closure over `key`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, revision])
+
+  useEffect(
+    () => () => {
+      flight.current = null
+    },
+    [],
+  )
 
   const fresh = state.key === key
   return {

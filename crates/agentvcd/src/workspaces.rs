@@ -26,6 +26,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use agentvc_core::space::Space;
 use agentvc_core::workspace::{
     self, EditOutcome, Fingerprints, Op, Request, RequestStatus, WorkspaceList,
 };
@@ -62,9 +63,14 @@ pub(crate) struct ListQuery {
 async fn list(State(st): State<AppState>, Query(q): Query<ListQuery>) -> ApiResult<WorkspaceList> {
     let remote = q.remote.is_some_and(|r| r != "0" && r != "false");
     let dir = st.workdir().to_path_buf();
+    // On its own connection: `git status` of every worktree can take a while,
+    // and holding the shared space would keep every other request waiting.
     Ok(Json(
-        st.with_space(move |s| workspace::list(&dir, Some(s), remote))
-            .await?,
+        blocking(move || {
+            let space = Space::discover(&dir)?;
+            workspace::list(&dir, Some(&space), remote)
+        })
+        .await?,
     ))
 }
 

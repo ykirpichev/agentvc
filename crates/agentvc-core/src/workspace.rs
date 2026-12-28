@@ -3077,6 +3077,59 @@ pub struct BranchCommit {
 pub struct BranchFile {
     pub path: String,
     pub kind: crate::snapshot::ChangeKind,
+    /// Lines added and removed; `None` for a binary file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub insertions: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deletions: Option<usize>,
+    /// Names this exact change (the blob ids before and after), so a review
+    /// UI can tell whether a file still is what was looked at.
+    pub change: String,
+}
+
+/// The files changed between two commits. `-z` keeps every path as it is;
+/// without it git quotes the ones with letters outside ASCII.
+fn branch_files(repo: &HostRepo, base: &str, tip: &str) -> Result<Vec<BranchFile>> {
+    let out = repo.git_raw(&[
+        "diff",
+        "--raw",
+        "--numstat",
+        "-z",
+        "--abbrev=16",
+        "--no-renames",
+        base,
+        tip,
+    ])?;
+    let mut files: Vec<BranchFile> = Vec::new();
+    let mut counts: HashMap<String, (Option<usize>, Option<usize>)> = HashMap::new();
+    let mut it = out.split('\0');
+    while let Some(rec) = it.next() {
+        if let Some(raw) = rec.strip_prefix(':') {
+            // `:100644 100644 <old> <new> M`, then the path.
+            let f: Vec<&str> = raw.split(' ').collect();
+            let (Some(path), &[_, _, old, new, status]) = (it.next(), f.as_slice()) else {
+                continue;
+            };
+            use crate::snapshot::ChangeKind;
+            files.push(BranchFile {
+                path: path.into(),
+                kind: match status {
+                    "A" => ChangeKind::Added,
+                    "D" => ChangeKind::Removed,
+                    _ => ChangeKind::Modified,
+                },
+                insertions: None,
+                deletions: None,
+                change: format!("{old}..{new}"),
+            });
+        } else if let [ins, del, path] = rec.splitn(3, '\t').collect::<Vec<_>>()[..] {
+            counts.insert(path.into(), (ins.parse().ok(), del.parse().ok()));
+        }
+    }
+    for f in &mut files {
+        (f.insertions, f.deletions) = counts.remove(&f.path).unwrap_or_default();
+    }
+    Ok(files)
 }
 
 /// What one branch of a workspace holds: its own commits and files, for the
@@ -3135,26 +3188,7 @@ pub fn branch_detail(cwd: &Path, target: &str, name: &str) -> Result<BranchDetai
             })
         })
         .collect();
-    let names = w.repo.git(
-        &["diff", "--name-status", "--no-renames", &t.parent_rev, &tip],
-        None,
-    )?;
-    let files = names
-        .lines()
-        .filter_map(|l| {
-            let (k, path) = l.split_once('\t')?;
-            use crate::snapshot::ChangeKind;
-            let kind = match k.chars().next()? {
-                'A' => ChangeKind::Added,
-                'D' => ChangeKind::Removed,
-                _ => ChangeKind::Modified,
-            };
-            Some(BranchFile {
-                path: path.into(),
-                kind,
-            })
-        })
-        .collect();
+    let files = branch_files(&w.repo, &t.parent_rev, &tip)?;
     Ok(BranchDetail {
         workspace: ws.record.id,
         name: name.to_string(),
@@ -3452,6 +3486,41 @@ mod tests {
     }
 
     #[test]
+    fn branch_files_have_counts_and_unquoted_paths() {
+        let f = setup();
+        let repo = HostRepo {
+            workdir: f.w1.clone(),
+        };
+        let base = git(&f.w1, &["rev-parse", "HEAD"]);
+        fs::write(f.w1.join("naïve 日本.txt"), "one\ntwo\n").unwrap();
+        fs::write(f.w1.join("image.bin"), [0u8, 159, 146, 150, 0]).unwrap();
+        fs::remove_file(f.w1.join("a.txt")).unwrap();
+        git(&f.w1, &["add", "-A"]);
+        git(&f.w1, &["commit", "-q", "-m", "files"]);
+        let first = branch_files(&repo, &base, "HEAD").unwrap();
+        let by = |files: &[BranchFile], p: &str| {
+            let f = files.iter().find(|f| f.path == p).expect(p);
+            (f.kind, f.insertions, f.deletions, f.change.clone())
+        };
+        use crate::snapshot::ChangeKind;
+        assert_eq!(first.len(), 3);
+        let text = by(&first, "naïve 日本.txt");
+        assert_eq!(
+            (text.0, text.1, text.2),
+            (ChangeKind::Added, Some(2), Some(0))
+        );
+        let bin = by(&first, "image.bin");
+        assert_eq!((bin.0, bin.1, bin.2), (ChangeKind::Added, None, None));
+        assert_eq!(by(&first, "a.txt").0, ChangeKind::Removed);
+        // Another edit is another change; the files left alone keep theirs.
+        fs::write(f.w1.join("naïve 日本.txt"), "one\n").unwrap();
+        git(&f.w1, &["commit", "-q", "-am", "less"]);
+        let then = branch_files(&repo, &base, "HEAD").unwrap();
+        assert_ne!(by(&then, "naïve 日本.txt").3, text.3);
+        assert_eq!(by(&then, "image.bin"), bin);
+    }
+
+    #[test]
     fn clashing_names_settle_by_age_to_the_nanosecond() {
         let tmp = crate::testutil::tempdir();
         let mk = |dir: &str, id: &str, name: &str, ns: u32| {
@@ -3651,6 +3720,10 @@ mod tests {
         assert_eq!(d.commits[0].subject, "b1: mine");
         assert_eq!(d.files.len(), 1);
         assert_eq!(d.files[0].path, "a.txt");
+        assert_eq!(
+            (d.files[0].insertions, d.files[0].deletions),
+            (Some(1), Some(0))
+        );
         assert_eq!(
             branch_detail(&f.w1, &id, "nope").unwrap_err().code(),
             "not_in_stack"

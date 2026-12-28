@@ -10,6 +10,9 @@
 - Big repositories start much faster. In one with 100,000 files, the first `agentvcd` start takes 1.4 s instead of 7.5 s, and `.agentvc` takes 21 MB instead of 414 MB.
 - `agentvc workspace ls` asks all worktrees at once: 0.46 s instead of 1.4 s for four worktrees of that repository.
 - The daemon rests when nothing happens: under 1% of a core with no page or editor open, about 2% with one, instead of about 8%.
+- Work through a big change file by file: the branch page shows the lines added and removed in each file, filters files by name, and marks files as viewed. `v` marks the open file and opens the next one, `n` and `p` move between files. A mark clears when that file's change does, not when the branch is only restacked.
+- A branch page opens in about half the time on a big repository, and a very long diff shows its first 2,000 lines instead of freezing the page.
+- Changed files with letters outside ASCII in their names open in the review UI.
 
 ## 0.4.0
 
