@@ -3087,10 +3087,15 @@ pub struct BranchFile {
     pub change: String,
 }
 
-/// The files changed between two commits. `-z` keeps every path as it is;
-/// without it git quotes the ones with letters outside ASCII.
-fn branch_files(repo: &HostRepo, base: &str, tip: &str) -> Result<Vec<BranchFile>> {
-    let out = repo.git_raw(&[
+/// The files changed between two commits, or with no `tip`, between `base`
+/// and the working tree (untracked files left out). `-z` keeps every path as
+/// it is; without it git quotes unusual ones.
+pub(crate) fn changed_files(
+    repo: &HostRepo,
+    base: &str,
+    tip: Option<&str>,
+) -> Result<Vec<BranchFile>> {
+    let mut args = vec![
         "diff",
         "--raw",
         "--numstat",
@@ -3098,8 +3103,10 @@ fn branch_files(repo: &HostRepo, base: &str, tip: &str) -> Result<Vec<BranchFile
         "--abbrev=16",
         "--no-renames",
         base,
-        tip,
-    ])?;
+    ];
+    args.extend(tip);
+    args.push("--");
+    let out = repo.git_raw(&args)?;
     let mut files: Vec<BranchFile> = Vec::new();
     let mut counts: HashMap<String, (Option<usize>, Option<usize>)> = HashMap::new();
     let mut it = out.split('\0');
@@ -3188,7 +3195,7 @@ pub fn branch_detail(cwd: &Path, target: &str, name: &str) -> Result<BranchDetai
             })
         })
         .collect();
-    let files = branch_files(&w.repo, &t.parent_rev, &tip)?;
+    let files = changed_files(&w.repo, &t.parent_rev, Some(&tip))?;
     Ok(BranchDetail {
         workspace: ws.record.id,
         name: name.to_string(),
@@ -3486,7 +3493,7 @@ mod tests {
     }
 
     #[test]
-    fn branch_files_have_counts_and_unquoted_paths() {
+    fn changed_files_have_counts_and_unquoted_paths() {
         let f = setup();
         let repo = HostRepo {
             workdir: f.w1.clone(),
@@ -3497,7 +3504,7 @@ mod tests {
         fs::remove_file(f.w1.join("a.txt")).unwrap();
         git(&f.w1, &["add", "-A"]);
         git(&f.w1, &["commit", "-q", "-m", "files"]);
-        let first = branch_files(&repo, &base, "HEAD").unwrap();
+        let first = changed_files(&repo, &base, Some("HEAD")).unwrap();
         let by = |files: &[BranchFile], p: &str| {
             let f = files.iter().find(|f| f.path == p).expect(p);
             (f.kind, f.insertions, f.deletions, f.change.clone())
@@ -3515,7 +3522,7 @@ mod tests {
         // Another edit is another change; the files left alone keep theirs.
         fs::write(f.w1.join("naïve 日本.txt"), "one\n").unwrap();
         git(&f.w1, &["commit", "-q", "-am", "less"]);
-        let then = branch_files(&repo, &base, "HEAD").unwrap();
+        let then = changed_files(&repo, &base, Some("HEAD")).unwrap();
         assert_ne!(by(&then, "naïve 日本.txt").3, text.3);
         assert_eq!(by(&then, "image.bin"), bin);
     }
@@ -3666,6 +3673,30 @@ mod tests {
         git(&f.w1, &["fetch", "-q", "origin"]);
         let id = list(&f.w1, None, false).unwrap().workspaces[1].id.clone();
         (f, id)
+    }
+
+    #[test]
+    fn a_conflict_in_a_file_with_an_accent_can_be_read() {
+        let f = setup();
+        let on_main = |text: &str| {
+            fs::write(f.w1.join("naïve.txt"), text).unwrap();
+            git(&f.w1, &["add", "-A"]);
+            git(&f.w1, &["commit", "-qm", "main writes it"]);
+            git(&f.w1, &["push", "-q", "origin", "main"]);
+            git(&f.w1, &["fetch", "-q", "origin"]);
+        };
+        on_main("first\n");
+        git(&f.w2, &["reset", "-q", "--hard", "origin/main"]);
+        fs::write(f.w2.join("naïve.txt"), "mine\n").unwrap();
+        let mut w = Window::open(&f.w2).unwrap();
+        w.create(Some("b1"), Some("b1"), true).unwrap();
+        on_main("theirs\n");
+        let id = list(&f.w1, None, false).unwrap().workspaces[1].id.clone();
+        edit_with(&f.w1, &id, Op::Restack { branch: None }, None, false, true).unwrap();
+        let c = conflicts(&f.w1, &id).unwrap();
+        assert_eq!(c.files.len(), 1);
+        assert_eq!(c.files[0].path, "naïve.txt");
+        assert_eq!(c.files[0].hunks.len(), 1);
     }
 
     #[test]
