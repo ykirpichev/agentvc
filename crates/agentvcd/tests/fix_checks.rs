@@ -275,7 +275,7 @@ async fn op(app: &axum::Router, id: &str, body: Value) -> Value {
 #[tokio::test]
 async fn failing_checks_are_fixed_and_pushed_by_an_agent() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap();
+    let root = agentvc_core::view::canonical(tmp.path()).unwrap();
     let origin = root.join("acme").join("widget.git");
     fs::create_dir_all(&origin).unwrap();
     git(&origin, &["init", "-q", "--bare", "-b", "main"]);

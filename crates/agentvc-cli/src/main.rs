@@ -1001,14 +1001,18 @@ enum Cmd {
         #[arg(value_parser = ["post-commit"])]
         event: String,
     },
-    /// Set up Cursor for this space: MCP server, hooks and a rule.
+    /// Set up Cursor or Antigravity for this checkout: MCP server and a rule.
     ///
     /// For Cursor: the MCP server (.cursor/mcp.json), hooks that snapshot the
     /// agent's edits (.cursor/hooks.json) and a rule describing the stack
     /// workflow (.cursor/rules/agentvc.mdc).
+    ///
+    /// For Antigravity (the IDE and the `agy` CLI): the MCP server
+    /// (.agents/mcp_config.json, kept out of git: it names this folder) and
+    /// the same rule (.agents/rules/agentvc.md). Run it in each checkout.
     #[command(display_order = 11)]
     Integrate {
-        #[arg(value_parser = ["cursor"])]
+        #[arg(value_parser = ["cursor", "antigravity"])]
         editor: String,
         /// Revert every file `integrate` wrote, keeping your own settings.
         #[arg(long)]
@@ -1432,6 +1436,9 @@ fn run(cli: Cli) -> anyhow::Result<Out> {
     match &cli.cmd {
         Cmd::Hook { event } => return Ok(run_hook(event, &cwd, cli.json)),
         Cmd::Hooks { user, uninstall } => return hooks_cmd(&cwd, *user, *uninstall),
+        Cmd::Integrate { editor, remove } if editor == "antigravity" => {
+            return integrate_antigravity(&cwd, *remove)
+        }
         Cmd::Integrate { remove, .. } => return integrate_cmd(&cwd, *remove),
         Cmd::Import { all_prs, pr, repo } => {
             return import_cmd(&cwd, *all_prs, pr, repo.as_deref())
@@ -4308,17 +4315,42 @@ fn integrate_cmd(cwd: &std::path::Path, remove: bool) -> anyhow::Result<Out> {
         exe.to_string_lossy().into_owned()
     };
     let r = agentvc_core::cursor::integrate(&root, &cmd, remove)?;
+    let note = "Reload Cursor, then enable the agentvc MCP server in Settings > MCP if asked.";
+    integrated(&root, &cmd, &r, note)
+}
+
+/// Works in any git checkout: Antigravity's agent uses the stack tools,
+/// which need no space.
+fn integrate_antigravity(cwd: &std::path::Path, remove: bool) -> anyhow::Result<Out> {
+    let root = agentvc_core::stack::Window::open(cwd)?.path().to_path_buf();
+    let cmd = std::env::current_exe()?.to_string_lossy().into_owned();
+    let r = agentvc_core::antigravity::integrate(&root, &cmd, remove)?;
+    if !remove {
+        // It holds this machine's paths.
+        agentvc_core::hooks::exclude_locally(&root, ".agents/mcp_config.json")?;
+    }
+    let note =
+        "Reload Antigravity, or start a new `agy` session, to pick up the agentvc MCP server.";
+    integrated(&root, &cmd, &r, note)
+}
+
+fn integrated(
+    root: &std::path::Path,
+    cmd: &str,
+    r: &agentvc_core::cursor::IntegrateResult,
+    note: &str,
+) -> anyhow::Result<Out> {
     let mut text = String::new();
     for f in &r.files {
         let action = serde_json::to_value(&f.action)?;
         text += &format!(
             "{:<10} {}\n",
             action.as_str().unwrap_or(""),
-            f.path.strip_prefix(&root).unwrap_or(&f.path).display()
+            f.path.strip_prefix(root).unwrap_or(&f.path).display()
         );
     }
-    if !remove {
-        text += "Reload Cursor, then enable the agentvc MCP server in Settings > MCP if asked.";
+    if !r.removed {
+        text += note;
     }
     Ok(Out {
         text: text.trim_end().to_string(),

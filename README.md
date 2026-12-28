@@ -35,7 +35,7 @@ monorepo is next ([checklist](docs/graphite-free-week.md)).
 ## Day one
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ykirpichev/agentvc/main/scripts/get.sh | sh -s -- --vscode
+curl --retry 5 -fsSL https://raw.githubusercontent.com/ykirpichev/agentvc/main/scripts/get.sh | sh -s -- --vscode
 # agentvc, agentvcd and the VS Code / Cursor extension from the latest release;
 # Claude Code and by-hand steps: docs/install.md
 

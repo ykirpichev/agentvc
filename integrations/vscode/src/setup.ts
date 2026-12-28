@@ -9,9 +9,9 @@ import * as path from 'node:path'
 
 /** The installer the "Install agentvc" button runs (the release's get.sh). */
 export const INSTALL_URL = 'https://raw.githubusercontent.com/ykirpichev/agentvc/main/scripts/get.sh'
-export const INSTALL_COMMAND = `curl -fsSL ${INSTALL_URL} | sh`
+export const INSTALL_COMMAND = `curl --retry 5 -fsSL ${INSTALL_URL} | sh`
 /** Also installs this extension with the editor CLI found there (in a remote window, on the remote host). */
-export const INSTALL_WITH_EXTENSION_COMMAND = `curl -fsSL ${INSTALL_URL} | sh -s -- --vscode`
+export const INSTALL_WITH_EXTENSION_COMMAND = `curl --retry 5 -fsSL ${INSTALL_URL} | sh -s -- --vscode`
 
 export type IsExecutable = (file: string) => boolean
 
