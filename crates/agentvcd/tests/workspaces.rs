@@ -54,6 +54,8 @@ fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
     git(&main, &["init", "-q", "-b", "main"]);
     // Stack commands commit with the repo's identity (CI has none).
     git(&main, &["config", "user.name", "t"]);
+    // Newer gits prune in the background, also a worktree still being made.
+    git(&main, &["config", "maintenance.auto", "false"]);
     git(&main, &["config", "user.email", "t@t"]);
     fs::write(main.join("a.txt"), "a\n").unwrap();
     git(&main, &["add", "."]);

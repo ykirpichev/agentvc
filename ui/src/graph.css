@@ -837,3 +837,26 @@
 .bbadge-pr-run {
   color: var(--accent-text);
 }
+
+/* files of a branch: marks for the ones already looked at */
+.bf-file {
+  /* below the tabs, which stay at the top */
+  scroll-margin-top: 44px;
+}
+.bf-bar {
+  margin-bottom: 8px;
+}
+.bf-mark {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  padding: 0 12px;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.bf-viewed .ag-file-path,
+.bf-viewed .ag-file-stat {
+  opacity: 0.55;
+}

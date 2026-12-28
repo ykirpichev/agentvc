@@ -67,6 +67,21 @@ function buildHunks(oldText: string, newText: string): { hunks: Hunk[]; added: n
   return { hunks, added, removed }
 }
 
+/** Diff lines drawn at first. A generated file can have a hundred thousand,
+ * enough to freeze the page. */
+const DRAW = 2000
+
+/** The first `max` lines of `hunks`. */
+function firstLines(hunks: Hunk[], max: number): Hunk[] {
+  const out: Hunk[] = []
+  for (const h of hunks) {
+    if (max <= 0) break
+    out.push(h.lines.length <= max ? h : { ...h, lines: h.lines.slice(0, max) })
+    max -= h.lines.length
+  }
+  return out
+}
+
 function content(f: FileResponse | undefined): string | null {
   if (!f) return ''
   return f.content
@@ -123,16 +138,20 @@ export function DiffView({
   const { refresh } = useLive()
   const [pick, setPick] = useState<Pick | null>(null)
   const [dragging, setDragging] = useState(false)
+  const [all, setAll] = useState(false)
+  const total = result && !result.binary ? result.hunks.reduce((n, h) => n + h.lines.length, 0) : 0
+  // A little over is drawn whole, rather than hiding a handful of lines.
+  const cut = !all && total > DRAW * 1.2
+  const hunks = result && !result.binary ? (cut ? firstLines(result.hunks, DRAW) : result.hunks) : []
   const placed = comments ? placeThreads(comments.threads, path) : null
   // Threads whose line is not among the rows shown (or gone) go above the table.
   const shown = new Set<string>()
-  if (result && !result.binary)
-    for (const h of result.hunks)
-      for (const l of h.lines) {
-        const r = rowLine(l)
-        shown.add(lineKey(r.side, r.line))
-        if (l.kind === 'ctx') shown.add(lineKey('old', l.old!))
-      }
+  for (const h of hunks)
+    for (const l of h.lines) {
+      const r = rowLine(l)
+      shown.add(lineKey(r.side, r.line))
+      if (l.kind === 'ctx') shown.add(lineKey('old', l.old!))
+    }
   const above: CommentThread[] = placed
     ? [...placed.loose, ...[...placed.at.entries()].filter(([k]) => !shown.has(k)).flatMap(([, ts]) => ts)]
     : []
@@ -258,11 +277,19 @@ export function DiffView({
             <col />
           </colgroup>
           <tbody>
-            {result.hunks.map((h, hi) => (
+            {hunks.map((h, hi) => (
               <HunkRows key={hi} hunk={h} onPick={startPick} onExtend={extendPick} picked={inPick} extras={rowExtras} commentable={canWrite} />
             ))}
           </tbody>
         </table>
+      )}
+      {cut && (
+        <div className="diff-note">
+          The first {DRAW.toLocaleString()} of {total.toLocaleString()} lines.{' '}
+          <button type="button" className="linkish" onClick={() => setAll(true)}>
+            Show all
+          </button>
+        </div>
       )}
     </section>
   )

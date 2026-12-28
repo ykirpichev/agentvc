@@ -165,6 +165,18 @@ fn lost_ref_race(stderr: &str) -> bool {
             && stderr.contains("Permission denied"))
 }
 
+/// Whether `git worktree add` failed because somebody pruned the entry it was
+/// just making. `git worktree prune` takes one without its files for a dead
+/// one, whatever its age, and newer gits prune in the background after a
+/// fetch or commit.
+fn lost_worktree_race(args: &[&str], stderr: &str) -> bool {
+    args.windows(2).any(|w| w == ["worktree", "add"])
+        && stderr.contains("worktrees/")
+        // The reason differs: Windows says "Permission denied" while the
+        // directory is on its way out, and macOS "Invalid argument".
+        && (stderr.contains("could not open '") || stderr.contains("No such file or directory"))
+}
+
 impl HostRepo {
     /// The repo whose top level is `workdir`.
     pub fn open(workdir: &Path) -> Result<HostRepo> {
@@ -208,11 +220,13 @@ impl HostRepo {
     /// Run git, trying a fetch again when it lost a race for a ref: the
     /// worktrees of a repository share `origin/main`, so two of them fetching
     /// at once can fail with "cannot lock ref". A fetch can be repeated, and
-    /// the next one sees what the other wrote.
+    /// the next one sees what the other wrote. The same for a new worktree
+    /// that was pruned while it was made.
     fn run(&self, args: &[&str], stdin: Option<&str>, env: &[(&str, &str)]) -> Result<String> {
         let mut wait = Duration::from_millis(50);
+        let mut args = args.to_vec();
         loop {
-            match self.run_once(args, stdin, env) {
+            match self.run_once(&args, stdin, env) {
                 Err(Error::Git { stderr, .. })
                     if args.first() == Some(&"fetch")
                         && lost_ref_race(&stderr)
@@ -220,6 +234,16 @@ impl HostRepo {
                 {
                     std::thread::sleep(wait);
                     wait *= 2;
+                }
+                Err(Error::Git { stderr, .. })
+                    if lost_worktree_race(&args, &stderr) && wait <= Duration::from_secs(2) =>
+                {
+                    std::thread::sleep(wait);
+                    wait *= 2;
+                    // It got as far as making its branch, which is ours now.
+                    if let Some(b) = args.iter_mut().find(|a| **a == "-b") {
+                        *b = "-B";
+                    }
                 }
                 r => return r,
             }
@@ -1025,6 +1049,63 @@ mod tests {
             .unwrap();
         assert!(out.status.success(), "git {args:?}: {out:?}");
         String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    #[test]
+    fn a_worktree_pruned_while_it_is_made_is_made_again() {
+        let e = "fatal: could not open '.git/worktrees/w2/locked' for writing: No such file or directory";
+        assert!(lost_worktree_race(&["worktree", "add", "w2"], e));
+        for why in ["Permission denied", "Invalid argument"] {
+            let e = e.replace("No such file or directory", why);
+            assert!(lost_worktree_race(&["worktree", "add", "w2"], &e));
+        }
+        assert!(!lost_worktree_race(
+            &["worktree", "add", "w2", "b"],
+            "fatal: 'b' is already used by worktree at '/home/me/.agentvc/worktrees/w1'"
+        ));
+        assert!(!lost_worktree_race(&["worktree", "remove", "w2"], e));
+        assert!(!lost_worktree_race(
+            &["worktree", "add", "w2"],
+            "fatal: 'w2' already exists"
+        ));
+
+        let tmp = crate::testutil::tempdir();
+        let w = tmp.path().join("w");
+        fs::create_dir_all(&w).unwrap();
+        git(&w, &["init", "-q", "-b", "main"]);
+        git(&w, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            // What `git worktree prune` does to an entry without its files,
+            // but looking all the time, to hit ones in the making. Twice each
+            // at most: git prunes now and then, and without a limit this wins
+            // every attempt on a slow disk.
+            let entries = w.join(".git").join("worktrees");
+            s.spawn(|| {
+                let entries = entries;
+                let mut taken = std::collections::HashMap::new();
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    for e in fs::read_dir(&entries).into_iter().flatten().flatten() {
+                        let n: &mut u32 = taken.entry(e.file_name()).or_default();
+                        // Only takes an empty one.
+                        if *n < 2 && fs::remove_dir(e.path()).is_ok() {
+                            *n += 1;
+                        }
+                    }
+                }
+            });
+            let host = HostRepo { workdir: w.clone() };
+            let made: Vec<Result<String>> = (0..40)
+                .map(|i| {
+                    let (dir, b) = (format!("../a{i}"), format!("b{i}"));
+                    host.git(&["worktree", "add", "-q", "-b", &b, &dir, "main"], None)
+                })
+                .collect();
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            for m in made {
+                m.unwrap();
+            }
+        });
     }
 
     /// A git repo with one commit and a space on top of it.
