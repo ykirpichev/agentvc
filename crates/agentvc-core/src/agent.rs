@@ -2719,6 +2719,14 @@ fn spawn_worker(exe: &Path, dir: &Path) -> Result<()> {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // A hidden console of its own, so closing the terminal the agent
+        // was started from does not end it.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
     cmd.spawn().at(exe)?;
     Ok(())
 }
@@ -3267,11 +3275,20 @@ fn kill_now(pid: i64) {
     signal_group(pid, libc::SIGKILL);
 }
 
+/// Stop `pid` and what it started. Windows has no signal to ask first with.
 #[cfg(not(unix))]
-fn terminate(_pid: i64) {}
+fn terminate(pid: i64) {
+    kill_now(pid);
+}
 
 #[cfg(not(unix))]
-fn kill_now(_pid: i64) {}
+fn kill_now(pid: i64) {
+    let _ = Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
 
 /// Stop a queued or working agent. It ends up `stopped`, with whatever it
 /// did so far committed.
@@ -3527,6 +3544,13 @@ fn land_as(cwd: &Path, id: &str, automatic: bool) -> Result<(Agent, EditOutcome)
             ops.push(Op::Adopt {
                 branch: p.clone(),
                 parent: parent.clone(),
+                // The start branch may have been amended or restacked since:
+                // only what the agent added is its own.
+                base: Some(if i == 0 {
+                    a.start.commit.clone()
+                } else {
+                    tips[i - 1].clone()
+                }),
             });
             parent = p.clone();
         }
@@ -5701,6 +5725,30 @@ mod tests {
     }
 
     #[test]
+    fn landing_on_a_branch_amended_meanwhile_brings_only_the_agents_commit() {
+        let (_t, work) = repo();
+        let a = start_inline(&work, req("Add c", "echo c > c.txt"));
+        // feat is rewritten while the agent works.
+        fs::write(work.join("b.txt"), "feat, amended\n").unwrap();
+        git(
+            &work,
+            &["commit", "--quiet", "-a", "--amend", "-m", "feat 2"],
+        );
+        land(&work, &a.id).unwrap();
+        let mut w = Window::open(&work).unwrap();
+        w.restack(None, false).unwrap();
+        let own = w
+            .repo
+            .git(
+                &["log", "--format=%s", &format!("feat..{}", a.branch)],
+                None,
+            )
+            .unwrap();
+        assert_eq!(own.lines().count(), 1, "{own}");
+        assert!(w.repo.is_ancestor("feat", &a.branch));
+    }
+
+    #[test]
     fn revise_moves_the_start_branch_and_failing_checks_need_you() {
         let (_t, work) = repo();
         let old_tip = Window::open(&work).unwrap().branch_tip("feat").unwrap();
@@ -6492,6 +6540,7 @@ mod tests {
             let op = Op::Adopt {
                 branch: b.into(),
                 parent: p.into(),
+                base: None,
             };
             workspace::edit(&work, &ws, op, None, false).unwrap();
         }

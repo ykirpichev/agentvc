@@ -288,6 +288,10 @@ pub struct RestackResult {
     /// tracks them too (#275), with the branches stacked on them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<Held>,
+    /// Branches moved off a parent that another window merged, renamed or
+    /// folded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rehomed: Vec<Rehomed>,
 }
 
 /// A branch restack did not touch because another checkout (clone) of the
@@ -385,6 +389,39 @@ pub struct Trashed {
 /// Where `stack sync` keeps the tip of a merged branch it deletes (#200).
 pub fn trash_ref(branch: &str) -> String {
     format!("refs/agentvc/trash/{branch}")
+}
+
+/// A branch whose parent, a branch of another window, was merged, renamed or
+/// folded there: `restack` moved it to what the parent became.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct Rehomed {
+    pub branch: String,
+    pub from: String,
+    pub to: String,
+}
+
+/// Where a window notes what a branch it renamed or folded became, for the
+/// windows with branches on it. One file per branch, so windows never write
+/// over each other's.
+fn moved_file(common_dir: &Path, branch: &str) -> PathBuf {
+    let name = branch.replace('%', "%25").replace('/', "%2F");
+    common_dir.join("agentvc").join("moved").join(name)
+}
+
+/// Best effort: without the note, a branch on `old` in another window asks
+/// for a new parent (`parent_missing`).
+fn write_moved(common_dir: &Path, old: &str, new: &str, tip: &str) {
+    let f = moved_file(common_dir, old);
+    if let Some(d) = f.parent() {
+        let _ = fs::create_dir_all(d);
+    }
+    let _ = fs::write(f, format!("{new}\n{tip}\n"));
+}
+
+fn read_moved(common_dir: &Path, branch: &str) -> Option<(String, String)> {
+    let s = fs::read_to_string(moved_file(common_dir, branch)).ok()?;
+    let (to, tip) = s.trim_end().split_once('\n')?;
+    Some((to.to_string(), tip.to_string()))
 }
 
 /// What a branch's parent is.
@@ -546,8 +583,9 @@ pub struct Window {
     pub hand_off: bool,
 }
 
+/// The real path of `p`, in a form git accepts on Windows too.
 pub(crate) fn canon(p: &Path) -> PathBuf {
-    p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
+    crate::view::canonical(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
 pub(crate) fn state_path(git_dir: &Path) -> PathBuf {
@@ -1706,7 +1744,10 @@ impl Window {
         keep_conflicts: bool,
     ) -> Result<RestackResult> {
         self.settle()?;
-        let mut result = RestackResult::default();
+        let mut result = RestackResult {
+            rehomed: self.rehome(scope)?,
+            ..Default::default()
+        };
         let mut new_tips: HashMap<String, String> = HashMap::new();
         let mut new_parent_revs: Vec<(String, String)> = Vec::new();
         let mut stop: Option<(StackConflict, String)> = None;
@@ -2394,7 +2435,7 @@ impl Window {
             }
         }
         let parent = match self.current_branch() {
-            Some(c) if c != self.state.trunk => c,
+            Some(c) if c != self.state.trunk && !self.is_placeholder(&c) => c,
             _ => self.state.trunk.clone(),
         };
         let parent_rev = if parent == self.state.trunk {
@@ -2417,6 +2458,82 @@ impl Window {
         self.save()?;
         let commit = self.commit_staged(message, all)?;
         Ok((t, commit))
+    }
+
+    /// Whether `branch` is only where a worktree started (`git worktree add
+    /// -b name`): in no window's stack, not on the remote, and with nothing
+    /// the trunk lacks. No PR can be based on it, so work goes on the trunk.
+    fn is_placeholder(&self, branch: &str) -> bool {
+        !self.state.remote.is_empty()
+            && !self.tracks(branch)
+            && self
+                .repo
+                .rev(&format!("refs/remotes/{}/{branch}", self.state.remote))
+                .is_none()
+            && self.owner_elsewhere(branch).is_none()
+            && matches!(
+                (self.branch_tip(branch), self.base()),
+                (Some(tip), Some(base)) if self.repo.is_ancestor(&tip, &base)
+            )
+    }
+
+    /// Where a branch on `b`'s parent belongs when that parent, a branch of
+    /// another window, is no longer there: merged (the trunk), or renamed or
+    /// folded by its window (the branch it became). `None` while the parent
+    /// still stands, or when nothing says what became of it.
+    fn new_home(&self, b: &Tracked) -> Option<String> {
+        let mut parent = b.parent.clone();
+        // A renamed branch can be renamed again; the bound ends a cycle.
+        for _ in 0..16 {
+            if parent == self.state.trunk || self.tracks(&parent) {
+                break;
+            }
+            if self.branch_tip(&parent).is_some() {
+                if self.is_placeholder(&parent) {
+                    parent = self.state.trunk.clone();
+                }
+                break;
+            }
+            // A branch of that name from another time does not hold the
+            // commit `b` was put on.
+            let held = |tip: &str| self.repo.is_ancestor(&b.parent_rev, tip);
+            match read_moved(&self.common_dir, &parent) {
+                Some((to, tip)) if held(&tip) => parent = to,
+                _ => {
+                    let tip = self.repo.rev(&trash_ref(&parent))?;
+                    if !held(&tip) {
+                        return None;
+                    }
+                    parent = self.state.trunk.clone();
+                }
+            }
+        }
+        (parent != b.parent).then_some(parent)
+    }
+
+    /// Move the branches in `scope` whose parent went away in another window
+    /// to where it went. They keep their `parent_rev`, so restack replays
+    /// only their own commits.
+    fn rehome(&mut self, scope: Option<&HashSet<String>>) -> Result<Vec<Rehomed>> {
+        let mut out = Vec::new();
+        for i in 0..self.state.branches.len() {
+            let b = &self.state.branches[i];
+            if scope.is_some_and(|s| !s.contains(&b.name)) {
+                continue;
+            }
+            if let Some(to) = self.new_home(b) {
+                let from = std::mem::replace(&mut self.state.branches[i].parent, to.clone());
+                out.push(Rehomed {
+                    branch: self.state.branches[i].name.clone(),
+                    from,
+                    to,
+                });
+            }
+        }
+        if !out.is_empty() {
+            self.save()?;
+        }
+        Ok(out)
     }
 
     /// The branch name `create` uses: `name`, or one made from `message`.
@@ -2638,6 +2755,19 @@ impl Window {
         parent: Option<&str>,
         chain: bool,
     ) -> Result<Vec<Tracked>> {
+        self.adopt_from(branch, parent, chain, None)
+    }
+
+    /// [`adopt`](Self::adopt), when the caller knows the commit `branch` was
+    /// started from (`from`): its own commits are the ones after it, also
+    /// when the parent was amended, restacked or merged since.
+    pub fn adopt_from(
+        &mut self,
+        branch: &str,
+        parent: Option<&str>,
+        chain: bool,
+        from: Option<&str>,
+    ) -> Result<Vec<Tracked>> {
         self.settle()?;
         if branch == self.state.trunk {
             return Err(stack_err("bad_branch", "the trunk cannot be tracked"));
@@ -2674,11 +2804,32 @@ impl Window {
                 Some(p) => p,
                 None => self.nearest_parent(&name, &tip, &base)?,
             };
+            let from = from.filter(|r| name == branch && self.repo.is_ancestor(r, &tip));
+            let parent = match from {
+                // The parent was merged, renamed or folded meanwhile.
+                Some(r) if parent != self.state.trunk && self.branch_tip(&parent).is_none() => {
+                    let t = Tracked {
+                        name: name.clone(),
+                        parent: parent.clone(),
+                        parent_rev: r.to_string(),
+                        pr: None,
+                        pr_state: None,
+                        pr_status: None,
+                        pushed: None,
+                    };
+                    self.new_home(&t).unwrap_or(parent)
+                }
+                _ => parent,
+            };
             let parent_tip = self.parent_tip(&parent)?;
             let parent_rev = match gt.and_then(|g| g.1) {
                 Some(r) if explicit.is_none() && self.repo.is_ancestor(&r, &tip) => r,
                 _ if self.repo.is_ancestor(&parent_tip, &tip) => parent_tip,
-                _ => self.merge_base(&tip, &parent_tip).unwrap_or(parent_tip),
+                _ => from
+                    .map(str::to_string)
+                    .or_else(|| self.fork_point(&parent, &tip))
+                    .or_else(|| self.merge_base(&tip, &parent_tip))
+                    .unwrap_or(parent_tip),
             };
             // A remote copy (as last fetched) that the branch contains is
             // taken over: a later submit's lease expects it. One with commits
@@ -2708,6 +2859,28 @@ impl Window {
         self.save()?;
         added.reverse();
         Ok(added)
+    }
+
+    /// The commit of `parent` that `tip` was started from, going by the
+    /// parent's reflog. After the parent was amended or restacked, the plain
+    /// merge base is further down, and the parent's old commits would count
+    /// as the branch's own.
+    fn fork_point(&self, parent: &str, tip: &str) -> Option<String> {
+        if parent == self.state.trunk {
+            return None;
+        }
+        self.repo
+            .git(
+                &[
+                    "merge-base",
+                    "--fork-point",
+                    &format!("refs/heads/{parent}"),
+                    tip,
+                ],
+                None,
+            )
+            .ok()
+            .filter(|s| !s.is_empty())
     }
 
     /// The local branch nearest below `tip`, or the trunk.
@@ -2855,6 +3028,9 @@ impl Window {
             ));
         }
         self.repo.git(&["branch", "-m", old, new], None)?;
+        if let Some(tip) = self.branch_tip(new) {
+            write_moved(&self.common_dir, old, new, &tip);
+        }
         self.state.branches[i].name = new.to_string();
         self.state.branches[i].pr = None;
         self.state.branches[i].pr_state = None;
@@ -3120,6 +3296,7 @@ impl Window {
             }
         }
         self.repo.git(&["branch", "-D", &cur], None)?;
+        write_moved(&self.common_dir, &cur, &b.parent, &tip);
         for c in self.state.branches.iter_mut() {
             if c.parent == cur {
                 c.parent = b.parent.clone();
@@ -3322,7 +3499,7 @@ impl Window {
             ));
         }
         // New commits for each owner, made with a scratch index.
-        // Ask git for the path: on Windows `git_dir` is a `\\?\` path,
+        // Ask git for the path: on Windows `git_dir` can be a `\\?\` path,
         // which git cannot lock files under.
         let index_s = self
             .repo
@@ -4743,9 +4920,16 @@ impl Window {
                     .git(&["ls-remote", "--heads", &remote, parent], None)
                     .unwrap_or_default();
                 if found.is_empty() {
+                    let fix = match self.owner_elsewhere(parent) {
+                        Some(p) => format!("submit it from its window first ({})", p.display()),
+                        None => format!(
+                            "put it on this stack with `agentvc stack adopt {parent}`, or move {n} off it with `agentvc stack move {n} --onto {}`",
+                            self.state.trunk
+                        ),
+                    };
                     return Err(stack_err_with(
                         "parent_not_pushed",
-                        format!("{n} sits on {parent}, which is not on {remote} yet; submit it from its window first"),
+                        format!("{n} sits on {parent}, which is not on {remote} yet; {fix}"),
                         json!({ "branch": n, "parent": parent }),
                     ));
                 }
@@ -5638,6 +5822,136 @@ mod tests {
             .adopt("add-c-file", None, true)
             .unwrap_err();
         assert_eq!(e.code(), "owned_by_other_window");
+    }
+
+    /// w1 has feat-a; w2 has feat-b on top of it. Returns w2's window.
+    fn stacked_across_windows(f: &Fixture) -> Window {
+        let mut a = Window::open(&f.w1).unwrap();
+        fs::write(f.w1.join("b.txt"), "b\n").unwrap();
+        a.create(Some("feat-a"), Some("add b"), true).unwrap();
+        git(&f.w2, &["switch", "-q", "-c", "feat-b", "feat-a"]);
+        fs::write(f.w2.join("c.txt"), "c\n").unwrap();
+        git(&f.w2, &["add", "."]);
+        git(&f.w2, &["commit", "-q", "-m", "add c"]);
+        let mut b = Window::open(&f.w2).unwrap();
+        b.adopt("feat-b", Some("feat-a"), true).unwrap();
+        b
+    }
+
+    #[test]
+    fn a_parent_merged_in_another_window_moves_the_child_to_the_trunk() {
+        let f = setup();
+        let mut b = stacked_across_windows(&f);
+        // feat-a is squash-merged, and its own window syncs first.
+        let seed = f.w1.parent().unwrap().join("seed");
+        fs::write(seed.join("b.txt"), "b\n").unwrap();
+        git(&seed, &["add", "."]);
+        git(&seed, &["commit", "-q", "-m", "add b (#1)"]);
+        git(&seed, &["push", "-q", f.origin.to_str().unwrap(), "main"]);
+        let s = Window::open(&f.w1)
+            .unwrap()
+            .sync(true, true, false)
+            .unwrap();
+        assert_eq!(s.deleted, ["feat-a"]);
+
+        let s = b.sync(true, true, false).unwrap();
+        assert_eq!(s.restack.rehomed.len(), 1);
+        assert_eq!(s.restack.rehomed[0].to, "main");
+        assert_eq!(b.state.branches[0].parent, "main");
+        let own = b
+            .repo
+            .git(&["log", "--format=%s", "origin/main..feat-b"], None)
+            .unwrap();
+        assert_eq!(own, "add c", "only its own commit is replayed");
+    }
+
+    #[test]
+    fn a_parent_renamed_in_another_window_is_followed() {
+        let f = setup();
+        let mut b = stacked_across_windows(&f);
+        git(&f.w1, &["switch", "-q", "--detach"]);
+        let mut a = Window::open(&f.w1).unwrap();
+        a.rename("feat-a", "team/feat-a").unwrap();
+        a.rename("team/feat-a", "feat-a2").unwrap();
+        let r = b.restack(None, false).unwrap();
+        assert_eq!(b.state.branches[0].parent, "feat-a2");
+        assert_eq!(r.rehomed[0].from, "feat-a");
+        assert_eq!(r.unchanged, ["feat-b"]);
+    }
+
+    #[test]
+    fn a_parent_that_vanished_without_a_trace_is_still_an_error() {
+        let f = setup();
+        let mut b = stacked_across_windows(&f);
+        git(&f.w1, &["switch", "-q", "--detach"]);
+        // A trashed branch of the same name from before says nothing.
+        git(
+            &f.w1,
+            &["update-ref", "refs/agentvc/trash/feat-a", "origin/main"],
+        );
+        git(&f.w1, &["branch", "-D", "feat-a"]);
+        assert_eq!(b.restack(None, false).unwrap_err().code(), "parent_missing");
+        assert_eq!(b.state.branches[0].parent, "feat-a");
+    }
+
+    #[test]
+    fn adopt_on_an_amended_parent_leaves_the_parents_old_commit_behind() {
+        let f = setup();
+        let mut w = Window::open(&f.w1).unwrap();
+        fs::write(f.w1.join("b.txt"), "b\n").unwrap();
+        w.create(Some("feat"), Some("add b"), true).unwrap();
+        git(&f.w1, &["switch", "-q", "-c", "top"]);
+        fs::write(f.w1.join("c.txt"), "c\n").unwrap();
+        git(&f.w1, &["add", "."]);
+        git(&f.w1, &["commit", "-q", "-m", "add c"]);
+        git(&f.w1, &["switch", "-q", "feat"]);
+        fs::write(f.w1.join("b.txt"), "b, amended\n").unwrap();
+        git(&f.w1, &["commit", "-q", "-a", "--amend", "-m", "add b2"]);
+        w.adopt("top", Some("feat"), false).unwrap();
+        w.restack(None, false).unwrap();
+        let own = w.repo.git(&["log", "--format=%s", "feat..top"], None);
+        assert_eq!(own.unwrap(), "add c");
+    }
+
+    #[test]
+    fn create_on_a_fresh_worktree_branch_goes_on_the_trunk() {
+        let f = setup();
+        git(&f.w2, &["switch", "-q", "-c", "w2-start", "origin/main"]);
+        fs::write(f.w2.join("c.txt"), "c\n").unwrap();
+        let mut w = Window::open(&f.w2).unwrap();
+        let (t, _) = w.create(Some("feat"), Some("add c"), true).unwrap();
+        assert_eq!(t.parent, "main");
+
+        // With work of its own it stays the parent, and so does a branch
+        // the remote has (a release branch).
+        git(&f.w2, &["switch", "-q", "-c", "mine", "origin/main"]);
+        fs::write(f.w2.join("d.txt"), "d\n").unwrap();
+        git(&f.w2, &["add", "."]);
+        git(&f.w2, &["commit", "-q", "-m", "add d"]);
+        assert_eq!(
+            w.create(Some("on-mine"), None, false).unwrap().0.parent,
+            "mine"
+        );
+        git(&f.w2, &["switch", "-q", "-c", "release", "origin/main"]);
+        git(&f.w2, &["push", "-q", "origin", "release"]);
+        let (t, _) = w.create(Some("hotfix"), None, false).unwrap();
+        assert_eq!(t.parent, "release");
+    }
+
+    #[test]
+    fn worktrees_can_fetch_the_trunk_at_the_same_time() {
+        let f = setup();
+        let seed = f.w1.parent().unwrap().join("seed");
+        for n in 0..8 {
+            fs::write(seed.join("a.txt"), format!("{n}\n")).unwrap();
+            git(&seed, &["commit", "-q", "-am", "more"]);
+            git(&seed, &["push", "-q", f.origin.to_str().unwrap(), "main"]);
+            std::thread::scope(|s| {
+                for w in [&f.w1, &f.w2, &f.w1, &f.w2] {
+                    s.spawn(move || Window::open(w).unwrap().fetch_trunk().unwrap());
+                }
+            });
+        }
     }
 
     #[test]

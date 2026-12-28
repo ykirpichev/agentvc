@@ -39,7 +39,7 @@ fn git(dir: &Path, args: &[&str]) {
 /// A repo with origin/main and a stack branch `b1`.
 fn fixture() -> (tempfile::TempDir, PathBuf) {
     let tmp = tempfile::tempdir().unwrap();
-    let root = tmp.path().canonicalize().unwrap();
+    let root = agentvc_core::view::canonical(tmp.path()).unwrap();
     let origin = root.join("origin.git");
     let main = root.join("main");
     fs::create_dir_all(&main).unwrap();

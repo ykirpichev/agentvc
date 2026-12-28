@@ -8,13 +8,13 @@ Each works on its own and they all talk to the same local daemon.
 macOS or Linux:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ykirpichev/agentvc/main/scripts/get.sh | sh
+curl --retry 5 -fsSL https://raw.githubusercontent.com/ykirpichev/agentvc/main/scripts/get.sh | sh
 ```
 
 That downloads the latest release for your machine into `~/.local/bin`
 (set `AGENTVC_INSTALL_DIR` to change it) and says if that folder is not on
 your `PATH`. Run it again to upgrade. Add `-s -- --vscode` to also install
-the editor extension into every `code` and `cursor` it finds.
+the editor extension into every VS Code, Cursor and Antigravity IDE it finds.
 
 By hand, or on Windows: download `agentvc-<version>-<target>.tar.gz` (`.zip`
 on Windows) from the [latest release](https://github.com/ykirpichev/agentvc/releases/latest),
@@ -96,6 +96,32 @@ Install the same file (the extension is not on Open VSX yet):
 ```sh
 cursor --install-extension agentvc.vsix
 ```
+
+### Antigravity
+
+Not tried with the real app yet: written from Google's docs, so please report
+what does not work.
+
+- **Antigravity IDE** is a VS Code fork and takes the same file
+  (`antigravity-ide --install-extension agentvc.vsix`; `get.sh --vscode` does
+  it). The Antigravity app that only runs agents has no extensions: use the
+  review UI in a browser next to it.
+- **Its agent, and the `agy` CLI**: run `agentvc integrate antigravity` in each
+  checkout. It writes the agentvc MCP server to `.agents/mcp_config.json` (kept
+  out of git, since it names this folder) and a rule to
+  `.agents/rules/agentvc.md`, next to what is already there. `--remove` reverts
+  both.
+- **Agents started by agentvc** can run `agy` as the workspace's command:
+
+  ```sh
+  agentvc workspace agents --runner command \
+    --command 'agy -p "$AGENTVC_AGENT_PROMPT" --dangerously-skip-permissions'
+  ```
+
+  Without that flag `agy -p` skips every action it would have to ask about, so
+  the agent can end without a change. With it nothing is asked and nothing is
+  sandboxed; `--sandbox` restricts its terminal commands. Or allow what it
+  needs under `permissions.allow` in `~/.gemini/antigravity-cli/settings.json`.
 
 ## 4. Claude Code and Claude for Mac
 

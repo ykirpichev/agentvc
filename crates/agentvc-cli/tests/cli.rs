@@ -2411,8 +2411,7 @@ fn clones_of_one_repo_share_a_space_of_workspaces() {
 
     // Both checkouts join the space named after their remote.
     let s = agentvc_home(&home, &b, &["workspace", "space"]);
-    let want = origin
-        .canonicalize()
+    let want = agentvc_core::view::canonical(&origin)
         .unwrap()
         .to_string_lossy()
         .into_owned();

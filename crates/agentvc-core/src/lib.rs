@@ -4,6 +4,7 @@
 pub mod agent;
 pub mod agent_setup;
 pub mod annotate;
+pub mod antigravity;
 pub mod blame;
 pub mod bridge;
 pub mod browse;
