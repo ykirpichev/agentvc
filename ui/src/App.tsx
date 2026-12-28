@@ -9,6 +9,7 @@ import { CommitReview, ReviewHome, TaskReview, VersionReview } from './pages/Rev
 import { AgentPage } from './pages/Agents'
 import { PermissionsPage } from './pages/Permissions'
 import { CodePage } from './pages/Code'
+import { SwarmPage, SwarmsPage } from './pages/Swarm'
 
 export function App() {
   return (
@@ -22,6 +23,8 @@ export function App() {
         <Route path="review/b/:workspace/*" element={<BranchReview />} />
         <Route path="review/a/:id" element={<AgentPage />} />
         <Route path="review/code/:ref/*" element={<CodePage />} />
+        <Route path="swarm" element={<SwarmsPage />} />
+        <Route path="swarm/:id" element={<SwarmPage />} />
         <Route path="settings/agents" element={<PermissionsPage />} />
         {/* Old addresses: the tree and the review pages cover them now. */}
         <Route path="inbox" element={<Navigate to="/review" replace />} />

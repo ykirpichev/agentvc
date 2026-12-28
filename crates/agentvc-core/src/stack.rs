@@ -2105,9 +2105,61 @@ impl Window {
     /// base as no change (squash or rebase merges). The replay uses no
     /// resolution rules: any conflict means not merged (#200).
     fn is_merged(&self, b: &Tracked, base: &str) -> Result<bool> {
-        let Some(tip) = self.branch_tip(&b.name) else {
+        match self.branch_tip(&b.name) {
+            Some(tip) => self.is_merged_at(b, tip, base),
+            None => Ok(false),
+        }
+    }
+
+    /// Whether the change `from..tip` made on `branch` is in `base`, even
+    /// when the branch itself is gone.
+    pub(crate) fn holds_change(
+        &self,
+        branch: &str,
+        from: &str,
+        tip: &str,
+        base: &str,
+    ) -> Result<bool> {
+        let b = match self.find(branch) {
+            Some(i) => self.state.branches[i].clone(),
+            None => Tracked {
+                name: branch.into(),
+                parent: self.state.trunk.clone(),
+                parent_rev: from.into(),
+                pr: None,
+                pr_state: None,
+                pr_status: None,
+                pushed: None,
+            },
+        };
+        if self.is_merged_at(&b, tip.to_string(), base)? {
+            return Ok(true);
+        }
+        // Several commits squashed into one don't replay one by one: see
+        // whether all of them together change anything.
+        let Some(fork) = self.merge_base(tip, base) else {
             return Ok(false);
         };
+        if self.tree_of(tip)? == self.tree_of(&fork)? {
+            return Ok(false);
+        }
+        let sides = Sides {
+            ours: base.into(),
+            theirs: branch.into(),
+            theirs_first: false,
+        };
+        let m = merge_commits(
+            &self.repo,
+            Some(&fork),
+            base,
+            tip,
+            &Rules::disabled(),
+            &sides,
+        )?;
+        Ok(m.conflicts.is_empty() && m.tree == self.tree_of(base)?)
+    }
+
+    fn is_merged_at(&self, b: &Tracked, tip: String, base: &str) -> Result<bool> {
         if self.repo.is_ancestor(&tip, base) {
             // A branch with no commits of its own is new, not merged; so is
             // one only fast-forwarded to trunk commits (#200).

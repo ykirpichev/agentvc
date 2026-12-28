@@ -3803,3 +3803,317 @@ fn a_closed_stdout_exits_quietly() {
     assert!(!stderr.contains("panicked"), "{stderr}");
     assert_eq!(out.status.code(), Some(0), "{stderr}");
 }
+
+/// Two people with their own machines (homes) and clones share a swarm
+/// through the remote, with the commands alone.
+#[test]
+fn a_swarm_is_shared_through_the_remote() {
+    let tmp = tempdir();
+    let root = tmp.path();
+    let origin = root.join("origin.git");
+    let git = |dir: &Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}");
+    };
+    git(
+        root,
+        &[
+            "init",
+            "--bare",
+            "-q",
+            "-b",
+            "main",
+            origin.to_str().unwrap(),
+        ],
+    );
+    for (who, dir) in [("Ana", "a"), ("Ben", "b")] {
+        git(root, &["clone", "-q", origin.to_str().unwrap(), dir]);
+        git(&root.join(dir), &["config", "user.name", who]);
+    }
+    let a = |args: &[&str]| agentvc_home(&root.join("home-a"), &root.join("a"), args);
+    let b = |args: &[&str]| agentvc_home(&root.join("home-b"), &root.join("b"), args);
+
+    let s = a(&["swarm", "start", "Move billing", "--task", "New API"]);
+    let id = s["swarm"]["id"].as_str().unwrap().to_string();
+    let t = a(&[
+        "swarm",
+        "add",
+        "Docs",
+        "--text",
+        "Say what changed",
+        "--file",
+        "docs",
+        "--after",
+        "t1",
+    ]);
+    assert_eq!(t["task"], "t2");
+    assert_eq!(b(&["swarm", "claim"])["error"]["code"], "not_joined");
+    b(&["swarm", "join"]);
+    let c = b(&["swarm", "claim"]);
+    assert_eq!(c["task"], "t1");
+    assert_ne!(c["me"]["id"], s["me"]["id"]);
+    let e = a(&["swarm", "claim", "t1"]);
+    assert_eq!(e["error"]["code"], "task_taken");
+    assert_eq!(e["error"]["owner"]["name"], "human:ben");
+    a(&["swarm", "post", "@ben keep the old route", "--task", "t1"]);
+    b(&["swarm", "submit", "t1", "--branch", "api", "--pr", "4"]);
+    let f = b(&["swarm", "board", "--task", "t1", "--after", "2"]);
+    let kinds: Vec<&str> = f["posts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["claimed", "posted", "submitted"]);
+    assert_eq!(f["posts"][1]["to"][0], "ben");
+    b(&["swarm", "merged", "t1"]);
+    assert_eq!(a(&["swarm", "claim"])["task"], "t2");
+    a(&["swarm", "close"]);
+    assert_eq!(b(&["swarm", "tasks"])["error"]["code"], "no_swarm");
+    let l = b(&["swarm", "ls"]);
+    assert_eq!(l["swarms"][0]["id"], *id);
+    assert_eq!(l["swarms"][0]["closed"], true);
+}
+
+/// Swarm tasks run with this machine's agents: what others wrote waits for
+/// an OK, posts reach the agent they mention, and merges are noticed.
+#[test]
+#[cfg(unix)]
+fn a_swarm_runs_agents_for_its_tasks() {
+    let tmp = tempdir();
+    let root = tmp.path();
+    let git = |dir: &Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    git(root, &["init", "--bare", "-q", "-b", "main", "origin.git"]);
+    let origin = root.join("origin.git");
+    git(root, &["clone", "-q", origin.to_str().unwrap(), "a"]);
+    let wa = root.join("a");
+    for (k, v) in [("user.name", "Ana"), ("user.email", "a@a")] {
+        git(&wa, &["config", k, v]);
+    }
+    git(&wa, &["checkout", "-q", "-b", "main"]);
+    fs::write(wa.join("a.txt"), "a\n").unwrap();
+    git(&wa, &["add", "."]);
+    git(&wa, &["commit", "-qm", "init"]);
+    git(&wa, &["push", "-q", "origin", "main"]);
+    git(root, &["clone", "-q", origin.to_str().unwrap(), "b"]);
+    git(&root.join("b"), &["config", "user.name", "Ben"]);
+    // Tries something only a person may do, says so, and posts.
+    let command = r#"printf '%s\n' "$AGENTVC_AGENT_PROMPT" >> "out-$AGENTVC_AGENT.txt"
+"$AGENTVC_BIN" --json swarm close >> "out-$AGENTVC_AGENT.txt"
+"$AGENTVC_BIN" swarm post "@ben done""#;
+    let wts = root.join("wts");
+    for (k, v) in [
+        ("agentvc.agent-runner", "command"),
+        ("agentvc.agent-command", command),
+        ("agentvc.agent-worktrees", wts.to_str().unwrap()),
+    ] {
+        git(&wa, &["config", k, v]);
+    }
+    let a = |args: &[&str]| agentvc_home(&root.join("home-a"), &wa, args);
+    let b = |args: &[&str]| agentvc_home(&root.join("home-b"), &root.join("b"), args);
+    // Rounds until `ok`, as agentvcd would do them.
+    let until = |what: &str, ok: &dyn Fn(&Value) -> bool| -> Value {
+        let mut v = Value::Null;
+        for _ in 0..150 {
+            v = a(&["swarm", "run"]);
+            if ok(&v) {
+                return v;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        panic!("{what}: {v:#}");
+    };
+
+    a(&["swarm", "start", "Two files", "--task", "Write one"]);
+    b(&["swarm", "join"]);
+    b(&["swarm", "add", "Write two"]);
+    let v = until("t1 in review", &|v| {
+        v["swarm"]["tasks"][0]["state"] == "review"
+    });
+    assert_eq!(v["swarm"]["tasks"][1]["state"], "open");
+    assert_eq!(v["here"]["needs_ok"], serde_json::json!(["t2"]));
+    assert_eq!(v["swarm"]["agents"][0]["name"], "write-one");
+    assert_eq!(v["swarm"]["agents"][0]["runner"], "command");
+    let said = |v: &Value, agent: &str| {
+        let feed = v["swarm"]["feed"].as_array().unwrap();
+        feed.iter()
+            .filter(|p| p["kind"] == "posted" && p["agent"] == agent && p["to"][0] == "ben")
+            .count()
+    };
+    assert_eq!(said(&v, "write-one"), 1);
+    let id = v["here"]["agents"][0]["agent"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let branch = v["swarm"]["tasks"][0]["branch"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let out = |branch: &str, id: &str| git(&wa, &["show", &format!("{branch}:out-{id}.txt")]);
+    let first = out(&branch, &id);
+    assert!(first.contains("Write one"), "{first}");
+    assert!(first.contains("person_only"), "{first}");
+
+    // Ben is not trusted yet: the post waits.
+    b(&["swarm", "post", "@write-one say hello too"]);
+    let v = a(&["swarm", "run"]);
+    let held = v["here"]["held_posts"].as_array().unwrap();
+    assert_eq!(held.len(), 1, "{v:#}");
+    let n = held[0].to_string();
+    let v = a(&["swarm", "pass", &n, "--never"]);
+    assert_eq!(v["here"]["held_posts"], serde_json::json!([]));
+    a(&["swarm", "pass", &n]);
+    until("the agent had the post", &|v| said(v, "write-one") == 2);
+    until("its new version landed", &|_| {
+        out(&branch, &id).contains("say hello too")
+    });
+
+    // Trust is about everything of Ben's.
+    a(&["swarm", "trust", "ben"]);
+    let v = until("t2 in review", &|v| {
+        v["swarm"]["tasks"][1]["state"] == "review"
+    });
+    assert_eq!(v["here"]["needs_ok"], serde_json::json!([]));
+
+    // Merged on the remote: noticed from the trunk alone.
+    git(&wa, &["push", "-q", "origin", &format!("{branch}:main")]);
+    git(&wa, &["fetch", "-q", "origin"]);
+    let v = until("t1 merged", &|v| {
+        v["swarm"]["tasks"][0]["state"] == "merged"
+    });
+    assert_eq!(v["swarm"]["agents"][0]["retired"], true);
+
+    // Ben takes t2 away: the agent here is let go.
+    b(&["swarm", "release", "t2", "--force", "--reason", "mine now"]);
+    a(&["swarm", "pause"]);
+    b(&["swarm", "claim", "t2"]);
+    let v = b(&["swarm", "tasks"]);
+    assert_eq!(v["swarm"]["tasks"][1]["owner"]["name"], "human:ben");
+    let v = until("both agents are done", &|v| {
+        let mine = v["here"]["agents"].as_array().unwrap();
+        mine.len() == 2 && mine.iter().all(|m| m["done"] == true)
+    });
+    assert_eq!(v["here"]["agents"].as_array().unwrap().len(), 2);
+}
+
+/// A coordinator proposes the task, a verifier sends the first try back and
+/// passes the second.
+#[test]
+#[cfg(unix)]
+fn a_swarm_plans_and_checks() {
+    let tmp = tempdir();
+    let root = tmp.path();
+    let git = |dir: &Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    git(root, &["init", "--bare", "-q", "-b", "main", "origin.git"]);
+    let origin = root.join("origin.git");
+    git(root, &["clone", "-q", origin.to_str().unwrap(), "a"]);
+    let wa = root.join("a");
+    for (k, v) in [("user.name", "Ana"), ("user.email", "a@a")] {
+        git(&wa, &["config", k, v]);
+    }
+    git(&wa, &["checkout", "-q", "-b", "main"]);
+    fs::write(wa.join("a.txt"), "a\n").unwrap();
+    git(&wa, &["add", "."]);
+    git(&wa, &["commit", "-qm", "init"]);
+    git(&wa, &["push", "-q", "origin", "main"]);
+    let command = r#"case "$AGENTVC_AGENT_PROMPT" in
+  Split*) "$AGENTVC_BIN" swarm add "Write one" --text "It has to say good" ;;
+  Check*) if grep -q good one.txt
+    then "$AGENTVC_BIN" swarm verdict --ok "Read it"
+    else "$AGENTVC_BIN" swarm verdict --fix "one.txt has to say good"
+    fi ;;
+  "Take in"*) echo good > one.txt ;;
+  "Every task"*) "$AGENTVC_BIN" swarm post "@ana the goal is reached" ;;
+  *) echo bad > one.txt ;;
+esac"#;
+    let wts = root.join("wts");
+    for (k, v) in [
+        ("agentvc.agent-runner", "command"),
+        ("agentvc.agent-command", command),
+        ("agentvc.agent-worktrees", wts.to_str().unwrap()),
+    ] {
+        git(&wa, &["config", k, v]);
+    }
+    let a = |args: &[&str]| agentvc_home(&root.join("home-a"), &wa, args);
+    let until = |what: &str, ok: &dyn Fn(&Value) -> bool| -> Value {
+        let mut v = Value::Null;
+        for _ in 0..150 {
+            v = a(&["swarm", "run", "--verify"]);
+            if ok(&v) {
+                return v;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        panic!("{what}: {v:#}");
+    };
+
+    a(&["swarm", "start", "One good file"]);
+    assert_eq!(a(&["swarm", "plan"])["agent"], "coordinator");
+    let again = a(&["swarm", "plan"]);
+    assert_eq!(again["error"]["code"], "has_coordinator");
+    let v = until("a task is proposed", &|v| {
+        v["swarm"]["tasks"][0]["state"] == "proposed"
+    });
+    assert_eq!(v["swarm"]["tasks"][0]["text"], "It has to say good");
+    a(&["swarm", "approve", "t1"]);
+    let v = until("t1 in review", &|v| {
+        v["swarm"]["tasks"][0]["state"] == "review"
+    });
+    let feed = v["swarm"]["feed"].to_string();
+    assert!(feed.contains("@write-one please fix: one.txt"), "{feed}");
+    assert!(feed.contains("t1 is fine. Read it"), "{feed}");
+    let branch = v["swarm"]["tasks"][0]["branch"].as_str().unwrap();
+    assert_eq!(git(&wa, &["show", &format!("{branch}:one.txt")]), "good");
+
+    // Both tries squashed into one commit, as GitHub does it.
+    let one = git(&wa, &["rev-parse", &format!("{branch}^{{tree}}")]);
+    let one = git(
+        &wa,
+        &["commit-tree", &one, "-p", "origin/main", "-m", "Write one"],
+    );
+    git(&wa, &["push", "-q", "origin", &format!("{one}:main")]);
+    git(&wa, &["fetch", "-q", "origin"]);
+    let v = until("the coordinator looks back", &|v| {
+        v["swarm"]["feed"].to_string().contains("goal is reached")
+    });
+    // Its worker and both verifiers are let go; the coordinator stays.
+    let left: Vec<&Value> = v["swarm"]["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["retired"] == false)
+        .map(|a| &a["name"])
+        .collect();
+    assert_eq!(left, ["coordinator"]);
+}

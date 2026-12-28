@@ -45,6 +45,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
   const items = useMemo<Item[]>(() => {
     const out: Item[] = [
       { id: 'review', icon: 'inbox', label: 'Home', hint: 'Agents that need you, then every workspace', to: '/review' },
+      { id: 'swarms', icon: 'comment', label: 'Swarms', hint: 'Goals several people\'s agents work on together', to: '/swarm' },
       { id: 'agent-permissions', icon: 'check', label: 'Agent permissions', hint: 'What agents may do, per workspace', to: '/settings/agents' },
     ]
     for (const w of workspaces.data?.workspaces ?? []) {

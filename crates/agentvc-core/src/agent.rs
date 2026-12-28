@@ -246,7 +246,12 @@ fn system_prompt(a: &Agent) -> String {
             "You started on branch {at} of the person's stack; what you change lands as a new branch on top of {at}."
         ),
     };
-    format!("{SYSTEM_PROMPT} {where_}")
+    let swarm = a
+        .swarm
+        .as_ref()
+        .map(|l| format!(" {}", crate::swarm_run::briefing(l, true)))
+        .unwrap_or_default();
+    format!("{SYSTEM_PROMPT} {where_}{swarm}")
 }
 
 fn agent_err(code: &'static str, message: impl Into<String>) -> Error {
@@ -656,6 +661,9 @@ pub struct Agent {
     /// is pushed to the PR.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fix: Option<CheckFix>,
+    /// Its place in a swarm: its name there and the task it is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swarm: Option<crate::swarm_run::Link>,
     /// Computed on read: the start branch moved since the agent started.
     #[serde(default)]
     pub stale: bool,
@@ -680,6 +688,16 @@ impl Agent {
     /// The rank in "Needs you": 1 blocked on a question or approval, 2
     /// failed or stalled, 3 tests failing, 4 ready for review, 5 ready but stale.
     pub fn compute_urgency(&self) -> Option<u8> {
+        // A swarm's coordinator and verifiers have no work to review, and a
+        // worker's is with its verifier first.
+        if self.state == AgentState::Ready
+            && self
+                .swarm
+                .as_ref()
+                .is_some_and(|l| l.checking || l.role != crate::swarm::Role::Worker)
+        {
+            return None;
+        }
         match self.state {
             AgentState::Asking | AgentState::NeedsApproval => Some(1),
             AgentState::Failed => Some(2),
@@ -1233,6 +1251,8 @@ pub struct StartRequest {
     pub permissions: Option<String>,
     /// Land by itself when it finishes; defaults to the workspace's.
     pub auto_land: Option<bool>,
+    /// Its place in a swarm ([`crate::swarm_run`]).
+    pub swarm: Option<crate::swarm_run::Link>,
     /// The `agentvc` program, for the worker and the MCP server.
     pub exe: PathBuf,
 }
@@ -1823,6 +1843,7 @@ fn start_inner(
         markers_left: Vec::new(),
         stack_edits: Vec::new(),
         fix: fix.cloned(),
+        swarm: req.swarm.clone(),
         stale: false,
         stalled: false,
         urgency: None,
@@ -1983,6 +2004,7 @@ pub fn start_resolve(
         permissions: None,
         // Reviewed before it lands.
         auto_land: Some(false),
+        swarm: None,
         exe: exe.to_path_buf(),
     };
     start_inner(cwd, &req, Some(h), None)
@@ -2361,6 +2383,7 @@ pub fn start_fix_checks(
         permissions: None,
         // The point is not to wait for a person.
         auto_land: Some(true),
+        swarm: None,
         exe: exe.to_path_buf(),
     };
     start_inner(cwd, &req, None, Some(fix))
@@ -3854,6 +3877,42 @@ fn home_of(a: &Agent, fallback: &Path) -> PathBuf {
 /// Auto-land: put a finished agent's work on the stack by itself. A
 /// landing that can't happen (the branch moved, nothing changed) leaves the
 /// agent ready for review with the reason.
+/// Land a finished agent the way auto-land does: what keeps it from landing
+/// is noted on it, for the person.
+pub(crate) fn land_finished(cwd: &Path, id: &str) -> Result<Agent> {
+    let dir = agent_dir(cwd, id)?;
+    auto_land(&dir, &read_agent(&dir)?, cwd)
+}
+
+/// Note that a verifier looks at a finished swarm agent's work, or no longer.
+pub(crate) fn set_checking(cwd: &Path, id: &str, on: bool) -> Result<()> {
+    let dir = agent_dir(cwd, id)?;
+    let is = |a: &Agent| a.swarm.as_ref().is_some_and(|l| l.checking);
+    if is(&read_agent(&dir)?) != on {
+        update(&dir, |a| {
+            if let Some(l) = &mut a.swarm {
+                l.checking = on;
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+/// Whether agents of the workspace at `cwd` land by themselves.
+pub(crate) fn lands_by_itself(cwd: &Path) -> Result<bool> {
+    let s = settings(cwd, None)?;
+    let set = s.settings.over(&s.defaults).auto_land;
+    Ok(set.unwrap_or(DEFAULT_AUTO_LAND))
+}
+
+/// The runner and model agents of the workspace at `cwd` start with.
+pub(crate) fn runs_with(cwd: &Path) -> Result<(String, Option<String>)> {
+    let s = settings(cwd, None)?;
+    let eff = s.settings.over(&s.defaults);
+    Ok((eff.runner.unwrap_or_else(|| "claude".into()), eff.model))
+}
+
 fn auto_land(dir: &Path, a: &Agent, fallback: &Path) -> Result<Agent> {
     let cwd = home_of(a, fallback);
     match land_as(&cwd, &a.id, true) {
@@ -4285,6 +4344,14 @@ fn turn_command(a: &Agent, dir: &Path, exe: &Path, prompt: &str) -> Command {
                     c.env(key, p);
                 }
             }
+            // These take no system prompt; a plain command gets what was
+            // asked and nothing else.
+            let prompt = match &a.swarm {
+                Some(l) if a.runner != "command" => {
+                    format!("{}\n\n{prompt}", crate::swarm_run::briefing(l, false))
+                }
+                _ => prompt.to_string(),
+            };
             c.env("AGENTVC_AGENT_PROMPT", prompt)
                 .env("AGENTVC_AGENT_MODEL", a.model.as_deref().unwrap_or(""))
                 .env("AGENTVC_AGENT_EFFORT", a.effort.as_deref().unwrap_or(""))
@@ -4332,7 +4399,7 @@ fn turn_command(a: &Agent, dir: &Path, exe: &Path, prompt: &str) -> Command {
                 .args(["--permission-prompt-tool", "mcp__agentvc__approve"])
                 .args([
                     "--allowedTools",
-                    "mcp__agentvc__ask_human,mcp__agentvc__commit_review,mcp__agentvc__squash_branch,mcp__agentvc__fold_branch",
+                    "mcp__agentvc__ask_human,mcp__agentvc__commit_review,mcp__agentvc__squash_branch,mcp__agentvc__fold_branch,mcp__agentvc__swarm_read,mcp__agentvc__swarm_post,mcp__agentvc__swarm_add,mcp__agentvc__swarm_verdict",
                 ])
                 .arg("--append-system-prompt")
                 .arg(system_prompt(a));
@@ -5474,6 +5541,7 @@ mod tests {
             permissions: None,
             // Tests land by hand unless they test auto-land.
             auto_land: Some(false),
+            swarm: None,
             exe: PathBuf::new(),
         }
     }
@@ -5828,6 +5896,7 @@ mod tests {
             &StartRequest {
                 mode: Mode::Auto,
                 auto_land: None,
+                swarm: None,
                 exe: PathBuf::from("true"),
                 ..req("I think changes looks small enough, please squash", "true")
             },

@@ -84,6 +84,9 @@ pub enum Event {
     CommentsChanged {
         targets: Vec<String>,
     },
+    /// A swarm's board, or this machine's part in one, changed; refetch
+    /// `/api/swarms`.
+    SwarmsChanged,
     /// The client fell behind and missed events; it should refetch.
     Resync,
 }
