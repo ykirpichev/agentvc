@@ -37,6 +37,7 @@ pub mod overlaps;
 #[cfg(target_os = "linux")]
 pub mod overlay;
 pub mod overview;
+mod par;
 pub mod patch;
 pub mod prdesc;
 pub mod prwriter;

@@ -2299,6 +2299,53 @@ pub fn list(cwd: &Path, space: Option<&Space>, remote: bool) -> Result<Workspace
     })
 }
 
+/// What git says about one workspace.
+struct Probe {
+    w: Window,
+    log: crate::stack::LogResult,
+    /// Per branch of `log`: commits of the base it does not have.
+    behind: Vec<usize>,
+    /// The branch stopped on a conflict, and its unmerged files.
+    conflicts: Option<(String, usize)>,
+    uncommitted: Vec<String>,
+    uncommitted_count: usize,
+}
+
+/// Ask git about a workspace; `None` when its folder can't be opened.
+fn probe(l: &Local) -> Result<Option<Probe>> {
+    let Ok(w) = Window::open(&l.path) else {
+        return Ok(None);
+    };
+    let log = w.log(false)?;
+    let behind = log
+        .branches
+        .iter()
+        .map(|b| match (&b.tip, &log.base) {
+            (Some(t), Some(base)) => count(&w.repo, &format!("{t}..{base}")),
+            _ => 0,
+        })
+        .collect();
+    let conflicts = log
+        .pending
+        .as_ref()
+        .map(|p| p.branch.clone())
+        .or_else(|| {
+            w.rebase_in_progress()
+                .then(|| log.current.clone())
+                .flatten()
+        })
+        .map(|b| (b, unmerged_files(&l.path)));
+    let (uncommitted, uncommitted_count) = uncommitted_files(&l.path);
+    Ok(Some(Probe {
+        w,
+        log,
+        behind,
+        conflicts,
+        uncommitted,
+        uncommitted_count,
+    }))
+}
+
 fn list_group(
     all: &[Local],
     space: Option<&Space>,
@@ -2308,36 +2355,35 @@ fn list_group(
     here_id: &mut Option<String>,
     out: &mut Vec<WorkspaceInfo>,
 ) -> Result<()> {
-    for l in all {
-        let w = match Window::open(&l.path) {
-            Ok(w) => w,
-            Err(_) => continue,
+    // `git status` of a big worktree takes a while: ask them all at once.
+    let probes = crate::par::map(all, 1, probe);
+    for (l, p) in all.iter().zip(probes) {
+        let Some(Probe {
+            w,
+            log,
+            behind,
+            conflicts: in_conflict,
+            uncommitted,
+            uncommitted_count,
+        }) = p?
+        else {
+            continue;
         };
         let is_here = l.git_dir == here.git_dir;
         if is_here {
             *here_id = Some(l.record.id.clone());
         }
-        let log = w.log(false)?;
         let base = log.base.clone();
-        let pending_branch = log.pending.as_ref().map(|p| p.branch.clone()).or_else(|| {
-            w.rebase_in_progress()
-                .then(|| log.current.clone())
-                .flatten()
-        });
         let page = repo_page(&w);
         let branches = log
             .branches
             .iter()
-            .map(|b| {
+            .zip(behind)
+            .map(|(b, behind)| {
                 let link = space.and_then(|s| attempt_link(s, &b.name, running));
-                let behind = match (&b.tip, &base) {
-                    (Some(t), Some(base)) => count(&w.repo, &format!("{t}..{base}")),
+                let conflicts = match &in_conflict {
+                    Some((branch, n)) if *branch == b.name => *n,
                     _ => 0,
-                };
-                let conflicts = if pending_branch.as_deref() == Some(b.name.as_str()) {
-                    unmerged_files(&l.path)
-                } else {
-                    0
                 };
                 let tracked = w.state.branches.iter().find(|t| t.name == b.name);
                 WsBranch {
@@ -2374,7 +2420,6 @@ fn list_group(
             })
             .collect();
         let busy = busy(&l.git_dir);
-        let (uncommitted, uncommitted_count) = uncommitted_files(&l.path);
         out.push(WorkspaceInfo {
             id: l.record.id.clone(),
             name: l.record.name.clone(),

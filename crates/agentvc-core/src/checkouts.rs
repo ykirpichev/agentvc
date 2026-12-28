@@ -352,9 +352,7 @@ pub enum Source {
 /// The space of the checkout `w` belongs to, and where that came from.
 pub fn space_of(w: &Window) -> (Option<String>, Source) {
     let set = w
-        .repo
-        .git(&["config", "--get", CONFIG_KEY], None)
-        .ok()
+        .ask_config(&["config", "--get", CONFIG_KEY])
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     match set {
@@ -366,8 +364,8 @@ pub fn space_of(w: &Window) -> (Option<String>, Source) {
             } else {
                 &w.state.remote
             };
-            match w.repo.git(&["remote", "get-url", remote], None) {
-                Ok(u) if !u.trim().is_empty() => {
+            match w.ask_config(&["remote", "get-url", remote]) {
+                Some(u) if !u.trim().is_empty() => {
                     (Some(normalize_url(&u, w.path())), Source::Remote)
                 }
                 _ => (None, Source::None),

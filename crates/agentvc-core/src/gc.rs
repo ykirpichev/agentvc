@@ -348,6 +348,60 @@ fn live_objects(space: &Space, pruning: &HashSet<i64>) -> Result<HashSet<Oid>> {
     Ok(live)
 }
 
+/// Tracked files from which a new space starts with a pack.
+const SEED_FROM: usize = 1000;
+
+/// Give a new space the checkout's committed files as one pack, copied out
+/// of the host repo, so its first snapshot writes only what differs. A big
+/// repository would otherwise start as one loose file per
+/// tracked file. Only a head start: when it can't be done, the snapshot
+/// writes everything itself.
+pub(crate) fn seed_from_host(space: &Space) {
+    let host = |args: &[&str]| {
+        let mut c = Command::new("git");
+        c.arg("-C").arg(space.workdir()).args(args);
+        for v in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_PREFIX",
+        ] {
+            c.env_remove(v);
+        }
+        // A partial clone must not download files for this.
+        c.env("GIT_NO_LAZY_FETCH", "1");
+        c
+    };
+    // `-t` marks files a sparse checkout leaves out with `S`.
+    let Ok(ls) = host(&["ls-files", "-s", "-t", "-z"]).output() else {
+        return;
+    };
+    let mut oids: Vec<Oid> = ls
+        .stdout
+        .split(|b| *b == 0)
+        .filter_map(|rec| {
+            // `H 100644 <id> 0\t<path>`
+            let rec = String::from_utf8_lossy(rec);
+            let mut parts = rec.split_whitespace();
+            let (tag, mode, oid) = (parts.next()?, parts.next()?, parts.next()?);
+            // Submodules (160000) are commits of another repository.
+            (tag == "H" && mode != "160000").then_some(())?;
+            Oid::from_hex(oid).ok()
+        })
+        // `git add -N` lists an empty blob it may never have written.
+        .filter(|o| *o != crate::objects::hash_object("blob", b""))
+        .collect();
+    if oids.len() < SEED_FROM {
+        return;
+    }
+    oids.sort();
+    oids.dedup();
+    let git = host(&["pack-objects", "-q", "--delta-base-offset", "--window=0"]);
+    let _ = run_pack_objects(space, git, &oids);
+}
+
 /// Write `oids` into a new packfile with `git pack-objects`, reading them
 /// from the store itself (its layout is a git object directory). Returns
 /// the pack's name, or `Ok(None)` when there was nothing to pack, and an
@@ -357,11 +411,7 @@ fn write_pack(space: &Space, oids: &[Oid]) -> Result<std::result::Result<Option<
         return Ok(Ok(None));
     }
     let store = space.objects();
-    let tmp = space.workdir().join(SPACE_DIR).join("tmp");
-    let gitdir = tmp.join("gc-git");
-    let out = tmp.join(format!("gc-pack-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&out);
-    fs::create_dir_all(&out).at(&out)?;
+    let gitdir = space.workdir().join(SPACE_DIR).join("tmp").join("gc-git");
     if !gitdir.join("HEAD").is_file() {
         let made = Command::new("git")
             .args(["init", "--bare", "-q"])
@@ -374,13 +424,32 @@ fn write_pack(space: &Space, oids: &[Oid]) -> Result<std::result::Result<Option<
         }
     }
     let objects = crate::view::canonical(store.root()).at(store.root())?;
-    let child = Command::new("git")
-        .arg("--git-dir")
+    let mut git = Command::new("git");
+    git.arg("--git-dir")
         .arg(&gitdir)
         .args(["pack-objects", "-q", "--delta-base-offset"])
-        .arg(out.join("pack"))
         .env("GIT_OBJECT_DIRECTORY", &objects)
-        .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+        .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES");
+    run_pack_objects(space, git, oids)
+}
+
+/// Run `git` (a `pack-objects` command without its output name) on `oids`
+/// and put the pack it writes into the space's store.
+fn run_pack_objects(
+    space: &Space,
+    mut git: Command,
+    oids: &[Oid],
+) -> Result<std::result::Result<Option<String>, String>> {
+    let store = space.objects();
+    let out = space
+        .workdir()
+        .join(SPACE_DIR)
+        .join("tmp")
+        .join(format!("gc-pack-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&out);
+    fs::create_dir_all(&out).at(&out)?;
+    let child = git
+        .arg(out.join("pack"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -396,7 +465,9 @@ fn write_pack(space: &Space, oids: &[Oid]) -> Result<std::result::Result<Option<
             list.push_str(&o.to_hex());
             list.push('\n');
         }
-        stdin.write_all(list.as_bytes()).at("git pack-objects")?;
+        // When git gives up early the pipe breaks; its exit status and its
+        // message, read below, say why.
+        let _ = stdin.write_all(list.as_bytes());
     }
     let done = child.wait_with_output().at("git pack-objects")?;
     if !done.status.success() {
@@ -800,6 +871,59 @@ mod tests {
             prune_expire: Some(Duration::ZERO),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_new_space_in_a_big_repo_starts_from_a_pack() {
+        let tmp = crate::testutil::tempdir();
+        let w = tmp.path();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .arg("-C")
+                .arg(w)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(["-c", "core.autocrlf=false"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "-q"]);
+        for i in 0..SEED_FROM + 50 {
+            let d = w.join(format!("d{}", i % 7));
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join(format!("{i}.txt")), format!("file {i}\n")).unwrap();
+        }
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "all"]);
+        let committed = git(&["rev-parse", "HEAD^{tree}"]);
+        // An edit, and a new file git knows only by name.
+        fs::write(w.join("d0/0.txt"), "edited\n").unwrap();
+        fs::write(w.join("new.txt"), "new\n").unwrap();
+        git(&["add", "-N", "new.txt"]);
+
+        let space = Space::init(w).unwrap();
+        let head = space.head_snapshot(ROOT_ATTEMPT).unwrap();
+        let store = space.objects();
+        let flat = crate::snapshot::flatten(store, &Oid::from_hex(&head.tree).unwrap()).unwrap();
+        let read = |p: &str| store.read_blob(&flat[p].1).unwrap();
+        assert_eq!(read("d0/0.txt"), b"edited\n");
+        assert_eq!(read("new.txt"), b"new\n");
+        assert_eq!(read("d1/1.txt"), b"file 1\n");
+        // Only the two changed files and the folders are loose.
+        let mut loose = 0;
+        for d in fs::read_dir(store.root()).unwrap().flatten() {
+            if d.file_name() != "pack" {
+                loose += fs::read_dir(d.path()).unwrap().count();
+            }
+        }
+        assert!(loose <= 12, "{loose} loose objects");
+        // Undoing the changes gives git's own tree.
+        fs::write(w.join("d0/0.txt"), "file 0\n").unwrap();
+        fs::remove_file(w.join("new.txt")).unwrap();
+        let s = space.snapshot(ROOT_ATTEMPT, "manual", None).unwrap();
+        assert_eq!(s.snapshot.tree, committed);
     }
 
     #[test]
