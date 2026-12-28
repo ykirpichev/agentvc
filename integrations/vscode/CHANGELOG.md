@@ -5,6 +5,7 @@
 - Work through a big change file by file: the branch page shows the lines added and removed in each file, filters files by name, and marks files as viewed. `v` marks the open file and opens the next one, `n` and `p` move between files. A mark clears when that file's change does, not when the branch is only restacked.
 - A branch page opens in about half the time on a big repository, and a very long diff shows its first 2,000 lines instead of freezing the page.
 - Changed files with letters outside ASCII in their names open in the review UI.
+- Starting an agent right after a fetch no longer fails now and then with newer versions of git.
 
 ## 0.4.1
 
