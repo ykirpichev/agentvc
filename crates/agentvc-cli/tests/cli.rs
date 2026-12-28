@@ -2911,6 +2911,8 @@ fn tool_worktrees_nest_under_their_folder_and_prune_keeps_work() {
     );
     let repo = tmp.path().join("mono");
     git(tmp.path(), &["clone", "--quiet", "origin.git", "mono"]);
+    // Newer gits prune in the background, also a worktree still being made.
+    git(&repo, &["config", "maintenance.auto", "false"]);
     fs::write(repo.join("README"), "hi\n").unwrap();
     git(&repo, &["add", "-A"]);
     git(&repo, &["commit", "--quiet", "-m", "init"]);
@@ -3083,6 +3085,8 @@ fn undo_repo(tmp: &Path) -> std::path::PathBuf {
     );
     let a = tmp.join("a");
     git(tmp, &["clone", "--quiet", "origin.git", "a"]);
+    // Newer gits prune in the background, also a worktree still being made.
+    git(&a, &["config", "maintenance.auto", "false"]);
     fs::write(a.join("README"), "hi\n").unwrap();
     git(&a, &["add", "-A"]);
     git(&a, &["commit", "--quiet", "-m", "init"]);

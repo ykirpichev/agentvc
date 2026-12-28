@@ -3513,6 +3513,8 @@ mod tests {
         git(&w1, &["checkout", "-q", "-b", "main"]);
         // Stack commands commit with the repo's identity (CI has none).
         git(&w1, &["config", "user.name", "t"]);
+        // Newer gits prune in the background, also a worktree still being made.
+        git(&w1, &["config", "maintenance.auto", "false"]);
         git(&w1, &["config", "user.email", "t@t"]);
         fs::write(w1.join("a.txt"), "a\n").unwrap();
         git(&w1, &["add", "."]);

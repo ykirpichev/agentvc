@@ -5812,6 +5812,8 @@ mod tests {
             ],
         );
         git(&w1, &["config", "user.name", "t"]);
+        // Newer gits prune in the background, also a worktree still being made.
+        git(&w1, &["config", "maintenance.auto", "false"]);
         git(&w1, &["config", "user.email", "t@t"]);
         let w2 = root.join("w2");
         git(

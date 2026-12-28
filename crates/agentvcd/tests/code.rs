@@ -52,6 +52,8 @@ fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
     fs::create_dir_all(main.join("src")).unwrap();
     git(&main, &["init", "-q", "-b", "main"]);
     git(&main, &["config", "user.name", "t"]);
+    // Newer gits prune in the background, also a worktree still being made.
+    git(&main, &["config", "maintenance.auto", "false"]);
     git(&main, &["config", "user.email", "t@t"]);
     fs::write(main.join("a.txt"), "alpha\nbeta\n").unwrap();
     fs::write(main.join("src/lib.rs"), "pub fn answer() -> u32 { 42 }\n").unwrap();
