@@ -176,22 +176,29 @@ pub fn capture_with_modes(
         None => Default::default(),
     };
 
-    for (rel, key, is_symlink, mode, stat, cached) in found {
-        let path = dir.join(&rel);
-        let oid = match cached {
-            Some(oid) => oid,
-            None if is_symlink => {
-                let target = fs::read_link(&path).at(&path)?;
-                store.write_blob(target.to_string_lossy().as_bytes())?
-            }
-            None => {
-                let data = fs::read(&path).at(&path)?;
-                match &lfs {
-                    Some(l) if lfs_tracked.contains(&key) => store.write_blob(&l.clean(&data))?,
-                    _ => store.write_blob(&data)?,
+    // Files to read and hash, in parallel: the first snapshot has them all.
+    let oids: Vec<Result<Oid>> =
+        crate::par::map(&found, 32, |(rel, key, is_symlink, _, _, cached)| {
+            let path = dir.join(rel);
+            Ok(match cached {
+                Some(oid) => *oid,
+                None if *is_symlink => {
+                    let target = fs::read_link(&path).at(&path)?;
+                    store.write_blob(target.to_string_lossy().as_bytes())?
                 }
-            }
-        };
+                None => {
+                    let data = fs::read(&path).at(&path)?;
+                    match &lfs {
+                        Some(l) if lfs_tracked.contains(key) => {
+                            store.write_blob(&l.clean(&data))?
+                        }
+                        _ => store.write_blob(&data)?,
+                    }
+                }
+            })
+        });
+    for ((rel, _, _, mode, stat, cached), oid) in found.into_iter().zip(oids) {
+        let oid = oid?;
         index.record(rel.clone(), stat, oid, cached.is_some());
         files.insert(rel, (mode, oid));
     }

@@ -477,6 +477,7 @@ impl Space {
              VALUES (?1, 'human', 'exploring', ?2, 'workdir', ?3)",
             params![ROOT_ATTEMPT, workdir.to_string_lossy(), now()],
         )?;
+        crate::gc::seed_from_host(&space);
         space.snapshot(ROOT_ATTEMPT, "init", None)?;
         // Remember the host repo's HEAD, so exports are parented on the commit
         // the attempts actually started from.

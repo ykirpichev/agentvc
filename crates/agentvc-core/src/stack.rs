@@ -873,15 +873,29 @@ impl Window {
         let probe = HostRepo {
             workdir: cwd.to_path_buf(),
         };
-        let top = probe
-            .git(&["rev-parse", "--show-toplevel"], None)
+        // One git call for all three: pollers and lists open many windows.
+        let out = probe
+            .git(
+                &[
+                    "rev-parse",
+                    "--show-toplevel",
+                    "--absolute-git-dir",
+                    "--git-common-dir",
+                ],
+                None,
+            )
             .map_err(|_| Error::NotGitRepo(cwd.to_path_buf()))?;
-        let repo = HostRepo::open(Path::new(&top))?;
-        let git_dir = canon(Path::new(
-            &repo.git(&["rev-parse", "--absolute-git-dir"], None)?,
-        ));
-        let common = repo.git(&["rev-parse", "--git-common-dir"], None)?;
-        let common_dir = canon(&repo.workdir.join(common));
+        let mut lines = out.lines();
+        let (Some(top), Some(git_dir), Some(common)) = (lines.next(), lines.next(), lines.next())
+        else {
+            return Err(Error::NotGitRepo(cwd.to_path_buf()));
+        };
+        let repo = HostRepo {
+            workdir: PathBuf::from(top),
+        };
+        let git_dir = canon(Path::new(git_dir));
+        // Relative to where git ran.
+        let common_dir = canon(&cwd.join(common));
         let state = match read_state(&git_dir)? {
             Some(s) => s,
             None => {
