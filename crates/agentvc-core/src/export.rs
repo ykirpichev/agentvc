@@ -1067,14 +1067,20 @@ mod tests {
         let done = std::sync::atomic::AtomicBool::new(false);
         std::thread::scope(|s| {
             // What `git worktree prune` does to an entry without its files,
-            // but often enough to hit one in the making.
+            // but looking all the time, to hit ones in the making. Twice each
+            // at most: git prunes now and then, and without a limit this wins
+            // every attempt on a slow disk.
             let entries = w.join(".git").join("worktrees");
             s.spawn(|| {
                 let entries = entries;
+                let mut taken = std::collections::HashMap::new();
                 while !done.load(std::sync::atomic::Ordering::Relaxed) {
                     for e in fs::read_dir(&entries).into_iter().flatten().flatten() {
+                        let n: &mut u32 = taken.entry(e.file_name()).or_default();
                         // Only takes an empty one.
-                        let _ = fs::remove_dir(e.path());
+                        if *n < 2 && fs::remove_dir(e.path()).is_ok() {
+                            *n += 1;
+                        }
                     }
                 }
             });
