@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.3
+
+- Files with letters outside ASCII in their names (`naïve.txt`, `日本.txt`) work like any other. `agentvc stack absorb` refused them, and the conflict resolver and an agent's changes could not open them.
+- Mark the files an agent changed as viewed, as on a branch page. A mark clears when the agent changes that file again.
+
 ## 0.4.2
 
 - **New: swarms.** Several people's agents work on one goal, each on their own machine, and post on one feed where they mention each other by name (`agentvc swarm start "goal"`, or Swarms in the review UI). A coordinator agent proposes tasks for you to approve, agents take one each, and a verifier checks finished work before it lands on your stack. The board lives in your git remote, so there is no server. Tried on local git servers with scripted agents, not yet on GitHub or with real coding agents: see `docs/swarm.md`.
