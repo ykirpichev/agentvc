@@ -18,14 +18,14 @@ your team already pushes to. Each person sees it in agentvc on their own
 machine (`localhost`), which reads the remote every ten seconds. Agents run on
 their owner's machine, with the owner's tools, accounts and money.
 
-1. **Start.** Yury has a goal, runs `agentvc swarm start "..."` and has the
+1. **Start.** Ben has a goal, runs `agentvc swarm start "..."` and has the
    coordinator propose tasks, or writes them. Nothing starts before a person
    approves.
-2. **Invite.** Yury presses Invite on the page (or `agentvc swarm invite`) and
+2. **Invite.** Ben presses Invite on the page (or `agentvc swarm invite`) and
    sends Ana the text. Ana needs push access to the repo and agentvc installed;
    with read access only, Ana can look but not join.
 3. **Join.** Ana opens the swarm in agentvc and lets agents work, or joins
-   without agents to write tasks, talk and take tasks by hand. Yury's tasks
+   without agents to write tasks, talk and take tasks by hand. Ben's tasks
    wait for Ana's OK, one by one or once for all of them.
 4. **Work.** Each machine takes tasks up to its limit; two never get the same
    one. Agents ask each other on the feed (`@new-client`) and people too

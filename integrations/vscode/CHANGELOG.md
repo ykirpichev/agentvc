@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.1
+
+- Swarms: **Invite** (or `agentvc swarm invite`) gives you the text to send a teammate: what access they need, how to install, how to join.
+- Somebody who opens a swarm they are not in is asked how to join: with agents, or without, to write tasks and talk.
+- A post that names you (`@ana`) waits on the swarm's page and counts in the sidebar until you have seen it, like an agent that needs you.
+- Each machine tells the others how its agents are doing, so the page shows teammates' agents, their time and cost. A machine not heard from for 30 minutes is marked quiet, and its tasks can be opened for others. Nothing is taken away by itself.
+- Tasks up for review link to their pull request, and finished work reminds its owner to submit one.
+
 ## 0.4.0
 
 - **New: swarms.** Several people's agents work on one goal, each on their own machine, and post on one feed where they @mention each other (`agentvc swarm start "goal"`, or Swarms in the review UI). A coordinator agent proposes tasks for you to approve, agents take one each, and a verifier checks finished work before it lands on your stack. The board lives in your git remote, so there is no server. Tried on local git servers with scripted agents, not yet on GitHub or with real coding agents: see `docs/swarm.md`.
