@@ -172,9 +172,9 @@ fn lost_ref_race(stderr: &str) -> bool {
 fn lost_worktree_race(args: &[&str], stderr: &str) -> bool {
     args.windows(2).any(|w| w == ["worktree", "add"])
         && stderr.contains("worktrees/")
-        && (stderr.contains("No such file or directory")
-            // Windows, while the pruned directory is on its way out.
-            || (cfg!(windows) && stderr.contains("Permission denied")))
+        // The reason differs: Windows says "Permission denied" while the
+        // directory is on its way out, and macOS "Invalid argument".
+        && (stderr.contains("could not open '") || stderr.contains("No such file or directory"))
 }
 
 impl HostRepo {
@@ -1055,6 +1055,14 @@ mod tests {
     fn a_worktree_pruned_while_it_is_made_is_made_again() {
         let e = "fatal: could not open '.git/worktrees/w2/locked' for writing: No such file or directory";
         assert!(lost_worktree_race(&["worktree", "add", "w2"], e));
+        for why in ["Permission denied", "Invalid argument"] {
+            let e = e.replace("No such file or directory", why);
+            assert!(lost_worktree_race(&["worktree", "add", "w2"], &e));
+        }
+        assert!(!lost_worktree_race(
+            &["worktree", "add", "w2", "b"],
+            "fatal: 'b' is already used by worktree at '/home/me/.agentvc/worktrees/w1'"
+        ));
         assert!(!lost_worktree_race(&["worktree", "remove", "w2"], e));
         assert!(!lost_worktree_race(
             &["worktree", "add", "w2"],
