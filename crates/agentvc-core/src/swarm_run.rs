@@ -25,7 +25,7 @@ use crate::error::{Error, IoContext, Result};
 use crate::filelock;
 use crate::space::now;
 use crate::stack::Window;
-use crate::swarm::{handle, Board, Live, LiveAgent, Post, Role, Swarm, Task, TaskState};
+use crate::swarm::{handle, Board, ChatState, Live, LiveAgent, Post, Role, Swarm, Task, TaskState};
 
 /// Tasks worked on here at once when `swarm run` does not say.
 pub const DEFAULT_MAX: usize = 2;
@@ -210,6 +210,9 @@ pub struct Here {
     /// What this machine last told the others about its agents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub said_live: Option<Live>,
+    /// Why the swarm's channel gets no posts from here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_error: Option<String>,
 }
 
 impl Here {
@@ -247,6 +250,7 @@ impl Here {
             trunk_at: 0,
             seen_by_me: 0,
             said_live: None,
+            chat_error: None,
         }
     }
 
@@ -436,6 +440,14 @@ pub fn pass_on(cwd: &Path, s: &Swarm, posts: &[usize], on: bool) -> Result<()> {
     })
 }
 
+/// Keep why the swarm's channel could not be served, or that it can.
+pub(crate) fn chat_error(cwd: &Path, id: &str, why: Option<String>) -> Result<()> {
+    if here(cwd, id)?.and_then(|h| h.chat_error) != why {
+        change(cwd, id, |h| h.chat_error = why)?;
+    }
+    Ok(())
+}
+
 /// The person here has seen the posts up to `post`.
 pub fn seen(cwd: &Path, id: &str, post: usize) -> Result<()> {
     change(cwd, id, |h| h.seen_by_me = h.seen_by_me.max(post))
@@ -450,6 +462,14 @@ pub fn trust(cwd: &Path, s: &Swarm, who: &str, on: bool) -> Result<Vec<String>> 
         .iter()
         .filter(|p| p.member.id == who || handle(&p.member.name) == who)
         .map(|p| p.member.id.clone())
+        // People who write from a messenger, by id only: a name there is
+        // easy to take.
+        .chain(
+            s.feed
+                .iter()
+                .find(|p| p.via.is_some() && p.member == who)
+                .map(|p| p.member.clone()),
+        )
         .collect();
     if ids.is_empty() {
         return Err(run_err(
@@ -670,6 +690,11 @@ pub struct Did {
     pub swarm: String,
     pub task: Option<String>,
     pub text: String,
+}
+
+/// Whether [`tick`] asks the remote about `id`.
+pub(crate) fn has_rounds(cwd: &Path, id: &str) -> bool {
+    live(cwd).is_ok_and(|v| v.iter().any(|h| h.swarm == id))
 }
 
 /// Swarms with something to do here.
@@ -1317,8 +1342,18 @@ pub struct Status {
     pub for_me: Vec<usize>,
     /// How each machine's agents are doing, by member id.
     pub live: BTreeMap<String, Live>,
+    /// The messenger channel that shows it.
+    pub chat: Option<Channel>,
     /// Tasks others are working on whose machine went quiet: since when.
     pub quiet: BTreeMap<String, i64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Channel {
+    #[serde(flatten)]
+    pub state: ChatState,
+    /// Whether this machine has the token to carry posts there.
+    pub token_here: bool,
 }
 
 /// When `t`'s machine last gave a sign of life, if that is long ago.
@@ -1373,6 +1408,13 @@ pub fn status(b: &Board, cwd: &Path, s: &Swarm) -> Result<Status> {
             .filter_map(|t| Some((t.id.clone(), quiet_since(s, &live, &b.me.id, t)?)))
             .collect(),
         live,
+        chat: b
+            .chat(&s.id)?
+            .filter(|(_, c)| !c.off)
+            .map(|(_, c)| Channel {
+                token_here: crate::slack::token(&c.team).is_some(),
+                state: c,
+            }),
         verifies: h.verifies()?,
         needs_ok: s
             .tasks

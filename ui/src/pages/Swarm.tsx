@@ -521,8 +521,19 @@ function Board({ d, act, busy, can }: { d: SwarmDetail; act: Act; busy: boolean;
     const el = box.current
     if (el && atEnd.current) el.scrollTop = el.scrollHeight
   }, [last])
+  const { chat, chat_error } = d.here
   return (
     <section className="sw-board">
+      {chat && (
+        <p className="small muted sw-lead">
+          Also in{' '}
+          <a href={`https://app.slack.com/client/${encodeURIComponent(chat.team)}/${encodeURIComponent(chat.channel)}`} target="_blank" rel="noreferrer">
+            Slack ({chat.team_name})
+          </a>
+          . Replies there show up here.
+          {chat_error && <span> This machine could not reach it: {chat_error}</span>}
+        </p>
+      )}
       <label className="sw-quiet small muted">
         <input type="checkbox" checked={quiet} onChange={(e) => setQuiet(e.target.checked)} /> Only messages
       </label>

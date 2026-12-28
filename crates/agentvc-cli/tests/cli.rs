@@ -3865,6 +3865,9 @@ fn a_swarm_is_shared_through_the_remote() {
     assert_eq!(here["for_me"].as_array().unwrap().len(), 1, "{here}");
     let invite = a(&["swarm", "invite"])["invite"].clone();
     assert!(invite.as_str().unwrap().contains(&id), "{invite}");
+    let setup = a(&["swarm", "slack", "setup"]);
+    let scopes = &setup["manifest"]["oauth_config"]["scopes"]["bot"];
+    assert!(scopes.to_string().contains("chat:write"), "{setup}");
     b(&["swarm", "submit", "t1", "--branch", "api", "--pr", "4"]);
     let f = b(&["swarm", "board", "--task", "t1", "--after", "2"]);
     let kinds: Vec<&str> = f["posts"]

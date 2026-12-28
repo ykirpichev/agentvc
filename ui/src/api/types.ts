@@ -1254,6 +1254,8 @@ export interface SwarmPost {
   task: string | null
   to: string[]
   text: string
+  /** The messenger message it was carried over from. */
+  via?: string
 }
 
 export interface SwarmAgent {
@@ -1301,6 +1303,10 @@ export interface SwarmHere {
   live: Record<string, { at: number; agents: Record<string, SwarmLiveAgent> }>
   /** Tasks others work on whose machine went quiet, and since when. */
   quiet: Record<string, number>
+  /** The messenger channel that shows the swarm. */
+  chat: { app: string; team: string; team_name: string; channel: string; token_here: boolean } | null
+  /** Why this machine could not serve it. */
+  chat_error?: string
   trusted: string[]
   allowed: string[]
   error?: string

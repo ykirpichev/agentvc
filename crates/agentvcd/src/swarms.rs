@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 
 use agentvc_core::agent::{self, AgentState};
 use agentvc_core::swarm::{Board, Member, NewTask, Swarm, TaskState};
+use agentvc_core::swarm_chat::Chat;
 use agentvc_core::swarm_run::{self, Status};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
@@ -413,6 +414,35 @@ async fn act(
     st.poke_swarms();
     st.send(Event::SwarmsChanged);
     Ok(Json(r))
+}
+
+/// Serve the messenger channels of this clone's swarms. Apart from the
+/// rounds, because a messenger wants its messages one a second.
+pub(crate) fn spawn_chat(state: AppState) {
+    tokio::spawn(async move {
+        let mut wait = EVERY;
+        let mut chat = Chat::default();
+        loop {
+            tokio::time::sleep(wait).await;
+            let dir = state.workdir().to_path_buf();
+            let mut c = std::mem::take(&mut chat);
+            let done = blocking(move || {
+                let r = c.round(&dir);
+                Ok((c, r))
+            })
+            .await;
+            let ok = done.is_ok_and(|(c, r)| {
+                chat = c;
+                r.is_ok()
+            });
+            wait = if ok {
+                tell(&state).await;
+                EVERY
+            } else {
+                (wait * 2).min(Duration::from_secs(300))
+            };
+        }
+    });
 }
 
 /// Take tasks of the swarms joined here with `swarm run`, and look after

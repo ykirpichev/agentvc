@@ -557,7 +557,7 @@ pub fn pr_body(space: &Space, winner: &Attempt, export: &ExportResult) -> Result
 /// Root certificates from `SSL_CERT_FILE`, when set: corporate proxies and
 /// sandboxes re-sign TLS with their own CA, which the built-in Mozilla roots
 /// don't trust. As with curl and OpenSSL, the file replaces the defaults.
-fn roots_from_env() -> Option<ureq::tls::RootCerts> {
+pub(crate) fn roots_from_env() -> Option<ureq::tls::RootCerts> {
     let path = std::env::var_os("SSL_CERT_FILE")?;
     let pem = std::fs::read(path).ok()?;
     let certs: Vec<_> = ureq::tls::parse_pem(&pem)

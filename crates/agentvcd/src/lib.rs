@@ -165,6 +165,7 @@ impl AppState {
             config.poll_interval * 2,
         );
         swarms::spawn_rounds(state.clone());
+        swarms::spawn_chat(state.clone());
         if let Some(every) = config.pr_poll {
             spawn_pr_poller(state.clone(), every);
         }

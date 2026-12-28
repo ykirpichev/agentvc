@@ -47,6 +47,10 @@ const LOCAL_PREFIX: &str = "refs/agentvc/remote-swarm/";
 /// harm.
 pub const LIVE_PREFIX: &str = "refs/agentvc/swarm-live/";
 const LOCAL_LIVE_PREFIX: &str = "refs/agentvc/remote-swarm-live/";
+/// Which messenger channel shows a swarm, and up to which post
+/// ([`ChatState`]). See [`crate::swarm_chat`].
+pub const CHAT_PREFIX: &str = "refs/agentvc/swarm-chat/";
+const LOCAL_CHAT_PREFIX: &str = "refs/agentvc/remote-swarm-chat/";
 /// `git config`: the remote (name or URL) that holds the logs, when it is
 /// not the stack's remote, e.g. a private repo beside a public one.
 pub const REMOTE_CONFIG: &str = "agentvc.swarm-remote";
@@ -154,6 +158,11 @@ pub enum Kind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         task: Option<String>,
         text: String,
+        /// Written in a messenger and carried over: which message it is
+        /// there, so that it is carried over once. The writer
+        /// ([`Event::member`]) is that person's id there, never a machine.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        via: Option<String>,
     },
     Closed,
 }
@@ -240,6 +249,9 @@ pub struct Post {
     /// The agents and people it mentions, by name; `all` for everyone.
     pub to: Vec<String>,
     pub text: String,
+    /// The messenger message it was carried over from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
 }
 
 /// A named agent in the swarm.
@@ -508,7 +520,7 @@ impl Swarm {
                     None => return false,
                 }
             }
-            Kind::Posted { task, text } => {
+            Kind::Posted { task, text, .. } => {
                 if clean(text, POST_MAX).is_empty()
                     || task.as_ref().is_some_and(|t| self.task(t).is_err())
                 {
@@ -624,7 +636,7 @@ impl Swarm {
                 },
             ),
             Kind::AgentRetired { name } => (None, format!("retired @{name}")),
-            Kind::Posted { task, text } => (task.clone(), text.clone()),
+            Kind::Posted { task, text, .. } => (task.clone(), text.clone()),
             Kind::Closed => (None, "closed the swarm".into()),
         };
         let text = clean(&text, TEXT_MAX);
@@ -652,6 +664,10 @@ impl Swarm {
                 Vec::new()
             },
             text,
+            via: match &e.kind {
+                Kind::Posted { via, .. } => via.as_deref().map(|v| line(v, 200)),
+                _ => None,
+            },
         });
     }
 
@@ -880,6 +896,32 @@ pub struct LiveAgent {
     pub cost_usd: f64,
 }
 
+/// The channel that shows a swarm. Kept beside the log, so whoever holds the
+/// messenger's token can carry posts there, for the whole team.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChatState {
+    /// The messenger: `slack`.
+    pub app: String,
+    /// The workspace there, by id and name.
+    pub team: String,
+    #[serde(default)]
+    pub team_name: String,
+    pub channel: String,
+    /// When it was connected; older messages are none of the swarm's.
+    pub since: i64,
+    /// Posts up to this number are in the channel.
+    pub sent: usize,
+    /// The machine that last sent some, and when it started to.
+    pub by: String,
+    pub at: i64,
+    /// It is still at it, or died before it could say it was done.
+    #[serde(default)]
+    pub sending: bool,
+    /// Disconnected.
+    #[serde(default)]
+    pub off: bool,
+}
+
 /// Who can read what goes into the log.
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -902,6 +944,7 @@ pub struct Board {
     lock: PathBuf,
     local: String,
     local_live: String,
+    local_chat: String,
     pub me: Member,
     /// Write as this agent of ours instead of as the person.
     pub agent: Option<String>,
@@ -939,6 +982,7 @@ impl Board {
             lock: w.common_dir.join("agentvc").join("swarm.lock"),
             local: format!("{LOCAL_PREFIX}{}/", &key[..8]),
             local_live: format!("{LOCAL_LIVE_PREFIX}{}/", &key[..8]),
+            local_chat: format!("{LOCAL_CHAT_PREFIX}{}/", &key[..8]),
             code: w.state.remote.clone(),
             repo: w.repo,
             remote,
@@ -1061,6 +1105,7 @@ Your agents run on your machine, with your tools and accounts. A task somebody e
             &self.remote,
             &format!("+{from}:{to}"),
             &format!("+{LIVE_PREFIX}{live}:{}{live}", self.local_live),
+            &format!("+{CHAT_PREFIX}{live}:{}{live}", self.local_chat),
         ];
         match self.repo.git(&args, None) {
             Ok(_) => {}
@@ -1220,6 +1265,79 @@ Your agents run on your machine, with your tools and accounts. A task somebody e
             .collect())
     }
 
+    /// The swarms this clone has read, by id.
+    pub fn known(&self) -> Result<Vec<String>> {
+        Ok(self.copies()?.into_keys().collect())
+    }
+
+    /// The channel that shows `id`, as this clone last read it, and the
+    /// commit that says so.
+    pub fn chat(&self, id: &str) -> Result<Option<(String, ChatState)>> {
+        check_id(id)?;
+        let Some(tip) = self.repo.rev(&format!("{}{id}/state", self.local_chat)) else {
+            return Ok(None);
+        };
+        let body = self.repo.git(&["log", "-1", "--format=%b", &tip], None)?;
+        // From a newer agentvc: left alone.
+        Ok(serde_json::from_str(body.trim()).ok().map(|c| (tip, c)))
+    }
+
+    /// Replace the channel state read as commit `old`. False when somebody
+    /// else did so first.
+    pub fn set_chat(&self, id: &str, old: Option<&str>, new: &ChatState) -> Result<bool> {
+        check_id(id)?;
+        let _l = self.locked()?;
+        let tree = self.repo.git(&["mktree"], Some(""))?;
+        // The random part tells two machines' writes of the same second apart.
+        let body = serde_json::to_string(new).expect("serializes");
+        let msg = format!("swarm: chat {}\n\n{body}\n", random_hex(8));
+        let c = self.repo.git(
+            &[
+                "-c",
+                "user.name=agentvc",
+                "-c",
+                "user.email=agentvc@localhost",
+                "commit-tree",
+                &tree,
+            ],
+            Some(&msg),
+        )?;
+        let (r, local) = (
+            format!("{CHAT_PREFIX}{id}/state"),
+            format!("{}{id}/state", self.local_chat),
+        );
+        let lease = format!("--force-with-lease={r}:{}", old.unwrap_or(""));
+        let to = format!("{c}:{r}");
+        let args = ["push", "--quiet", "--no-verify", &lease, &self.remote, &to];
+        if let Err(e) = self.repo.git(&args, None) {
+            // The answer can get lost after the push went through.
+            self.fetch(Some(id))?;
+            let at = self.repo.rev(&local);
+            return if at.as_ref() == Some(&c) {
+                Ok(true)
+            } else if at.as_deref() == old {
+                Err(self.remote_error(e, &r))
+            } else {
+                Ok(false)
+            };
+        }
+        self.repo.git(&["update-ref", &local, &c], None)?;
+        Ok(true)
+    }
+
+    /// Whether the board may take text from a messenger, whose people did
+    /// not choose to write where everyone can read.
+    pub fn check_private(&self) -> Result<()> {
+        match self.visibility() {
+            Visibility::Private | Visibility::NotGithub => Ok(()),
+            v => Err(swarm_err(
+                "public_repo",
+                format!("{} is a public repository, or GitHub did not say: what people write to the swarm in the channel is copied to its board, where anyone could read it. Pass --public if that is fine", self.remote),
+                json!({ "remote": self.remote, "visibility": v }),
+            )),
+        }
+    }
+
     /// Swarm `id` as this clone last read it, without asking the remote.
     pub fn last_seen(&self, id: &str) -> Result<Swarm> {
         check_id(id)?;
@@ -1278,6 +1396,43 @@ Your agents run on your machine, with your tools and accounts. A task somebody e
                 json!({ "swarms": many.iter().map(|s| &s.id).collect::<Vec<_>>() }),
             )),
         }
+    }
+
+    /// Carry over what `who` wrote in a messenger, once: `via` says which
+    /// message it is. True when it was not there yet.
+    pub fn carry_over(
+        &self,
+        id: &str,
+        who: &Member,
+        via: &str,
+        at: i64,
+        task: Option<&str>,
+        text: &str,
+    ) -> Result<bool> {
+        // Cut, not refused: nobody there would see the refusal.
+        let text = clean(text, POST_MAX);
+        let mut new = false;
+        self.append_events(id, |s| {
+            new = !text.is_empty()
+                && !s.closed
+                && !s.feed.iter().any(|p| p.via.as_deref() == Some(via));
+            if !new {
+                return Ok(vec![]);
+            }
+            Ok(vec![Event {
+                id: random_hex(16),
+                at: at.min(now()),
+                by: who.name.clone(),
+                member: who.id.clone(),
+                agent: None,
+                kind: Kind::Posted {
+                    task: task.filter(|t| s.task(t).is_ok()).map(str::to_string),
+                    text: text.clone(),
+                    via: Some(via.to_string()),
+                },
+            }])
+        })?;
+        Ok(new)
     }
 
     fn event(&self, kind: Kind) -> Event {
@@ -1391,6 +1546,16 @@ Your agents run on your machine, with your tools and accounts. A task somebody e
         id: &str,
         mut decide: impl FnMut(&Swarm) -> Result<Vec<Kind>>,
     ) -> Result<Swarm> {
+        self.append_events(id, |s| {
+            Ok(decide(s)?.into_iter().map(|k| self.event(k)).collect())
+        })
+    }
+
+    fn append_events(
+        &self,
+        id: &str,
+        mut decide: impl FnMut(&Swarm) -> Result<Vec<Event>>,
+    ) -> Result<Swarm> {
         check_id(id)?;
         let _l = self.locked()?;
         let give_up = Instant::now() + APPEND_FOR;
@@ -1398,8 +1563,8 @@ Your agents run on your machine, with your tools and accounts. A task somebody e
         for attempt in 0u32.. {
             self.fetch(Some(id))?;
             let (tip, s) = self.read(id)?;
-            let kinds = decide(&s)?;
-            if kinds.is_empty() {
+            let events = decide(&s)?;
+            if events.is_empty() {
                 return Ok(s);
             }
             if s.closed {
@@ -1409,7 +1574,6 @@ Your agents run on your machine, with your tools and accounts. A task somebody e
                     json!({ "swarm": id }),
                 ));
             }
-            let events: Vec<Event> = kinds.into_iter().map(|k| self.event(k)).collect();
             // What would count for nothing is not written.
             let mut after = s.clone();
             if let Some(e) = events.iter().find(|e| !after.apply(e)) {
@@ -1696,6 +1860,7 @@ Your agents run on your machine, with your tools and accounts. A task somebody e
             Ok(vec![Kind::Posted {
                 task: task.map(str::to_string),
                 text: text.clone(),
+                via: None,
             }])
         })
     }
