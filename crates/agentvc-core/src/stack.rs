@@ -165,6 +165,8 @@ pub struct MergeOptions {
     pub repo: Option<String>,
     /// Say whether the bottom PR could merge, change nothing.
     pub dry_run: bool,
+    /// A PR without any checks is not ready: they may not have started yet.
+    pub expect_checks: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -176,13 +178,14 @@ pub struct MergedPr {
 }
 
 /// Why `stack merge` stopped before the target.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MergeStop {
     pub branch: String,
     pub number: Option<u64>,
     /// `checks_pending`, `checks_failed`, `changes_requested`, `pr_draft`,
     /// `not_mergeable`, `blocked`, `not_pushed`, `no_pr`, `pr_closed`,
-    /// `merge_failed`, `conflict`.
+    /// `merge_failed`, `conflict`; of a merge that waits, also `changed`
+    /// and `timeout`.
     pub code: String,
     pub message: String,
 }
@@ -247,6 +250,9 @@ pub struct State {
     /// How agents started in this workspace run (`agentvc workspace agents`).
     #[serde(default, skip_serializing_if = "crate::agent::AgentSettings::is_empty")]
     pub agents: crate::agent::AgentSettings,
+    /// Merges asked for ahead of time (`agentvc stack merge --when-ready`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auto_merge: Vec<crate::automerge::AutoMerge>,
 }
 
 /// A branch moved by restack.
@@ -924,6 +930,7 @@ impl Window {
                     branches: Vec::new(),
                     pending: None,
                     agents: Default::default(),
+                    auto_merge: Vec::new(),
                 }
             }
         };
@@ -1189,6 +1196,29 @@ impl Window {
         self.repo
             .git(&["fetch", "--quiet", &self.state.remote, &spec], None)?;
         Ok(true)
+    }
+
+    pub(crate) fn tracked(&self, name: &str) -> Option<&Tracked> {
+        self.find(name).map(|i| &self.state.branches[i])
+    }
+
+    /// The branch `stack merge` merges up to: the one given, else the
+    /// current one.
+    pub(crate) fn merge_target(&self, opts: &MergeOptions) -> Result<String> {
+        match &opts.branch {
+            Some(b) => {
+                self.require_tracked(b)?;
+                Ok(b.clone())
+            }
+            None => self.require_current(),
+        }
+    }
+
+    /// `target` and the branches below it, bottom first.
+    pub(crate) fn merge_chain(&self, target: &str) -> Vec<String> {
+        let mut chain = self.downstack(target);
+        chain.reverse();
+        chain
     }
 
     pub(crate) fn find(&self, name: &str) -> Option<usize> {
@@ -3877,13 +3907,7 @@ impl Window {
     ) -> Result<MergeResult> {
         self.settle()?;
         let repo = self.github_repo(opts.repo.as_deref())?;
-        let target = match &opts.branch {
-            Some(b) => {
-                self.require_tracked(b)?;
-                b.clone()
-            }
-            None => self.require_current()?,
-        };
+        let target = self.merge_target(opts)?;
         let method = opts.method.clone().unwrap_or_else(|| "squash".into());
         if !matches!(method.as_str(), "squash" | "merge" | "rebase") {
             return Err(stack_err(
@@ -3891,8 +3915,7 @@ impl Window {
                 format!("merge method {method}: use squash, merge or rebase"),
             ));
         }
-        let mut chain = self.downstack(&target);
-        chain.reverse();
+        let chain = self.merge_chain(&target);
         // The whole stack merging touches: re-pushed after each merge.
         let stack = self.upstack(&chain[0]);
         let bottom = &self.state.branches[self.find(&chain[0]).expect("tracked")];
@@ -3944,6 +3967,8 @@ impl Window {
             code: code.to_string(),
             message: msg,
         };
+        // Any PR so far had checks, so the ones pushed again get them too.
+        let mut had_checks = false;
         for name in chain {
             let Some(i) = self.find(&name) else {
                 continue; // merged and dropped by an earlier sync
@@ -3972,6 +3997,10 @@ impl Window {
             self.save()?;
             result.statuses.push((name.clone(), brief.clone()));
             let tip = self.branch_tip(&name);
+            // The merge before this one pushed this branch a moment ago:
+            // GitHub may still show the old head, or no checks yet.
+            let fresh = !result.merged.is_empty() && self.state.branches[i].pushed == tip;
+            had_checks |= brief.checks != "none";
             let why: Option<(&str, String)> = if f.state == "merged" {
                 None
             } else if f.state == "closed" {
@@ -3980,6 +4009,11 @@ impl Window {
                 Some((
                     "pr_draft",
                     format!("PR #{n} of {name} is a draft; mark it ready for review"),
+                ))
+            } else if fresh && f.head_sha != tip {
+                Some((
+                    "checks_pending",
+                    format!("PR #{n} of {name} was just pushed again; run this again when its checks pass"),
                 ))
             } else if f.head_sha != tip {
                 Some((
@@ -3996,6 +4030,8 @@ impl Window {
                 ))
             } else if brief.checks == "pending" {
                 Some(("checks_pending", format!("checks are still running on PR #{n} of {name}; run this again when they pass")))
+            } else if brief.checks == "none" && (opts.expect_checks || (fresh && had_checks)) {
+                Some(("checks_pending", format!("no checks have started on PR #{n} of {name} yet; run this again when they pass")))
             } else if brief.review == "changes_requested" {
                 Some((
                     "changes_requested",
@@ -5448,6 +5484,7 @@ impl Window {
             branches: Vec::new(),
             pending: None,
             agents: Default::default(),
+            auto_merge: Vec::new(),
         });
         for n in &moving {
             let t = self.state.branches[self.find(n).expect("tracked")].clone();
@@ -5692,11 +5729,11 @@ fn graphite_parent(repo: &HostRepo, branch: &str) -> Option<(String, Option<Stri
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::process::Command;
 
-    fn git(dir: &Path, args: &[&str]) -> String {
+    pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
         let out = Command::new("git")
             .arg("-C")
             .arg(dir)
@@ -5772,14 +5809,14 @@ mod tests {
     }
 
     /// A bare "origin" with main, a clone, and a linked worktree `w2`.
-    struct Fixture {
+    pub(crate) struct Fixture {
         _t: crate::testutil::TestDir,
-        origin: PathBuf,
-        w1: PathBuf,
-        w2: PathBuf,
+        pub(crate) origin: PathBuf,
+        pub(crate) w1: PathBuf,
+        pub(crate) w2: PathBuf,
     }
 
-    fn setup() -> Fixture {
+    pub(crate) fn setup() -> Fixture {
         let t = crate::testutil::tempdir();
         let root = t.path().to_path_buf();
         let seed = root.join("seed");
@@ -6232,7 +6269,7 @@ mod tests {
     /// With `origin`: PR heads are read from it, check runs report each
     /// PR's `x_checks` (default `success`), and merging a PR squashes its
     /// branch into origin's main.
-    fn fake_github_on(
+    pub(crate) fn fake_github_on(
         origin: Option<PathBuf>,
     ) -> (
         Api,
@@ -6490,7 +6527,9 @@ mod tests {
                         .find(|p| p["head"]["sha"] == sha)
                         .and_then(|p| p["x_checks"].as_str().map(str::to_string))
                         .unwrap_or_else(|| "success".into());
-                    if c == "in_progress" {
+                    if c == "none" {
+                        json!({ "check_runs": [] })
+                    } else if c == "in_progress" {
                         json!({ "check_runs": [{ "name": "ci", "status": "in_progress" }] })
                     } else {
                         json!({ "check_runs": [{ "name": "ci", "status": "completed", "conclusion": c }] })

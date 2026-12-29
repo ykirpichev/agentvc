@@ -429,6 +429,15 @@ pub enum Op {
     },
     /// Undo that workspace's latest stack command (`agentvc stack undo`).
     Undo,
+    /// The same once they are ready (`stack merge --when-ready`): the
+    /// daemon merges them as their checks pass.
+    MergeWhenReady {
+        branch: String,
+    },
+    /// Call that off for every merge `branch` is part of.
+    CancelMerge {
+        branch: String,
+    },
     /// Merge the stack's PRs up to `branch` on GitHub (`agentvc stack merge`).
     Merge {
         branch: String,
@@ -496,6 +505,8 @@ impl Op {
             | Op::Checkout { branch }
             | Op::Create { branch, .. }
             | Op::Merge { branch }
+            | Op::MergeWhenReady { branch }
+            | Op::CancelMerge { branch }
             | Op::Adopt { branch, .. }
             | Op::Revise { branch, .. }
             | Op::Squash { branch, .. }
@@ -527,6 +538,8 @@ impl Op {
             } => format!("create {branch}"),
             Op::Undo => "undo".into(),
             Op::Merge { branch } => format!("merge --branch {branch}"),
+            Op::MergeWhenReady { branch } => format!("merge --when-ready --branch {branch}"),
+            Op::CancelMerge { branch } => format!("merge --cancel --branch {branch}"),
             Op::Submit { branch: None } => "submit --all".into(),
             Op::Submit { branch: Some(b) } => format!("submit --branch {b}"),
             Op::Commit {
@@ -746,6 +759,13 @@ fn run_op(w: &mut Window, op: &Op, keep: bool) -> Result<Value> {
             Ok(json!({ "created": t }))
         }
         Op::Undo => Ok(json!(crate::stackundo::undo(w, None)?)),
+        Op::MergeWhenReady { branch } => {
+            Ok(json!(w.merge_when_ready(&crate::stack::MergeOptions {
+                branch: Some(branch.clone()),
+                ..Default::default()
+            })?))
+        }
+        Op::CancelMerge { branch } => Ok(json!({ "cancelled": w.cancel_merge(Some(branch))? })),
         Op::Merge { branch } => Ok(json!(w.merge_stack(&crate::stack::MergeOptions {
             branch: Some(branch.clone()),
             ..Default::default()
@@ -932,8 +952,12 @@ fn run_op(w: &mut Window, op: &Op, keep: bool) -> Result<Value> {
 /// Run `req` in `w` and record the outcome in the request file.
 fn settle_request(w: &mut Window, mut req: Request) -> (Request, Result<Value>) {
     let path = w.path().to_path_buf();
-    // Undo and submit are not recorded (a push cannot be taken back).
-    let recorded = !matches!(req.op, Op::Undo | Op::Submit { .. });
+    // Undo and submit are not recorded (a push cannot be taken back), nor
+    // what changes no branch.
+    let recorded = !matches!(
+        req.op,
+        Op::Undo | Op::Submit { .. } | Op::MergeWhenReady { .. } | Op::CancelMerge { .. }
+    );
     let begun = recorded.then(|| crate::stackundo::begin(&path)).flatten();
     let on_conflict = if req.resolve {
         OnConflict::Resolve
@@ -964,7 +988,7 @@ fn settle_request(w: &mut Window, mut req: Request) -> (Request, Result<Value>) 
 }
 
 /// Why edits to `w` have to wait, if they do.
-fn must_queue(w: &Window) -> Option<String> {
+pub(crate) fn must_queue(w: &Window) -> Option<String> {
     if let Some(b) = busy(&w.git_dir) {
         return Some(format!(
             "an agent{} is working in this workspace",
@@ -1299,6 +1323,11 @@ pub fn space_locals(w: &Window) -> Result<Vec<Local>> {
     }
     dedupe_names(&mut groups);
     Ok(groups.into_iter().flatten().collect())
+}
+
+/// The folders of [`space_locals`].
+pub(crate) fn local_paths(w: &Window) -> Result<Vec<PathBuf>> {
+    Ok(space_locals(w)?.into_iter().map(|l| l.path).collect())
 }
 
 /// Workspace names must be unique in a space, but each checkout names its
@@ -2068,6 +2097,9 @@ pub struct WorkspaceInfo {
     pub other_checkout: bool,
     /// How agents started here run (`agentvc workspace agents`).
     pub agent_settings: crate::agent::AgentSettings,
+    /// Merges asked for ahead of time, and those that gave up.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auto_merge: Vec<crate::automerge::AutoMerge>,
     /// The coding tool that made this worktree for one of its own agents
     /// (e.g. `Claude Code` for `.claude/worktrees/agent-…`), when it is one.
     /// Such worktrees are listed under [`Self::nested_in`], not on their own.
@@ -2451,6 +2483,7 @@ fn list_group(
             checkout: l.checkout.clone(),
             other_checkout: l.other_checkout,
             agent_settings: w.state.agents.clone(),
+            auto_merge: w.state.auto_merge.clone(),
             tool: None,
             nested_in: None,
             uncommitted,
@@ -2917,6 +2950,10 @@ fn remote_workspaces(w: &Window, locals: &[Local]) -> Result<Vec<WorkspaceInfo>>
             requests: Vec::new(),
             checkout: rec.path.clone(),
             other_checkout: false,
+            auto_merge: state
+                .as_ref()
+                .map(|s| s.auto_merge.clone())
+                .unwrap_or_default(),
             agent_settings: state.map(|s| s.agents).unwrap_or_default(),
             tool: None,
             nested_in: None,

@@ -56,7 +56,7 @@ agentvc side bar shows the same tree.
 | `gt sync` | `agentvc stack sync` | Sync |
 | `gt restack` | `agentvc stack restack` | Restack; clashes settle in place |
 | `gt log` | `agentvc stack log --prs` | the sidebar |
-| `gt merge` | `agentvc stack merge` (re-run when the next PR's checks pass) | *Merge* on the branch page |
+| `gt merge` | `agentvc stack merge --wait`, or `--when-ready` to leave it to the background | *Merge*, *Merge when ready* on the branch page |
 | `gt undo` | `agentvc stack undo` | Undo in the toast |
 | `gt get` | `agentvc stack get <branch or workspace>` | |
 
@@ -99,8 +99,8 @@ hatch, how to score it at the end) is [graphite-free-week.md](graphite-free-week
 ## Known differences from Graphite
 
 - `absorb` works by file, not by hunk.
-- `merge` never waits: it stops at the first PR whose checks are still
-  running; run it again later.
+- `merge` alone stops at the first PR whose checks are still running;
+  `--wait` and `--when-ready` carry on.
 - `sync` never moves your local `main` (another folder may have it checked
   out); stacks are based on `origin/main`.
 - Nothing is interactive: every command takes arguments and `--json`, so

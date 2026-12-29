@@ -2,7 +2,7 @@
 // "Commit · Submit for review · Merge" box. Pure, so every surface says the
 // same thing for the same state.
 
-import type { WorkspaceInfo, WsBranch } from '../api/types'
+import type { AutoMerge, WorkspaceInfo, WsBranch } from '../api/types'
 
 export type ShipStage = 'commit' | 'review' | 'merge'
 
@@ -118,6 +118,30 @@ export function branchFromMessage(message: string): string {
     .replace(/^-+|-+$/g, '')
     .slice(0, 40)
     .replace(/-+$/g, '')
+}
+
+/** The merge asked for ahead of time that `b` is part of. */
+export function autoMergeOf(w: WorkspaceInfo, b: WsBranch): AutoMerge | undefined {
+  const all = (w.auto_merge ?? []).filter((a) => a.branch === b.name || b.name in a.pins)
+  return all.find((a) => a.branch === b.name) ?? all[0]
+}
+
+const WAITS: Record<string, string> = {
+  checks_pending: 'waiting for the checks',
+  checks_failed: 'checks fail',
+  changes_requested: 'changes were requested',
+  blocked: 'waiting for a required review or check',
+  pr_draft: 'still a draft',
+  merge_pending: 'GitHub is merging it',
+}
+
+/** "Merges by itself when ready. Now: PR #12 of api, waiting for the checks." */
+export function autoMergeText(a: AutoMerge, b: WsBranch): string {
+  const s = a.stopped ?? a.waiting
+  const pr = s ? `${s.number ? `PR #${s.number} of ` : ''}${s.branch}` : ''
+  if (a.stopped) return `The merge you asked for stopped at ${pr}: ${a.stopped.message}`
+  const what = a.branch === b.name ? 'Merges by itself when ready.' : `Merges by itself when ready, with ${a.branch} above it.`
+  return s ? `${what} Now: ${pr}, ${WAITS[s.code] ?? s.message}.` : what
 }
 
 /** What Merge does, before it does it. */
