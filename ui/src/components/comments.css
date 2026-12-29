@@ -297,3 +297,11 @@ a.cstate-gh:hover {
   margin-right: 4px;
   cursor: pointer;
 }
+
+/* The second agent's review: above your own bar, scrolls away. */
+.creview-ai {
+  position: static;
+}
+.creview-ai > span:not(.creview-acts) {
+  flex: 1 1 240px;
+}

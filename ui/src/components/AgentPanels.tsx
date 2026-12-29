@@ -4,13 +4,13 @@
 
 import { useState } from 'react'
 import { ref } from '../api/client'
-import type { Agent, ChangeKind, CommentThread, Ref } from '../api/types'
+import type { Agent, ChangeKind, AiReview, CommentThread, Ref } from '../api/types'
 import { joinPath, openInEditor } from '../core/editor'
 import type { PlanItem } from '../core/plan'
 import { useViewed } from '../core/viewed'
 import { plural } from '../lib/format'
 import { DiffView } from './DiffView'
-import { ReviewBar, ThreadList } from './Comments'
+import { AiReviewBar, ReviewBar, ThreadList } from './Comments'
 import { scrollToThread } from '../core/comments'
 import { Icon } from './Icon'
 
@@ -73,6 +73,7 @@ export function ChangesPanel({
   files,
   active,
   threads,
+  review,
   readOnly,
   clashed,
   open,
@@ -82,6 +83,7 @@ export function ChangesPanel({
   files: FileChange[]
   active: boolean
   threads: CommentThread[]
+  review?: AiReview
   readOnly: boolean
   clashed: Set<string>
   open: Set<string>
@@ -109,6 +111,7 @@ export function ChangesPanel({
   const allOpen = shown.length > 0 && shown.every((f) => open.has(f.path))
   return (
     <div className="ag-changes">
+      {(review || !active) && a.worktree && a.state !== 'landed' && a.state !== 'discarded' && files.length > 0 && <AiReviewBar target={target} threads={threads} review={review} agent={a} readOnly={readOnly || active} />}
       <ReviewBar target={target} threads={threads} agent={a} readOnly={readOnly} />
       <ThreadList
         target={target}

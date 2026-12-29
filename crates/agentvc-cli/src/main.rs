@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 mod agent_cmd;
 mod comment_cmd;
+mod demo;
 mod stack_cmd;
 mod swarm_cmd;
 mod workspace_cmd;
@@ -240,7 +241,7 @@ enum Cmd {
     /// with `agentvc stack ... --workspace W` (applied now if idle, else
     /// queued until its agent stops).
     #[command(subcommand, display_order = 2)]
-    Workspace(workspace_cmd::WorkspaceCmd),
+    Workspace(Box<workspace_cmd::WorkspaceCmd>),
     /// Run a command holding this space's build lock: one build at a time
     /// on this machine, across every checkout and agent worktree of the space.
     ///
@@ -294,6 +295,14 @@ enum Cmd {
     /// agent working on it). Threads follow their lines as the branch moves.
     #[command(subcommand, display_order = 5)]
     Comment(comment_cmd::CommentCmd),
+    /// A throwaway repo to try agentvc on: stacks, agents, review comments.
+    ///
+    /// Makes a small repo with three stacks and agents in every state, in one
+    /// folder of its own, and opens its review UI on a free port. The agents
+    /// are scripts: no account is needed and nothing is spent. `--stop`
+    /// deletes it all.
+    #[command(display_order = 9)]
+    Demo(demo::DemoArgs),
     /// Supervise one agent turn (started by `agent start` and `agent reply`).
     #[command(hide = true)]
     AgentWorker { dir: PathBuf },
@@ -1507,6 +1516,10 @@ fn run(cli: Cli) -> anyhow::Result<Out> {
         }
         _ => {}
     }
+    if let Cmd::Demo(a) = &cli.cmd {
+        let (json, text) = demo::run(a)?;
+        return Ok(Out { json, text });
+    }
     if let Cmd::Stack(c) = cli.cmd {
         let (json, text) = stack_cmd::run(&cwd, c)?;
         return Ok(Out { json, text });
@@ -1516,7 +1529,7 @@ fn run(cli: Cli) -> anyhow::Result<Out> {
         return Ok(Out { json, text });
     }
     if let Cmd::Workspace(c) = cli.cmd {
-        let (json, text) = workspace_cmd::run(&cwd, c)?;
+        let (json, text) = workspace_cmd::run(&cwd, *c)?;
         return Ok(Out { json, text });
     }
     if let Cmd::Space { cmd } = cli.cmd {
@@ -1703,6 +1716,7 @@ fn run(cli: Cli) -> anyhow::Result<Out> {
         | Cmd::Space { .. }
         | Cmd::Agent(_)
         | Cmd::Comment(_)
+        | Cmd::Demo(_)
         | Cmd::AgentWorker { .. } => unreachable!(),
         Cmd::GitHook { event: _ } => {
             let r = space.record_git_commit(&cwd)?;

@@ -1,4 +1,5 @@
 import type {
+  AiReview,
   AgentToolCall,
   ActionResponse,
   ApiErrorBody,
@@ -222,7 +223,7 @@ export const api = {
     post<ActionResponse>(`/attempts/${id}/mark`, { status }),
   /** Review threads on a target, re-anchored to its tip; your drafts with `drafts`. */
   comments: (target: CommentTarget, drafts = true) =>
-    get<{ threads: CommentThread[] }>('/comments', { target, drafts: drafts ? '1' : undefined }),
+    get<{ threads: CommentThread[]; ai_review?: AiReview }>('/comments', { target, drafts: drafts ? '1' : undefined }),
   addComment: (c: NewComment) => post<{ thread: CommentThread }>('/comments', c),
   replyComment: (id: string, body: string) => post<{ thread: CommentThread }>(`/comments/${encodeURIComponent(id)}/reply`, { body }),
   resolveComment: (id: string) => post<{ thread: CommentThread }>(`/comments/${encodeURIComponent(id)}/resolve`),
@@ -233,6 +234,10 @@ export const api = {
     post<SubmittedReview>('/reviews/submit', { target, to }),
   /** Your comments on `target` that are not on its GitHub PR yet, posted there as one review. */
   publishReview: (target: CommentTarget) => post<SubmittedReview>('/reviews/publish', { target }),
+  /** Have a second agent review the target; it writes comments when it is done. */
+  askReview: (target: CommentTarget) => post<{ review: AiReview }>('/reviews/ai', { target }),
+  /** Its open comments go to the agent working on the target. */
+  fixReview: (target: CommentTarget) => post<SubmittedReview>('/reviews/fix', { target }),
   discardDrafts: (target: CommentTarget) => post<{ discarded: string[] }>('/reviews/discard', { target }),
   /** One directory of any ref, marked against `changed` (`auto`: the ref's own base). */
   tree: (r: string, path = '', changed: string | undefined = 'auto') => get<TreeResponse>('/tree', { ref: r, path, changed }),

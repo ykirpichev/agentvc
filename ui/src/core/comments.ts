@@ -38,7 +38,7 @@ export interface DiffComments {
 /** The threads on `target` (your drafts included), refetched live. */
 export function useThreads(target: CommentTarget | null) {
   const r = useResource(target ? `comments:${target}` : null, () => api.comments(target!))
-  return { threads: r.data?.threads ?? [], error: r.error, loading: r.loading }
+  return { threads: r.data?.threads ?? [], aiReview: r.data?.ai_review, error: r.error, loading: r.loading }
 }
 
 /** Threads of one file, by where they show: under a line, or above the file. */
@@ -64,6 +64,9 @@ export function who(author: string): string {
   if (author.startsWith('github:')) return `@${actorName(author)}`
   return actorName(author) || author
 }
+
+/** Who the comments of a second agent's review are by. */
+export const REVIEWER = 'agent:reviewer'
 
 /** Who started the thread. */
 export const authorOf = (t: CommentThread) => t.comments[0]?.author ?? ''

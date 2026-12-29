@@ -47,6 +47,7 @@ pub mod rebase;
 pub mod relay;
 pub mod resolve;
 pub mod restack;
+pub mod reviewer;
 pub mod run;
 pub mod slack;
 pub mod snapshot;

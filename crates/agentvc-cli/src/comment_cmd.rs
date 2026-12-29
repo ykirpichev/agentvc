@@ -133,6 +133,30 @@ pub enum CommentCmd {
         #[arg(long)]
         workspace: Option<String>,
     },
+    /// Have a second agent review a branch's change (or an agent's work) and
+    /// write what it finds as comments. It only reads. Waits until it is
+    /// done, a minute or more.
+    Review {
+        /// Branch name or agN. Defaults to the checked-out branch.
+        target: Option<String>,
+        #[arg(long)]
+        workspace: Option<String>,
+        /// The program that reviews: claude, codex, cursor or command.
+        /// Defaults to the workspace's `reviewer` setting, else its runner.
+        #[arg(long)]
+        runner: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        /// Send what it finds to the agent working on it.
+        #[arg(long)]
+        fix: bool,
+    },
+    /// Send the reviewer's open comments to the agent working on a branch.
+    Fix {
+        target: Option<String>,
+        #[arg(long)]
+        workspace: Option<String>,
+    },
     /// Inside an agent: the Claude Code `PostToolUse` hook that hands it the
     /// review comments sent while it works. Reads the hook input on stdin.
     #[command(hide = true)]
@@ -257,6 +281,35 @@ fn full(t: &Thread) -> String {
     out.trim_end().to_string()
 }
 
+/// `target`, or the checked-out branch.
+fn target_or_here(
+    cwd: &Path,
+    target: Option<String>,
+    workspace: Option<&str>,
+) -> anyhow::Result<Target> {
+    let name = match target {
+        Some(t) => t,
+        None => Window::open(cwd)?.require_current()?,
+    };
+    parse_target(cwd, &name, workspace)
+}
+
+/// Where a sent review went, in words.
+fn sent(s: &comments::Submitted) -> String {
+    let n = s.threads.len();
+    let what = format!("{n} comment{}", if n == 1 { "" } else { "s" });
+    let agent = s.agent.as_ref().map_or("the agent", |a| a.id.as_str());
+    match s.delivery {
+        comments::Delivery::Prompt => format!("sent {what} to {agent}; it started on them"),
+        comments::Delivery::Queued => format!("sent {what}; {agent} gets them at its next step"),
+        comments::Delivery::Editor => format!("sent {what} to the agent open in your editor"),
+        comments::Delivery::Waiting => {
+            format!("sent {what}; no agent works on this yet, one starts with them soon")
+        }
+        comments::Delivery::None => format!("posted {what}"),
+    }
+}
+
 pub fn run(cwd: &Path, cmd: CommentCmd) -> anyhow::Result<(Value, String)> {
     let author = |a: Option<String>| {
         a.filter(|a| !a.trim().is_empty())
@@ -328,6 +381,56 @@ pub fn run(cwd: &Path, cmd: CommentCmd) -> anyhow::Result<(Value, String)> {
                 threads.iter().map(line).collect::<Vec<_>>().join("\n")
             };
             (json!({ "threads": threads }), text)
+        }
+        CommentCmd::Review {
+            target,
+            workspace,
+            runner,
+            model,
+            fix,
+        } => {
+            use agentvc_core::agent::{self, AgentSettings};
+            use agentvc_core::reviewer::{self, Reviewer};
+            let target = target_or_here(cwd, target, workspace.as_deref())?;
+            let by = if runner.is_some() || model.is_some() {
+                let given = AgentSettings {
+                    reviewer: runner,
+                    review_model: model,
+                    ..Default::default()
+                };
+                given.validate()?;
+                let set = agent::settings(cwd, target.workspace.as_deref())?;
+                Some(Reviewer::of(&given.over(&set.settings.over(&set.defaults))))
+            } else {
+                None
+            };
+            let started = reviewer::start(cwd, &target, by)?;
+            let r = started.run(None)?;
+            let mut text = format!("{} reviewed {}", r.review.by, target.name);
+            if let Some(s) = &r.review.summary {
+                text += &format!("\n{s}");
+            }
+            if r.threads.is_empty() {
+                text += "\nnothing to change";
+            }
+            for t in &r.threads {
+                text += &format!("\n\n{}", full(t));
+            }
+            let mut out = json!({ "review": r.review, "threads": r.threads });
+            if fix && r.threads.iter().any(|t| t.state == comments::State::Open) {
+                let exe = std::env::current_exe()?;
+                let s = comments::hand_over(cwd, &target, &me(cwd), Some(&exe))?;
+                text += &format!("\n\n{}", sent(&s));
+                out["sent"] = json!(s);
+            }
+            (out, text)
+        }
+        CommentCmd::Fix { target, workspace } => {
+            let target = target_or_here(cwd, target, workspace.as_deref())?;
+            let exe = std::env::current_exe()?;
+            let s = comments::hand_over(cwd, &target, &me(cwd), Some(&exe))?;
+            let text = sent(&s);
+            (json!(s), text)
         }
         CommentCmd::Show { id } => {
             let t = comments::get(cwd, &id)?;

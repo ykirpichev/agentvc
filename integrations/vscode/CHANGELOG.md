@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0
+
+- **New: a second opinion.** Another agent reviews a change before you do: **Ask for a review** on a branch's Changes tab, or `agentvc comment review`. It only reads, and writes its comments on the lines. One more click sends them to the agent that did the work. With "Second opinion" on in a workspace's agent settings (`agentvc workspace agents --review agent`), every agent's finished work is reviewed before it lands, and problems go back to the agent at most twice before they wait for you. Off by default, since each review costs a run. Another program can review than the one that works, for example Codex for Claude Code. Tried with scripted agents, not yet with real ones.
+- **New: merges that finish by themselves.** **Merge when ready** on a branch, or `agentvc stack merge --when-ready`, merges the stack PR by PR as the checks pass, in the background. `--wait` does it in the terminal. If a branch is edited on the way, the merge stops and says so. Tried against a stand-in for GitHub.
+- **New: agents get a folder the app runs in.** Copies of your `.env` files (only ones git ignores), a setup command that runs once per copy (`agentvc workspace agents --setup "npm ci"`), and ten ports of its own from `$AGENTVC_PORT`. `agentvc workspace new` copies the `.env` files too. `--env-file none` turns the copying off.
+- **New: `agentvc demo`** makes a throwaway repo with stacks, agents and review comments to look around in (macOS and Linux). `agentvc demo --stop` deletes it.
+- `agentvc stack merge` could merge the next PR before GitHub had started its checks. It now waits for them.
+- A message sent to an agent while its check runs starts its next turn. It used to wait unseen until you wrote again.
+
 ## 0.4.3
 
 - Files with letters outside ASCII in their names (`naïve.txt`, `日本.txt`) work like any other. `agentvc stack absorb` refused them, and the conflict resolver and an agent's changes could not open them.

@@ -1282,7 +1282,7 @@ impl Window {
 
     /// What `branch`'s PR description is written from (see
     /// [`crate::prdesc`] and [`crate::prwriter`]).
-    fn material(&self, branch: &str) -> Option<crate::prwriter::Material> {
+    pub(crate) fn material(&self, branch: &str) -> Option<crate::prwriter::Material> {
         let b = &self.state.branches[self.find(branch)?];
         let tip = self.branch_tip(branch)?;
         let commits = self.commits_between(&b.parent_rev, &tip).ok()?;
@@ -1472,7 +1472,7 @@ impl Window {
         Ok((eff.pr_descriptions.unwrap_or(default), false))
     }
 
-    fn agent_settings(&self) -> crate::agent::AgentSettings {
+    pub(crate) fn agent_settings(&self) -> crate::agent::AgentSettings {
         self.state.agents.over(&crate::agent::repo_defaults(self))
     }
 
@@ -1636,7 +1636,7 @@ impl Window {
         ))
     }
 
-    fn require_current(&self) -> Result<String> {
+    pub fn require_current(&self) -> Result<String> {
         let cur = self.current_branch().ok_or_else(|| {
             stack_err(
                 "not_in_stack",

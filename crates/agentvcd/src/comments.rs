@@ -13,6 +13,11 @@
 //!   on the branch's GitHub PR yet go there as one review; same reply as
 //!   submit, `nothing_to_post` when there are none.
 //! - `POST /api/reviews/discard {target}`: delete all your drafts there.
+//! - `POST /api/reviews/ai {target}`: a second agent reviews the branch or
+//!   the agent's work in the background; `{review}` with state `running`.
+//!   `GET /api/comments?target=` has the last one as `ai_review`.
+//! - `POST /api/reviews/fix {target}`: its open comments go to the agent
+//!   working on the target; same reply as submit.
 //! - `POST /api/comments/sync {target}`: bring in the branch's GitHub PR
 //!   review threads and push local replies and states (#170); `no_pr` when
 //!   it has none.
@@ -28,6 +33,7 @@ use std::time::Duration;
 use agentvc_core::comments::{
     self, AddRequest, Deliver, Filter, LineRange, Submitted, Target, Thread,
 };
+use agentvc_core::reviewer::{self, AiReview};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -52,6 +58,8 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/reviews/submit", post(submit))
         .route("/reviews/publish", post(publish))
         .route("/reviews/discard", post(discard_all))
+        .route("/reviews/ai", post(ai_review))
+        .route("/reviews/fix", post(fix))
 }
 
 async fn blocking<T, F>(f: F) -> Result<T, ApiError>
@@ -109,6 +117,9 @@ fn flag(v: &Option<String>) -> bool {
 #[derive(Serialize)]
 struct ThreadsResponse {
     threads: Vec<Thread>,
+    /// With one `target`: the reviewer's last run on it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ai_review: Option<AiReview>,
 }
 
 #[derive(Serialize)]
@@ -127,10 +138,17 @@ async fn list(
     };
     let me = st.actor().to_string();
     let dir = st.workdir().to_path_buf();
-    let mut threads = blocking(move || comments::list(&dir, &f)).await?;
+    let (mut threads, ai_review) = blocking(move || {
+        let last = match &f.target {
+            Some(t) => comments::ai_review(&dir, t)?,
+            None => None,
+        };
+        Ok((comments::list(&dir, &f)?, last))
+    })
+    .await?;
     // Drafts are private to whoever writes them.
     threads.retain(|t| t.state != comments::State::Pending || t.author() == me);
-    Ok(Json(ThreadsResponse { threads }))
+    Ok(Json(ThreadsResponse { threads, ai_review }))
 }
 
 async fn show(State(st): State<AppState>, Path(id): Path<String>) -> ApiResult<ThreadResponse> {
@@ -289,6 +307,48 @@ async fn publish(
     let key = target.key();
     let out = blocking(move || comments::publish(&dir, &target, &me)).await?;
     changed(&st, &[key]);
+    Ok(Json(out))
+}
+
+#[derive(Serialize)]
+struct AiReviewResponse {
+    review: AiReview,
+}
+
+async fn ai_review(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<SyncBody>, JsonRejection>,
+) -> ApiResult<AiReviewResponse> {
+    local_or_allowed(&headers)?;
+    let target = parse(&json_body(body)?.target)?;
+    let dir = st.workdir().to_path_buf();
+    let key = target.key();
+    let started = blocking(move || reviewer::start(&dir, &target, None)).await?;
+    let review = started.review.clone();
+    changed(&st, std::slice::from_ref(&key));
+    // Minutes: it goes on after the reply, and how it went is in the store.
+    tokio::task::spawn_blocking(move || {
+        let _ = started.run(None);
+        changed(&st, &[key]);
+    });
+    Ok(Json(AiReviewResponse { review }))
+}
+
+async fn fix(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Json<SyncBody>, JsonRejection>,
+) -> ApiResult<Submitted> {
+    local_or_allowed(&headers)?;
+    let target = parse(&json_body(body)?.target)?;
+    let me = st.actor().to_string();
+    let dir = st.workdir().to_path_buf();
+    let key = target.key();
+    let exe = agentvc_exe();
+    let out = blocking(move || comments::hand_over(&dir, &target, &me, Some(&exe))).await?;
+    changed(&st, &[key]);
+    st.poke_agents();
     Ok(Json(out))
 }
 

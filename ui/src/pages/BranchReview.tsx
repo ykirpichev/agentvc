@@ -14,7 +14,7 @@ import { Icon } from '../components/Icon'
 import { HunkList } from '../components/ConflictResolver'
 import { BranchFiles } from '../components/BranchFiles'
 import { ShipBox } from '../components/ShipBox'
-import { ReviewBar, ThreadList } from '../components/Comments'
+import { AiReviewBar, ReviewBar, ThreadList } from '../components/Comments'
 import { scrollToThread, useGithubSync, useThreads } from '../core/comments'
 import { undoIn } from '../components/stackEdit'
 import { useToast } from '../components/Toaster'
@@ -46,7 +46,7 @@ export function BranchReview() {
   const target = `branch:${workspace}/${name}`
   // The agent whose work this branch is: its conversation stays here.
   const talkedTo = agentWorkingOn(agents, workspace, name)
-  const { threads } = useThreads(workspace && name ? target : null)
+  const { threads, aiReview } = useThreads(workspace && name ? target : null)
   const prNumber = b?.pr && (b.pr.state === 'open' || b.pr.state === null) ? b.pr.number : undefined
   useGithubSync(target, prNumber, !!w && w.kind !== 'remote')
   // `#comments` (the sidebar's comment badge): scroll to them once they show.
@@ -245,6 +245,7 @@ export function BranchReview() {
         {shownTab === 'changes' && (
           <>
             <div id="comments" ref={commentsBox} className="br-comments">
+              <AiReviewBar target={target} threads={threads} review={aiReview} agent={talkedTo} readOnly={readOnly} />
               <ReviewBar target={target} threads={threads} agent={talkedTo} readOnly={readOnly} pr={prNumber} />
               <ThreadList
                 target={target}

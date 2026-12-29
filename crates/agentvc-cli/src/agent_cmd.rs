@@ -328,6 +328,9 @@ pub fn run(cwd: &Path, cmd: AgentCmd) -> anyhow::Result<(Value, String)> {
                     r.files, r.insertions, r.deletions
                 ));
             }
+            if let Some(why) = &d.agent.land_error {
+                text.push_str(&format!("  did not land by itself: {why}\n"));
+            }
             if let Some(t) = &d.agent.tests {
                 text.push_str(&format!(
                     "  checks: {} ({})\n",

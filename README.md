@@ -3,6 +3,21 @@
 Stacked PRs where every checkout of a repo keeps its own stack, and coding
 agents work inside the same review loop as you.
 
+![The review UI: each folder's stack on the left; on the right the agents that wait for you: one needs an OK for a command, one has a question, one failed](docs/img/needs-you.png)
+
+## Try it without touching your code
+
+```sh
+curl --retry 5 -fsSL https://raw.githubusercontent.com/ykirpichev/agentvc/main/scripts/get.sh | sh
+agentvc demo          # a throwaway repo with stacks and agents; prints a link to open
+agentvc demo --stop   # deletes all of it
+```
+
+The demo's agents are scripts, so it needs no account and spends nothing
+(macOS and Linux). An agent you start in it yourself is your own Claude Code.
+
+## What it is
+
 If you check out one repo in several folders (a monorepo whose build can't
 run twice in one folder, one editor window per folder), each folder works
 its own stack of PRs. Graphite keeps one stack tree per repo for all of them,
@@ -25,14 +40,22 @@ Ordinary git branches and GitHub PRs throughout, so nobody else on the repo
 has to change anything. The basics you would expect from a stacking tool are
 there as well: stacks restack themselves when their base moves, conflicts
 resolve deterministically or go to a resolve agent for you to accept, and
-Git LFS files are handled. Not there yet: agent worktrees start with a cold
-build (seeding them is in progress), and PRs don't use GitHub's native
-stacked PRs.
+Git LFS files are handled.
+
+What takes work off you:
+
+- **Agents get a folder the app runs in.** Your build folders and `.env` files, a setup
+  command, and ports of its own ([docs](docs/agents.md#a-folder-the-app-runs-in)).
+- **A second opinion.** Another agent can review its work first and send it
+  back ([docs](docs/agents.md#a-second-agent-reviews)).
+- **A merge that finishes by itself.** `agentvc stack merge --when-ready`
+  merges the stack PR by PR as the checks pass
+  ([docs](docs/stacks.md)).
 
 Status: early, used daily on this repository; a Graphite-free week on a
 monorepo is next ([checklist](docs/graphite-free-week.md)).
 
-## Day one
+## Use it on your own repo
 
 ```sh
 curl --retry 5 -fsSL https://raw.githubusercontent.com/ykirpichev/agentvc/main/scripts/get.sh | sh -s -- --vscode
@@ -52,7 +75,7 @@ branch you can review, send back or undo; nothing is pushed until you submit.
 To land by hand instead: `agentvc workspace agents --auto-land false`.
 
 Coming from Graphite: [docs/switch-from-graphite.md](docs/switch-from-graphite.md)
-is the day-one guide, with the `gt` to `agentvc stack` table, and
+is the guide for the first day, with the `gt` to `agentvc stack` table, and
 [docs/graphite-free-week.md](docs/graphite-free-week.md) the checklist for a
 week without `gt`.
 

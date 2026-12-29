@@ -365,7 +365,7 @@ Rules: be specific and accurate to the diff; no filler, no marketing words, no e
 
 /// The diff, each file's part capped, the whole capped, and what was cut
 /// listed.
-fn clip_diff(diff: &str) -> String {
+pub(crate) fn clip_diff(diff: &str) -> String {
     let mut out = String::new();
     let mut cut: Vec<String> = Vec::new();
     for part in split_files(diff) {
@@ -417,7 +417,7 @@ fn split_files(diff: &str) -> Vec<&str> {
     v
 }
 
-fn clip(text: &str, max: usize) -> String {
+pub(crate) fn clip(text: &str, max: usize) -> String {
     let text = text.trim();
     if text.len() <= max {
         return text.to_string();
@@ -522,17 +522,39 @@ impl Writer {
     /// Write one description. `Err`: why there is none (no program, it
     /// failed, timed out or answered something else).
     pub fn write(&self, m: &Material) -> Result<Written, String> {
-        let prompt = prompt(m);
-        let out_file = std::env::temp_dir().join(format!(
-            "agentvc-pr-{}-{}-{}.md",
-            std::process::id(),
-            crate::stack::slug(&m.branch),
-            m.fingerprint()
-        ));
-        let mut cmd = self.command(&out_file, &prompt);
+        let tag = format!("pr-{}-{}", crate::stack::slug(&m.branch), m.fingerprint());
+        let env = [("AGENTVC_PR_BRANCH", m.branch.as_str())];
+        let out = self.ask(SYSTEM, &prompt(m), &tag, &env, None)?;
+        parse(&out, &self.by()).ok_or_else(|| {
+            format!(
+                "the {} runner answered something that is not a description",
+                self.runner
+            )
+        })
+    }
+
+    /// Run the program once with `prompt`, able to read files only, and give
+    /// back what it answered. With `on_start` it leads its own process
+    /// group, and `on_start` gets its process id.
+    pub(crate) fn ask(
+        &self,
+        system: &str,
+        prompt: &str,
+        tag: &str,
+        env: &[(&str, &str)],
+        on_start: Option<&dyn Fn(i64)>,
+    ) -> Result<String, String> {
+        let out_file =
+            std::env::temp_dir().join(format!("agentvc-{}-{tag}.md", std::process::id()));
+        let mut cmd = self.command(&out_file, system, prompt);
+        cmd.envs(env.iter().copied());
+        #[cfg(unix)]
+        if on_start.is_some() {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
         cmd.current_dir(&self.cwd)
             .env_remove("CLAUDECODE")
-            .env("AGENTVC_PR_BRANCH", &m.branch)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -540,9 +562,12 @@ impl Writer {
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("could not start the {} runner: {e}", self.runner))?;
+        if let Some(f) = on_start {
+            f(child.id() as i64);
+        }
         let mut stdin = child.stdin.take();
         let feed = std::thread::spawn({
-            let p = prompt.clone();
+            let p = prompt.to_string();
             move || {
                 if let Some(s) = stdin.as_mut() {
                     let _ = s.write_all(p.as_bytes());
@@ -603,15 +628,11 @@ impl Writer {
                 self.runner
             ));
         }
-        parse(&out, &self.by()).ok_or_else(|| {
-            format!(
-                "the {} runner answered something that is not a description",
-                self.runner
-            )
-        })
+        Ok(out)
     }
 
-    fn by(&self) -> String {
+    /// The program's name for people, with its model.
+    pub(crate) fn by(&self) -> String {
         match (&self.runner[..], &self.model) {
             ("claude", Some(m)) => format!("Claude Code ({m})"),
             ("claude", None) => "Claude Code".into(),
@@ -622,7 +643,7 @@ impl Writer {
         }
     }
 
-    fn command(&self, out_file: &Path, prompt: &str) -> Command {
+    fn command(&self, out_file: &Path, system: &str, prompt: &str) -> Command {
         let sh = |script: &str| {
             let mut c = Command::new("sh");
             c.arg("-c").arg(script);
@@ -645,7 +666,10 @@ impl Writer {
                 if let Some(p) = crate::resolve_tool("cursor") {
                     c.env("AGENTVC_CURSOR", p);
                 }
-                c.env("AGENTVC_AGENT_PROMPT", clip(prompt, 100_000));
+                c.env(
+                    "AGENTVC_AGENT_PROMPT",
+                    format!("{system}\n\n{}", clip(prompt, 100_000)),
+                );
                 c
             }
             "command" => sh(self.command.as_deref().unwrap_or("false")),
@@ -666,7 +690,7 @@ impl Writer {
                     // project's hooks, which would snapshot each read.
                     .args(["--setting-sources", "user"])
                     .arg("--append-system-prompt")
-                    .arg(SYSTEM);
+                    .arg(system);
                 if let Some(m) = &self.model {
                     c.arg("--model").arg(m);
                 }
