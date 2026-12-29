@@ -93,6 +93,7 @@ pub const CONFLICTS: &[&str] = &["agent", "manual"];
 /// conversation; agentvc's own `plain` summary; or `off` (left alone).
 pub const PR_DESCRIPTIONS: &[&str] = &["agent", "plain", "off"];
 /// What failing PR checks do; the first is the default.
+pub const REVIEWS: &[&str] = &["off", "agent"];
 pub const FIX_CHECKS: &[&str] = &["agent", "manual"];
 /// Fix agents a PR gets by itself, over all its heads, before failing
 /// checks wait for a person (`git config agentvc.agent-fix-checks-tries`).
@@ -197,6 +198,18 @@ pub struct AgentSettings {
     /// starts (`npm ci`). When it fails the agent does not start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<String>,
+    /// Who looks at an agent's finished work first: `off` (you; default) or
+    /// `agent` (a second agent reviews it, and what it finds goes back to
+    /// the first one before the work lands).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<String>,
+    /// The program that reviews (a `runner`). Unset: the one that runs the
+    /// agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<String>,
+    /// The reviewer's model. Unset: the agents' when it is the same program.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_model: Option<String>,
 }
 
 impl AgentSettings {
@@ -219,12 +232,21 @@ const LIVE: &str = "live.md";
 const LIVE_EVERY: Duration = Duration::from_millis(80);
 /// The subdirectory of an agents root that archived agents move to.
 const ARCHIVE: &str = "archive";
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
 /// Marks an agent whose worktree has had its build folders seeded.
 const SEEDED: &str = "seeded";
 /// Marks an agent whose fresh worktree still has to run its setup command.
 const SETUP_DUE: &str = "setup-due";
 /// How the status line starts while the setup command runs.
 const SETTING_UP: &str = "Setting up: ";
+/// The status line while a second agent reviews its work.
+const IN_REVIEW: &str = "Being reviewed";
+/// How often a reviewer's comments go back to the agent before a person has
+/// to look.
+const MAX_REVIEW_ROUNDS: u32 = 2;
 /// The first of an agent's own ports, for its app and tests.
 pub const ENV_PORT: &str = "AGENTVC_PORT";
 /// The checkout an agent's worktree was made from.
@@ -631,6 +653,13 @@ pub struct Agent {
     /// Command run once in its fresh worktree (the `setup` setting).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<String>,
+    /// Who reviews its finished work before it lands (the `review` setting).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<crate::reviewer::Reviewer>,
+    /// How often the reviewer's comments went back to it since a person last
+    /// wrote.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub review_rounds: u32,
     /// First of the [`PORTS`] ports that are its own on this machine
     /// (`$AGENTVC_PORT`), given when it first runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -760,7 +789,8 @@ impl Agent {
     /// the build lock, running the check) says nothing true any more: drop
     /// it, for every runner (#276). What the runner itself did last stays.
     fn settle_last_step(&mut self) {
-        const PHASES: [&str; 5] = [
+        const PHASES: [&str; 6] = [
+            IN_REVIEW,
             SETTING_UP,
             "Making its own copy of the repo",
             "Seeding build folders",
@@ -1335,6 +1365,12 @@ impl AgentSettings {
         if let Some(f) = &self.fix_checks {
             check_choice("fix_checks", f, FIX_CHECKS)?;
         }
+        if let Some(r) = &self.review {
+            check_choice("review", r, REVIEWS)?;
+        }
+        if let Some(r) = &self.reviewer {
+            check_choice("reviewer", r, RUNNERS)?;
+        }
         if let Some(m) = &self.seed {
             check_choice("seed", m, crate::workspace::SEED_MODES)?;
         }
@@ -1394,6 +1430,12 @@ impl AgentSettings {
                 .or_else(|| under.build_commands.clone()),
             env_files: self.env_files.clone().or_else(|| under.env_files.clone()),
             setup: self.setup.clone().or_else(|| under.setup.clone()),
+            review: self.review.clone().or_else(|| under.review.clone()),
+            reviewer: self.reviewer.clone().or_else(|| under.reviewer.clone()),
+            review_model: self
+                .review_model
+                .clone()
+                .or_else(|| under.review_model.clone()),
         }
     }
 }
@@ -1420,6 +1462,9 @@ pub(crate) fn repo_defaults(w: &Window) -> AgentSettings {
         build_commands: config_all(w, "agentvc.agent-build-command"),
         env_files: config_all(w, "agentvc.env-file"),
         setup: config(w, "agentvc.agent-setup"),
+        review: config(w, "agentvc.agent-review"),
+        reviewer: config(w, "agentvc.agent-reviewer"),
+        review_model: config(w, "agentvc.agent-review-model"),
     }
 }
 
@@ -1499,6 +1544,9 @@ pub fn set_settings(
         build_commands: blank_list(new.build_commands),
         env_files: blank_list(new.env_files),
         setup: blank(new.setup),
+        review: blank(new.review),
+        reviewer: blank(new.reviewer),
+        review_model: blank(new.review_model),
     };
     new.validate()?;
     if new.runner.as_deref() == Some("command") && new.command.is_none() {
@@ -1827,6 +1875,10 @@ fn start_inner(
             return Err(e);
         }
     }
+    // A swarm has verifiers for this, and you review a resolution.
+    let reviewer =
+        (eff.review.as_deref() == Some("agent") && req.swarm.is_none() && conflict.is_none())
+            .then(|| crate::reviewer::Reviewer::of(&eff));
     let created = now();
     let a = Agent {
         id: id.clone(),
@@ -1873,6 +1925,8 @@ fn start_inner(
         }),
         env_files: eff.env_files.clone().unwrap_or_default(),
         setup: eff.setup.clone(),
+        reviewer,
+        review_rounds: 0,
         port: None,
         machine: workspace::machine(),
         state: AgentState::Queued,
@@ -2845,10 +2899,11 @@ fn refresh(
         && stall_after > 0
         && quiet_since > 0
         && now() - quiet_since >= stall_after
-        && !a
-            .last_step
-            .as_deref()
-            .is_some_and(|s| s.starts_with("Checking") || s.starts_with(SETTING_UP));
+        && !a.last_step.as_deref().is_some_and(|s| {
+            [SETTING_UP, IN_REVIEW, "Checking"]
+                .iter()
+                .any(|p| s.starts_with(p))
+        });
     if a.state.is_done() {
         if let Some(t) = tips(&a) {
             // A resolution is stale once its branch moved off the tip whose
@@ -3045,6 +3100,18 @@ pub fn reply(cwd: &Path, id: &str, text: &str, exe: &Path) -> Result<Agent> {
 /// right away, its session and what it did so far kept. Like typing into
 /// Claude Code or Cursor while they work.
 pub fn reply_with(cwd: &Path, id: &str, text: &str, exe: &Path, now_: bool) -> Result<Agent> {
+    reply_from(cwd, id, "you", text, exe, now_)
+}
+
+/// [`reply_with`], from the person (`you`) or the `reviewer`.
+fn reply_from(
+    cwd: &Path,
+    id: &str,
+    from: &str,
+    text: &str,
+    exe: &Path,
+    now_: bool,
+) -> Result<Agent> {
     let text = text.trim();
     if text.is_empty() {
         return Err(agent_err("reply_required", "the reply is empty"));
@@ -3082,14 +3149,17 @@ pub fn reply_with(cwd: &Path, id: &str, text: &str, exe: &Path, now_: bool) -> R
         a.error = None;
         a.stop_requested = false;
         a.worker_pid = None;
+        if from == "you" {
+            a.review_rounds = 0;
+        }
         a.messages.push(Message {
-            from: "you".into(),
+            from: from.into(),
             text: text.into(),
             at: now(),
         });
         Ok(())
     })?;
-    add_step(&dir, "you", text);
+    add_step(&dir, from, text);
     let _ = a;
     launch(exe, &dir)
 }
@@ -3994,7 +4064,14 @@ pub(crate) fn runs_with(cwd: &Path) -> Result<(String, Option<String>)> {
 fn auto_land(dir: &Path, a: &Agent, fallback: &Path) -> Result<Agent> {
     let cwd = home_of(a, fallback);
     match land_as(&cwd, &a.id, true) {
-        Ok((landed, _)) => Ok(landed),
+        Ok((landed, _)) => {
+            if let (true, Some(l)) = (a.reviewer.is_some(), &landed.landed) {
+                use crate::comments::Target;
+                let to = Target::branch(&a.workspace, &l.branch);
+                let _ = crate::comments::follow_landing(&cwd, &Target::agent(&a.id), &to);
+            }
+            Ok(landed)
+        }
         Err(e) if e.code() == "nothing_to_land" => read_agent(dir),
         Err(e) => {
             let why = e.to_string();
@@ -5088,6 +5165,56 @@ fn set_up(dir: &Path, a: &Agent, began: i64) -> Result<Option<Agent>> {
     }
 }
 
+/// Have the agent's reviewer look at what it committed. `None`: it has no
+/// reviewer, changed nothing, or was stopped or written to meanwhile.
+fn review_work(dir: &Path) -> Result<Option<Result<crate::reviewer::Reviewed>>> {
+    let a = read_agent(dir)?;
+    let Some(by) = a.reviewer.clone() else {
+        return Ok(None);
+    };
+    if a.stop_requested || a.pending_reply.is_some() || a.state.is_closed() {
+        return Ok(None);
+    }
+    let target = crate::comments::Target::agent(&a.id);
+    let started = match crate::reviewer::start(&a.worktree, &target, Some(by)) {
+        Ok(s) => s,
+        Err(e) if e.code() == "nothing_to_review" => return Ok(None),
+        Err(e) => return Ok(Some(Err(e))),
+    };
+    update(dir, |a| {
+        a.last_step = Some(format!("{IN_REVIEW} by {}", started.review.by));
+        Ok(())
+    })?;
+    let out = started.run(Some(&|pid| {
+        let _ = update(dir, |a| {
+            a.child_pid = Some(pid);
+            Ok(())
+        });
+    }));
+    let cur = update(dir, |a| {
+        a.child_pid = None;
+        Ok(())
+    })?;
+    if cur.stop_requested || cur.pending_reply.is_some() || cur.state.is_closed() {
+        return Ok(None);
+    }
+    let said = match &out {
+        Ok(r) => match (r.review.comments, &r.review.summary) {
+            (0, Some(s)) => format!("Reviewed by {}: {s}", r.review.by),
+            (0, None) => format!("Reviewed by {}: nothing to change", r.review.by),
+            (n, s) => format!(
+                "Reviewed by {}, {n} comment{}{}",
+                r.review.by,
+                if n == 1 { "" } else { "s" },
+                s.as_ref().map(|s| format!(": {s}")).unwrap_or_default()
+            ),
+        },
+        Err(e) => format!("Not reviewed: {e}"),
+    };
+    add_step(dir, "line", &said);
+    Ok(Some(out))
+}
+
 /// Run the check of the agent in `dir`.
 fn run_check(dir: &Path, a: &Agent, command: &str) -> CheckResult {
     run_shell(dir, a, "check", command)
@@ -5530,6 +5657,13 @@ pub fn work(dir: &Path, exe: &Path) -> Result<Agent> {
         }
         _ => None,
     };
+    // A second agent looks at work that would be ready now.
+    let clean = !failed
+        && !stopped
+        && committed.is_ok()
+        && markers.is_empty()
+        && check.as_ref().is_none_or(|c| c.passed);
+    let reviewed = if clean { review_work(dir)? } else { None };
     let output_tail = tail(&read_tail(&out_path, 64 * 1024), 5);
     // A stop that came while the check ran stops the agent too.
     let stopped = stopped || read_agent(dir).is_ok_and(|a| a.stop_requested);
@@ -5612,6 +5746,50 @@ pub fn work(dir: &Path, exe: &Path) -> Result<Agent> {
         };
         if let Ok(Some(text)) = crate::comments::queued_for_agent(&cwd, &done) {
             return reply(&cwd, &done.id, &text, exe);
+        }
+    }
+    // A message that came in during the check or the review.
+    if !stopped && done.state.is_done() && done.pending_reply.is_some() {
+        update(dir, |a| {
+            a.state = AgentState::Queued;
+            Ok(())
+        })?;
+        add_step(dir, "line", "Going on with your message");
+        return launch(exe, dir);
+    }
+    // What the reviewer found goes back to the agent; after a few rounds, or
+    // when it could not be asked, a person decides.
+    if let (Some(r), AgentState::Ready) = (&reviewed, done.state) {
+        let hold = match r {
+            Ok(r) => {
+                let left = r.problems();
+                if !left.is_empty() && done.review_rounds < MAX_REVIEW_ROUNDS {
+                    update(dir, |a| {
+                        a.review_rounds += 1;
+                        Ok(())
+                    })?;
+                    let text = crate::comments::format_review(&left);
+                    let cwd = done.worktree.clone();
+                    return reply_from(&cwd, &done.id, "reviewer", &text, exe, false);
+                }
+                (!left.is_empty()).then(|| {
+                    format!(
+                        "the reviewer still sees {} after {MAX_REVIEW_ROUNDS} rounds",
+                        if left.len() == 1 {
+                            "a problem".to_string()
+                        } else {
+                            format!("{} problems", left.len())
+                        }
+                    )
+                })
+            }
+            Err(e) => Some(format!("it was not reviewed: {e}")),
+        };
+        if let Some(why) = hold {
+            return update(dir, |a| {
+                a.land_error = Some(why);
+                Ok(())
+            });
         }
     }
     // Auto-land: a finished turn with its checks passing goes onto the
@@ -5833,6 +6011,9 @@ mod tests {
                 seed_paths: Some(vec![" ".into()]),
                 env_files: None,
                 setup: None,
+                review: None,
+                reviewer: None,
+                review_model: None,
                 build_lock: None,
                 build_commands: None,
             },
@@ -7483,6 +7664,106 @@ echo '{"type":"result","total_cost_usd":0.25,"num_turns":3,"is_error":false,"res
             set_settings(&work, None, bad).unwrap_err().code(),
             "bad_setting"
         );
+    }
+
+    /// Settings where `review` is what the reviewer runs and `work` the
+    /// agent, both given the prompt on stdin or in the environment.
+    fn reviewed_with(work: &Path, agent: &str, review: &str) {
+        let new = AgentSettings {
+            runner: Some("command".into()),
+            command: Some(format!(
+                "if [ -n \"$AGENTVC_REVIEW\" ]; then {review}; else {agent}; fi"
+            )),
+            review: Some("agent".into()),
+            ..Default::default()
+        };
+        set_settings(work, None, new).unwrap();
+    }
+
+    fn start_reviewed(work: &Path) -> PathBuf {
+        let r = StartRequest {
+            exe: PathBuf::from("true"),
+            command: None,
+            auto_land: Some(true),
+            ..req("Write c", "")
+        };
+        let a = start(work, &r).unwrap();
+        assert_eq!(a.reviewer.as_ref().unwrap().runner, "command");
+        agent_dir(work, &a.id).unwrap()
+    }
+
+    #[test]
+    fn a_second_agent_reviews_and_the_first_fixes_before_it_lands() {
+        let (_t, work) = repo();
+        reviewed_with(
+            &work,
+            // The first turn is wrong; given the comment, it is right.
+            "case \"$AGENTVC_AGENT_PROMPT\" in *'should be good'*) echo good > c.txt;; *) echo bad > c.txt;; esac",
+            r#"if grep -q good c.txt; then echo '{"summary":"Fine now.","settled":["c1"],"comments":[{"path":"c.txt","line":1,"minor":true,"body":"short"}]}'; else echo '{"comments":[{"path":"c.txt","line":1,"body":"should be good"}]}'; fi"#,
+        );
+        let dir = start_reviewed(&work);
+        let a = work_inline(&dir);
+        // The comment went back to the agent; nothing landed yet.
+        assert_eq!(a.state, AgentState::Queued, "{a:?}");
+        assert_eq!(a.messages.last().unwrap().from, "reviewer");
+        assert_eq!(a.review_rounds, 1);
+        let a = work_inline(&dir);
+        assert_eq!(a.state, AgentState::Landed, "{a:?}");
+        use crate::comments::{self, State, Target};
+        assert_eq!(comments::get(&work, "c1").unwrap().state, State::Resolved);
+        // What is small doesn't hold it up, and is on the branch it landed on.
+        let on = Target::branch(&a.workspace, &a.landed.unwrap().branch);
+        let small = comments::get(&work, "c2").unwrap();
+        assert_eq!((small.state, &small.target), (State::Open, &on));
+        assert_eq!(small.current.unwrap().start, 1);
+        let r = comments::ai_review(&work, &on).unwrap().unwrap();
+        assert_eq!(r.summary.as_deref(), Some("Fine now."));
+    }
+
+    #[test]
+    fn work_the_reviewer_is_not_happy_with_waits_for_a_person() {
+        let (_t, work) = repo();
+        reviewed_with(
+            &work,
+            "echo x >> c.txt",
+            r#"echo '{"comments":[{"path":"c.txt","line":1,"body":"no"}]}'"#,
+        );
+        let dir = start_reviewed(&work);
+        for _ in 0..MAX_REVIEW_ROUNDS {
+            assert_eq!(work_inline(&dir).state, AgentState::Queued);
+        }
+        let a = work_inline(&dir);
+        assert_eq!(a.state, AgentState::Ready, "{a:?}");
+        assert!(a.land_error.as_deref().unwrap().contains("still sees 3"));
+        assert_eq!(a.compute_urgency(), Some(4));
+        // A person's word starts the count again.
+        let a = reply(&work, &a.id, "never mind the reviewer", Path::new("true")).unwrap();
+        assert_eq!(a.review_rounds, 0);
+
+        // No review is not a good review.
+        reviewed_with(&work, "echo x > c.txt", "exit 3");
+        let a = work_inline(&start_reviewed(&work));
+        assert_eq!(a.state, AgentState::Ready);
+        assert!(a.land_error.as_deref().unwrap().contains("not reviewed"));
+
+        // Stopping while it is reviewed.
+        reviewed_with(&work, "echo x > c.txt", "sleep 30");
+        let dir = start_reviewed(&work);
+        let d = dir.clone();
+        let h = std::thread::spawn(move || work_inline(&d));
+        let t = Instant::now();
+        loop {
+            let a = read_agent(&dir).unwrap();
+            if a.child_pid.is_some() && a.last_step.is_some_and(|s| s.starts_with(IN_REVIEW)) {
+                break;
+            }
+            assert!(t.elapsed() < Duration::from_secs(20), "never reviewed");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        stop(&work, &read_agent(&dir).unwrap().id).unwrap();
+        let a = h.join().unwrap();
+        assert_eq!(a.state, AgentState::Stopped, "{a:?}");
+        assert!(t.elapsed() < Duration::from_secs(20));
     }
 
     /// Start `command` and run its worker in a thread until its runner is up.

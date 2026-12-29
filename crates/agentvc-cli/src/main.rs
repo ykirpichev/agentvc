@@ -240,7 +240,7 @@ enum Cmd {
     /// with `agentvc stack ... --workspace W` (applied now if idle, else
     /// queued until its agent stops).
     #[command(subcommand, display_order = 2)]
-    Workspace(workspace_cmd::WorkspaceCmd),
+    Workspace(Box<workspace_cmd::WorkspaceCmd>),
     /// Run a command holding this space's build lock: one build at a time
     /// on this machine, across every checkout and agent worktree of the space.
     ///
@@ -1516,7 +1516,7 @@ fn run(cli: Cli) -> anyhow::Result<Out> {
         return Ok(Out { json, text });
     }
     if let Cmd::Workspace(c) = cli.cmd {
-        let (json, text) = workspace_cmd::run(&cwd, c)?;
+        let (json, text) = workspace_cmd::run(&cwd, *c)?;
         return Ok(Out { json, text });
     }
     if let Cmd::Space { cmd } = cli.cmd {

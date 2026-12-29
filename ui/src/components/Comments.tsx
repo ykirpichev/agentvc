@@ -6,9 +6,9 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { api } from '../api/client'
 import { useLive } from '../api/live'
-import type { Agent, CommentTarget, CommentThread } from '../api/types'
+import type { Agent, AiReview, CommentTarget, CommentThread } from '../api/types'
 import { canFollowUp } from '../core/agents'
-import { authorOf, threadCounts, who } from '../core/comments'
+import { authorOf, REVIEWER, threadCounts, who } from '../core/comments'
 import { plural, timeAgo } from '../lib/format'
 import { Icon } from './Icon'
 import { Markdown } from './Markdown'
@@ -219,6 +219,83 @@ function rememberAlsoOnPr(on: boolean) {
   }
 }
 
+/** A second agent's review of the change: ask for one, see how it went, and pass on what it found. */
+export function AiReviewBar({
+  target,
+  threads,
+  review,
+  agent,
+  readOnly,
+}: {
+  target: CommentTarget
+  threads: CommentThread[]
+  review?: AiReview
+  agent?: Agent | null
+  readOnly?: boolean
+}) {
+  const toast = useToast()
+  const { refresh } = useLive()
+  const [busy, setBusy] = useState(false)
+  const running = review?.state === 'running'
+  const found = threads.filter((t) => t.state === 'open' && authorOf(t) === REVIEWER)
+  if (readOnly && !review) return null
+  const act = async (f: () => Promise<unknown>) => {
+    setBusy(true)
+    try {
+      await f()
+    } catch (e) {
+      toast.error(e)
+    } finally {
+      setBusy(false)
+      refresh()
+    }
+  }
+  const fix = async () => {
+    const r = await api.fixReview(target)
+    const n = plural(r.threads.length, 'comment')
+    toast.ok(
+      r.delivery === 'waiting'
+        ? `Sent ${n}. No agent works on this yet; one starts with them in a few minutes.`
+        : r.delivery === 'editor'
+          ? `Sent ${n} to the agent open in your editor on this branch.`
+          : `Sent ${n} to ${r.agent?.id ?? 'the agent'}.`,
+      { undo: false },
+    )
+  }
+  return (
+    <div className="creview creview-ai" role="region" aria-label="Second opinion">
+      <Icon name="search" />
+      <span>
+        {running ? (
+          <>{review.by} is reviewing this. It takes a few minutes; its comments show up here.</>
+        ) : review?.state === 'failed' ? (
+          <>The review did not work: {review.error}</>
+        ) : review ? (
+          <>
+            {review.by} reviewed this {review.finished_at ? timeAgo(review.finished_at) : ''}
+            {review.summary ? `: ${review.summary}` : '.'}
+            {found.length === 0 && review.comments === 0 && !review.summary ? ' Nothing to change.' : ''}
+          </>
+        ) : (
+          <>A second agent can review this before you do.</>
+        )}
+      </span>
+      {!readOnly && !running && (
+        <span className="creview-acts">
+          {found.length > 0 && (
+            <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void act(fix)} title="Resolve the ones you don't agree with first">
+              Have {agent ? agent.id : 'an agent'} fix {plural(found.length, 'comment')}
+            </button>
+          )}
+          <button type="button" className={`btn ${found.length ? 'btn-ghost' : ''}`} disabled={busy} onClick={() => void act(() => api.askReview(target))}>
+            {review ? 'Review again' : 'Ask for a review'}
+          </button>
+        </span>
+      )}
+    </div>
+  )
+}
+
 /** Your drafts on a target: send them as one review, to its agent if one works on it. */
 export function ReviewBar({
   target,
@@ -245,7 +322,7 @@ export function ReviewBar({
   const drafts = threads.filter((t) => t.state === 'pending')
   const open = threads.filter((t) => t.state === 'open' || t.state === 'addressed')
   // Sent here only: before the PR existed, or with "Also on PR" unticked.
-  const notOnPr = pr === undefined ? [] : open.filter((t) => t.source === 'local' && !t.github)
+  const notOnPr = pr === undefined ? [] : open.filter((t) => t.source === 'local' && !t.github && authorOf(t) !== REVIEWER)
   if (readOnly || (drafts.length === 0 && open.length === 0)) return null
   const publish = async () => {
     setBusy(true)

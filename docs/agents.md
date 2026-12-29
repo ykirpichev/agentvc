@@ -283,6 +283,9 @@ agentvc workspace agents --clear                           # back to the default
 | `fix_checks` | `agent` (default), `manual` | when a submitted branch's PR checks fail, an agent fixes them and the fix is pushed by itself, or they wait for you |
 | `env_files` | files, `none` | ignored files a new agent's worktree gets a copy of (`--env-file`, repeatable; below); unset: `.env` and friends |
 | `setup` | shell | run once in each fresh agent worktree before the agent starts (below) |
+| `review` | `off` (default), `agent` | a second agent reviews finished work before it lands (below) |
+| `reviewer` | a runner | the program that reviews; unset: the `runner` |
+| `review_model` | any | the reviewer's model; unset: the agents' when it is the same program |
 | `seed` | `auto` (default), `copy`, `hardlink`, `off` | how a new agent's worktree gets the workspace's build and dependency folders (below) |
 | `seed_paths` | folders | which folders to seed (`--seed-path`, repeatable); unset: git config `agentvc.seed`, else the usual build folders |
 | `build_lock` | `true`, `false` (default) | one build at a time in this space on this machine (below) |
@@ -327,6 +330,31 @@ agentvc workspace agents --env-file .env --env-file 'config/*.key'
 For the whole repo: `git config agentvc.agent-setup "npm ci"` and
 `git config --add agentvc.env-file .env`. `agentvc workspace new` copies the
 same local files into a new workspace.
+
+### A second agent reviews
+
+With `review` set to `agent` ("Second opinion" in the settings), an agent's
+finished work goes to a reviewer before it lands, once the check command has
+passed. The reviewer is a separate run that can only read files. It gets what
+you asked for and the diff, and writes comments on the lines
+([comments.md](comments.md#a-second-opinion)).
+
+- Problems go back to the agent as its next turn. It fixes them or answers,
+  and the reviewer looks again.
+- After two such rounds, what is left waits for you: the work does not land by
+  itself and says why. A message from you starts the count again.
+- Comments marked "Minor:" don't hold the work up. They go along to the branch
+  it lands on.
+- If the reviewer can't run, the work waits for you too: no review is not a
+  good review.
+
+Each finished turn costs one review. Agents of a swarm are left out, since a
+swarm has verifiers, and so are conflict resolutions, which you review anyway.
+
+```sh
+agentvc workspace agents --review agent                    # the same program reviews
+agentvc workspace agents --review agent --reviewer codex   # another one does
+```
 
 ### Warm builds
 

@@ -828,7 +828,7 @@ export interface Agent {
   auto_land?: boolean
   /** Why the last automatic landing did not happen (it waits for Land). */
   land_error?: string
-  messages: { from: 'you' | 'agent'; text: string; at: number }[]
+  messages: { from: 'you' | 'agent' | 'reviewer'; text: string; at: number }[]
   /** Resolve agents: the restack it resolves. */
   conflict?: HandOff
   /** Resolve agents: files still holding conflict markers when it stopped. */
@@ -890,7 +890,7 @@ export interface AgentList {
 export interface AgentStep {
   at: number
   /** `output` is a tool call's result, paired with its `tool` step by `id`. */
-  kind: 'text' | 'tool' | 'output' | 'thinking' | 'you' | 'question' | 'result' | 'check' | 'line'
+  kind: 'text' | 'tool' | 'output' | 'thinking' | 'you' | 'reviewer' | 'question' | 'result' | 'check' | 'line'
   text: string
   id?: string
   /** `tool`: Bash, Read, Edit, Write… */
@@ -959,7 +959,14 @@ export interface AgentSettings {
   env_files?: string[]
   /** Shell command run once in each fresh agent worktree before the agent starts. */
   setup?: string
+  /** Who looks at finished work first: you (off, default), or a second agent whose comments go back to the first before the work lands. */
+  review?: AgentReview
+  /** The program that reviews; unset: the runner. */
+  reviewer?: AgentRunner
+  review_model?: string
 }
+
+export type AgentReview = 'off' | 'agent'
 
 export type AgentSeed = 'auto' | 'copy' | 'hardlink' | 'off'
 
@@ -1161,6 +1168,20 @@ export interface CommentThread {
   /** Where its lines are now; absent when outdated or on the whole change. */
   current?: { start: number; end: number }
   outdated: boolean
+}
+
+/** The last time a second agent reviewed a target. */
+export interface AiReview {
+  state: 'running' | 'done' | 'failed'
+  /** The program: "Claude Code (opus)". */
+  by: string
+  commit: string
+  started_at: Timestamp
+  finished_at?: Timestamp
+  summary?: string
+  /** New comments it made. */
+  comments: number
+  error?: string
 }
 
 export interface NewComment {

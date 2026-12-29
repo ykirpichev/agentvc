@@ -36,6 +36,7 @@ use sha1::{Digest, Sha1};
 
 use crate::error::{Error, IoContext, Result};
 use crate::export::HostRepo;
+use crate::reviewer::{AiReview, RunState};
 use crate::space::now;
 use crate::stack::Window;
 
@@ -355,6 +356,9 @@ struct Store {
     threads: Vec<Thread>,
     #[serde(default)]
     reviews: Vec<Review>,
+    /// The reviewer's last run on each target ([`crate::reviewer`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ai_reviews: Vec<AiReview>,
 }
 
 // ---- the store file ----------------------------------------------------------
@@ -923,6 +927,60 @@ pub fn resolve(cwd: &Path, id: &str, by: &str) -> Result<Thread> {
     set_state(cwd, id, to, by)
 }
 
+/// The reviewer closes one of its own threads for good.
+pub(crate) fn settle(cwd: &Path, id: &str, by: &str) -> Result<Thread> {
+    set_state(cwd, id, State::Resolved, by)
+}
+
+/// The reviewer's last run on `target`. One whose process is gone has
+/// failed.
+pub fn ai_review(cwd: &Path, target: &Target) -> Result<Option<AiReview>> {
+    let mut found = read_store(&store_path(cwd)?)?
+        .ai_reviews
+        .into_iter()
+        .find(|r| r.target == *target);
+    if let Some(r) = &mut found {
+        if r.state == RunState::Running && !crate::run::pid_alive(r.pid) {
+            r.state = RunState::Failed;
+            r.error = Some("it was cut off".into());
+        }
+    }
+    Ok(found)
+}
+
+pub(crate) fn set_ai_review(cwd: &Path, r: &AiReview) -> Result<()> {
+    change(&store_path(cwd)?, |s| {
+        s.ai_reviews.retain(|x| x.target != r.target);
+        s.ai_reviews.push(r.clone());
+        Ok(())
+    })
+}
+
+/// An agent's work landed as branch `to`: what the reviewer said about it
+/// and is still open goes along.
+pub(crate) fn follow_landing(cwd: &Path, from: &Target, to: &Target) -> Result<()> {
+    let file = store_path(cwd)?;
+    if !file.exists() {
+        return Ok(());
+    }
+    change(&file, |s| {
+        for t in s
+            .threads
+            .iter_mut()
+            .filter(|t| t.target == *from && t.is_active() && t.author() == crate::reviewer::AUTHOR)
+        {
+            t.target = to.clone();
+            t.updated_at = now();
+        }
+        if let Some(mut r) = s.ai_reviews.iter().find(|r| r.target == *from).cloned() {
+            r.target = to.clone();
+            s.ai_reviews.retain(|x| x.target != *to);
+            s.ai_reviews.push(r);
+        }
+        Ok(())
+    })
+}
+
 /// Open a resolved or addressed thread again.
 pub fn reopen(cwd: &Path, id: &str, by: &str) -> Result<Thread> {
     set_state(cwd, id, State::Open, by)
@@ -1306,6 +1364,67 @@ pub fn submit(
             editor: None,
         });
     }
+    deliver(cwd, &file, review, threads, agent, editor, exe)
+}
+
+/// Hand the reviewer's open threads on `target` ([`crate::reviewer`]) to the
+/// agent working on it, as [`submit`] does with a person's drafts.
+pub fn hand_over(cwd: &Path, target: &Target, by: &str, exe: Option<&Path>) -> Result<Submitted> {
+    let file = store_path(cwd)?;
+    let agent = agent_for(cwd, target);
+    let editor = match &agent {
+        Some(a) if a.state.is_active() => None,
+        _ => editor_for(cwd, target),
+    };
+    let agent = agent.filter(|_| editor.is_none());
+    let mut threads = list(
+        cwd,
+        &Filter {
+            target: Some(target.clone()),
+            active: true,
+            ..Default::default()
+        },
+    )?;
+    threads.retain(|t| t.state == State::Open && t.author() == crate::reviewer::AUTHOR);
+    if threads.is_empty() {
+        return Err(err_with(
+            "nothing_to_send",
+            format!("the reviewer has no open comments on {}", target.key()),
+            json!({ "target": target.key() }),
+        ));
+    }
+    let review = change(&file, |s| {
+        s.next_review += 1;
+        let r = Review {
+            id: format!("r{}", s.next_review),
+            target: target.clone(),
+            threads: threads.iter().map(|t| t.id.clone()).collect(),
+            by: by.to_string(),
+            at: now(),
+            to_agent: true,
+            to_github: false,
+            agent: agent.as_ref().map(|a| a.id.clone()),
+            editor: editor.as_ref().map(|e| e.session.clone()),
+            delivered_at: None,
+            delivered_via: None,
+            github_review: None,
+        };
+        s.reviews.push(r.clone());
+        Ok(r)
+    })?;
+    deliver(cwd, &file, review, threads, agent, editor, exe)
+}
+
+/// Get a sent review to the agent or editor session it is for.
+fn deliver(
+    cwd: &Path,
+    file: &Path,
+    review: Review,
+    threads: Vec<Thread>,
+    agent: Option<crate::agent::Agent>,
+    editor: Option<crate::editor::EditorAgent>,
+    exe: Option<&Path>,
+) -> Result<Submitted> {
     if let Some(e) = editor {
         return Ok(Submitted {
             review,
@@ -1331,7 +1450,7 @@ pub fn submit(
         if let Some(exe) = exe {
             let text = format_review(&threads);
             let started = crate::agent::reply(cwd, &a.id, &text, exe)?;
-            let review = mark_delivered(&file, std::slice::from_ref(&review.id), "prompt")?
+            let review = mark_delivered(file, std::slice::from_ref(&review.id), "prompt")?
                 .pop()
                 .unwrap_or(review);
             return Ok(Submitted {
@@ -1710,6 +1829,12 @@ pub fn touched_targets(cwd: &Path, since: i64) -> Vec<String> {
         .iter()
         .filter(|t| t.updated_at >= since)
         .map(|t| t.target.key())
+        .chain(
+            s.ai_reviews
+                .iter()
+                .filter(|r| r.finished_at.unwrap_or(r.started_at) >= since)
+                .map(|r| r.target.key()),
+        )
         .collect();
     out.sort();
     out.dedup();

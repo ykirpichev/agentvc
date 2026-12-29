@@ -340,6 +340,7 @@ export function settingsLine(s: AgentSettings | undefined): string {
   if (s?.conflicts === 'manual') parts.push('you resolve conflicts')
   if (s?.fix_checks === 'manual') parts.push('you fix failing checks')
   if (s?.seed === 'off') parts.push('cold builds')
+  if (s?.review === 'agent') parts.push(`reviewed by ${s.reviewer && s.reviewer !== runner ? RUNNER_WORDS[s.reviewer] : 'a second agent'}`)
   if (s?.setup) parts.push(`sets up: ${s.setup}`)
   if (s?.build_lock) parts.push('one build at a time')
   return parts.join(' · ')

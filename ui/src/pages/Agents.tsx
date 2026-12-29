@@ -6,7 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type Reac
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
 import { api } from '../api/client'
 import { useLive, useStreamingText } from '../api/live'
-import type { Agent, AgentConflicts, AgentFixChecks, AgentSeed, AgentStep, AgentList, AgentModels, AgentPermissions, AgentRunner, AgentSettings, PrDescriptions, ToolModel } from '../api/types'
+import type { AgentReview, Agent, AgentConflicts, AgentFixChecks, AgentSeed, AgentStep, AgentList, AgentModels, AgentPermissions, AgentRunner, AgentSettings, PrDescriptions, ToolModel } from '../api/types'
 import { useResource } from '../api/useResource'
 import { useToolCatalogs } from '../api/agentModels'
 import { BrowseCode } from '../components/BrowseCode'
@@ -190,7 +190,7 @@ export function Conversation({ a, from, steps }: { a: Agent; from?: number; step
         ) : (
           <li key={it.index} className={`ag-msg ag-msg-${it.m.from}`}>
             <span className="ag-msg-who">
-              {it.m.from === 'you' ? 'You' : 'Agent'}
+              {it.m.from === 'you' ? 'You' : it.m.from === 'reviewer' ? 'Reviewer' : 'Agent'}
               <span className="ag-msg-at">{new Date(it.m.at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
               {it.index >= waitingFrom + start && <span className="ag-msg-at">{a.steer ? '· interrupting…' : '· after this turn'}</span>}
               {it.m.from === 'agent' && <CopyButton text={it.m.text} />}
@@ -1300,6 +1300,27 @@ export function AgentSettingsForm({ workspace }: { workspace: string }) {
             </Select>
           </Setting>
         )}
+        <Setting
+          id={id('review')}
+          name="Second opinion"
+          help="Another agent reviews finished work before it lands. What it finds goes back to the first agent, at most twice; then you decide. It can only read files. It costs a review each time an agent finishes."
+        >
+          <Select id={id('review')} value={s.review ?? ''} disabled={!steer} onChange={(v) => set({ review: (v || undefined) as AgentReview | undefined })}>
+            <option value="">Default ({defaults.review === 'agent' ? 'on' : 'off'})</option>
+            <option value="agent">On</option>
+            <option value="off">Off</option>
+          </Select>
+        </Setting>
+        <Setting id={id('reviewer')} name="Reviewer" help="The program that reviews: here, and when you press “Ask for a review” on a branch. A different one than the runner catches different mistakes.">
+          <Select id={id('reviewer')} value={s.reviewer ?? ''} disabled={!steer} onChange={(v) => set({ reviewer: (v || undefined) as AgentRunner | undefined, review_model: undefined })}>
+            <option value="">Default ({RUNNER_WORDS[defaults.reviewer ?? runner]})</option>
+            {(Object.keys(RUNNER_WORDS) as AgentRunner[]).map((r) => (
+              <option key={r} value={r}>
+                {RUNNER_WORDS[r]}
+              </option>
+            ))}
+          </Select>
+        </Setting>
         <Setting id={id('auto_land')} name="Land automatically" help="When an agent finishes with its checks passing, its work goes onto the stack by itself (as chosen at start: new branch on top or new version), ready to review. Off: wait for Land.">
           <Select
             id={id('auto_land')}
@@ -1572,7 +1593,7 @@ export function AgentPage() {
   const [open, setOpen] = useState<Set<string> | null>(null)
   const [tab, setTab] = useState<AgentTab | null>(null)
   const target = `agent:${id}`
-  const { threads } = useThreads(id ? target : null)
+  const { threads, aiReview } = useThreads(id ? target : null)
   const active = !!data.data && WORKING_STATES.includes(data.data.agent.state)
   const ticked = useTicker(active && !!data.data?.agent.turn_started_at, data.data)
   const a0 = data.data?.agent
@@ -1730,7 +1751,7 @@ export function AgentPage() {
                   </header>
                 </section>
               )}
-              <ChangesPanel a={a} files={files} active={active} threads={threads} readOnly={!steer} clashed={clashed} open={openFiles} setOpen={setOpen} />
+              <ChangesPanel a={a} files={files} active={active} threads={threads} review={aiReview} readOnly={!steer} clashed={clashed} open={openFiles} setOpen={setOpen} />
             </>
           )}
           {shownTab === 'checks' && <ChecksPanel a={a} />}

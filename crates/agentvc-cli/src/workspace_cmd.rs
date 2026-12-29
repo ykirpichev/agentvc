@@ -113,6 +113,18 @@ pub enum WorkspaceCmd {
         /// in $AGENTVC_PORT and this checkout in $AGENTVC_WORKSPACE_DIR.
         #[arg(long)]
         setup: Option<String>,
+        /// Who looks at an agent's finished work first: off (you; default)
+        /// or agent (a second agent reviews it, and what it finds goes back
+        /// to the first before the work lands). Costs a review per turn.
+        #[arg(long)]
+        review: Option<String>,
+        /// The program that reviews: claude, codex, cursor or command.
+        /// Defaults to the runner.
+        #[arg(long)]
+        reviewer: Option<String>,
+        /// The reviewer's model.
+        #[arg(long)]
+        review_model: Option<String>,
         /// Clear every setting first (then apply any given here).
         #[arg(long)]
         clear: bool,
@@ -474,6 +486,9 @@ pub fn run(cwd: &Path, cmd: WorkspaceCmd) -> anyhow::Result<(Value, String)> {
             build_commands,
             env_files,
             setup,
+            review,
+            reviewer,
+            review_model,
             clear,
         } => {
             use agentvc_core::agent::{self, AgentSettings};
@@ -497,6 +512,9 @@ pub fn run(cwd: &Path, cmd: WorkspaceCmd) -> anyhow::Result<(Value, String)> {
                 build_commands: list(build_commands),
                 env_files: list(env_files),
                 setup,
+                review,
+                reviewer,
+                review_model,
             };
             let r = if clear || !given.is_empty() {
                 let base = if clear {
@@ -571,6 +589,18 @@ pub fn run(cwd: &Path, cmd: WorkspaceCmd) -> anyhow::Result<(Value, String)> {
                     None => ".env and friends, when git ignores them".into(),
                 },
                 or(&eff.setup, "none")
+            ));
+            text.push_str(&format!(
+                "\n  review       {}",
+                if eff.review.as_deref() == Some("agent") {
+                    let r = agentvc_core::reviewer::Reviewer::of(&eff);
+                    match r.model {
+                        Some(m) => format!("by {} ({m})", r.runner),
+                        None => format!("by {}", r.runner),
+                    }
+                } else {
+                    "off".into()
+                }
             ));
             text.push_str(&format!(
                 "\n  build lock   {}",
