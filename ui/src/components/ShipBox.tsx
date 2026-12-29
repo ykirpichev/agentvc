@@ -9,7 +9,7 @@ import { Link } from 'react-router'
 import type { Agent, WorkspaceInfo, WsBranch, WsOp } from '../api/types'
 import { agentLink, agentState, fixerOf } from '../core/agents'
 import { branchLink, useGo } from '../core/links'
-import { aboveText, branchFromMessage, mergeText, shipStep, stageOf, uncommittedOn, type ShipStage, type ShipStep } from '../core/ship'
+import { aboveText, autoMergeOf, autoMergeText, branchFromMessage, mergeText, shipStep, stageOf, uncommittedOn, type ShipStage, type ShipStep } from '../core/ship'
 import { plural } from '../lib/format'
 import { undoIn } from './stackEdit'
 import { useToast } from './Toaster'
@@ -20,6 +20,9 @@ const STAGES: { key: ShipStage; label: string }[] = [
   { key: 'review', label: 'Submit for review' },
   { key: 'merge', label: 'Merge' },
 ]
+
+/** Steps from which a merge can be asked for ahead of time: every PR is there and pushed. */
+const whenReadySteps = new Set<ShipStep['kind']>(['wait', 'merge', 'fix', 'draft'])
 
 export function ShipBox({ w, b, agents = [] }: { w: WorkspaceInfo; b: WsBranch | null; agents?: Agent[] }) {
   const toast = useToast()
@@ -51,6 +54,20 @@ export function ShipBox({ w, b, agents = [] }: { w: WorkspaceInfo; b: WsBranch |
   }
 
   const name = b?.name ?? trunk
+  const auto = b ? autoMergeOf(w, b) : undefined
+  // GitHub holds one back for a review or check it requires: Merge would be refused now.
+  const held = step.kind === 'merge' && w.branches.some((x) => step.chain.includes(x.name) && x.pr?.status?.mergeable_state === 'blocked')
+  const whenReady = (label: string, style = 'btn-primary') => (
+    <button
+      type="button"
+      className={`btn ${style}`}
+      disabled={!!busy}
+      title="Merges on its own as checks and reviews pass, while agentvcd runs. Editing one of the branches calls it off."
+      onClick={() => void run({ op: 'merge_when_ready', branch: b!.name }, () => `${b!.name} merges when it is ready.`)}
+    >
+      {label}
+    </button>
+  )
   return (
     <section className="ship" aria-label={`Ship ${name}`} id="ship">
       {b && (
@@ -70,6 +87,14 @@ export function ShipBox({ w, b, agents = [] }: { w: WorkspaceInfo; b: WsBranch |
         </ol>
       )}
       <div className="ship-body">
+        {auto && step.kind !== 'merged' && (
+          <Line bad={!!auto.stopped} text={autoMergeText(auto, b!)}>
+            {auto.stopped && whenReadySteps.has(step.kind) && whenReady('Ask again')}
+            <button type="button" className="btn btn-ghost" disabled={!!busy} onClick={() => void run({ op: 'cancel_merge', branch: auto.branch }, () => (auto.stopped ? 'Dismissed.' : `${auto.branch} no longer merges by itself.`))}>
+              {auto.stopped ? 'Dismiss' : "Don't merge"}
+            </button>
+          </Line>
+        )}
         {step.kind === 'commit' && (
           <CommitForm
             w={w}
@@ -128,16 +153,14 @@ export function ShipBox({ w, b, agents = [] }: { w: WorkspaceInfo; b: WsBranch |
           </Line>
         )}
         {step.kind === 'draft' && <Line text={`PR #${step.number} of ${step.branch} is a draft. Mark it ready for review on GitHub, then merge here.`}>{prLink(b)}</Line>}
-        {step.kind === 'wait' && (
-          <Line text={`Checks are running on PR #${step.number}${step.branch !== b?.name ? ` of ${step.branch}` : ''}. Merge is ready when they pass.`}>
-            <button type="button" className="btn btn-ghost" disabled>
-              Merge
-            </button>
+        {step.kind === 'wait' && !auto && (
+          <Line text={`Checks are running on PR #${step.number}${step.branch !== b?.name ? ` of ${step.branch}` : ''}.`}>
+            {whenReady('Merge when ready')}
             {prLink(b)}
           </Line>
         )}
         {step.kind === 'fix' && <FixLine w={w} b={b} step={step} agents={agents} />}
-        {step.kind === 'merge' && (
+        {step.kind === 'merge' && !(auto && !auto.stopped) && (
           <Line text={mergeText(step.chain, step.above, trunk)}>
             <button
               type="button"
@@ -161,6 +184,7 @@ export function ShipBox({ w, b, agents = [] }: { w: WorkspaceInfo; b: WsBranch |
             >
               {step.chain.length > 1 ? `Merge ${step.chain.length} PRs` : 'Merge'}
             </button>
+            {!auto && (step.chain.length > 1 || held) && whenReady(step.chain.length > 1 ? 'Merge all as they get ready' : 'Merge when ready', 'btn-ghost')}
             {prLink(b)}
           </Line>
         )}

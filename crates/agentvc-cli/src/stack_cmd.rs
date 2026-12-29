@@ -305,6 +305,25 @@ pub enum StackCmd {
         /// Only say whether the bottom PR could merge now.
         #[arg(long)]
         dry_run: bool,
+        /// Stay until everything up to --branch is merged: wait for checks
+        /// and reviews, merge, wait for the next PR's checks, and so on.
+        /// Ends early when a check fails, changes are requested or a branch
+        /// changes meanwhile (`stopped` says why).
+        #[arg(long, conflicts_with = "dry_run")]
+        wait: bool,
+        /// With --wait: give up after this many seconds.
+        #[arg(long, default_value_t = 7200, requires = "wait")]
+        timeout: u64,
+        /// Return at once and let agentvcd merge as PRs get ready. Only what
+        /// the branches hold now is merged: an edit to one of them calls it
+        /// off. `agentvc workspace ls` and the branch page show what it waits
+        /// for.
+        #[arg(long, conflicts_with_all = ["dry_run", "wait"])]
+        when_ready: bool,
+        /// Call off the --when-ready merges --branch is part of (without
+        /// --branch: all of this window's).
+        #[arg(long, conflicts_with_all = ["dry_run", "wait", "when_ready", "method"])]
+        cancel: bool,
     },
     /// Continue a stack published from another machine (by `stack submit`):
     /// fetch its branches, create or fast-forward them here and track them in
@@ -646,6 +665,39 @@ fn edit_of(cmd: &StackCmd) -> Option<(Option<String>, bool, Op, bool)> {
 }
 
 /// Run `agentvc stack ...`; returns (json, text).
+/// Seconds between looks at GitHub while `stack merge --wait` waits.
+const MERGE_POLL: u64 = 30;
+
+/// `stack merge --wait`. Takes the stack lock per round, not while waiting.
+fn merge_wait(
+    cwd: &Path,
+    branch: &Option<String>,
+    method: &Option<String>,
+    repo: &Option<String>,
+    timeout: u64,
+) -> anyhow::Result<(Value, String)> {
+    let every = std::env::var("AGENTVC_MERGE_POLL")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(MERGE_POLL);
+    let opts = agentvc_core::stack::MergeOptions {
+        branch: branch.clone(),
+        method: method.clone(),
+        repo: repo.clone(),
+        ..Default::default()
+    };
+    // On stderr, so `--json` still prints one object.
+    let r = agentvc_core::automerge::wait(cwd, &opts, every, timeout, &mut |s| eprintln!("{s}"))?;
+    let text = match &r.stopped {
+        Some(s) => format!("stopped at {} [{}]: {}\n", s.branch, s.code, s.message),
+        None => format!("the stack is merged up to {}\n", r.branch),
+    };
+    if let (Some(s), true) = (&r.stopped, r.merged.is_empty()) {
+        return Err(agentvc_core::automerge::stopped_error(s).into());
+    }
+    Ok((json!(r), text))
+}
+
 pub fn run(cwd: &Path, cmd: StackCmd) -> anyhow::Result<(Value, String)> {
     if let Some((target, queue, op, true)) = edit_of(&cmd) {
         let target = target.unwrap_or_else(|| cwd.to_string_lossy().into_owned());
@@ -678,6 +730,17 @@ pub fn run(cwd: &Path, cmd: StackCmd) -> anyhow::Result<(Value, String)> {
             ),
         };
         return Ok((json!(o), text));
+    }
+    if let StackCmd::Merge {
+        branch,
+        method,
+        repo,
+        wait: true,
+        timeout,
+        ..
+    } = &cmd
+    {
+        return merge_wait(cwd, branch, method, repo, *timeout);
     }
     // One changing stack command at a time per workspace, and edits other
     // workspaces queued here are applied first. `log` (which editors poll)
@@ -1139,13 +1202,36 @@ fn dispatch(cwd: &Path, cmd: StackCmd) -> anyhow::Result<(Value, String)> {
             method,
             repo,
             dry_run,
+            when_ready,
+            cancel,
+            ..
         } => {
-            let r = w.merge_stack(&agentvc_core::stack::MergeOptions {
+            if cancel {
+                let off = w.cancel_merge(branch.as_deref())?;
+                let text = if off.is_empty() {
+                    "no merge was waiting\n".to_string()
+                } else {
+                    format!("called off: {}\n", off.join(", "))
+                };
+                return Ok((json!({ "cancelled": off }), text));
+            }
+            let opts = agentvc_core::stack::MergeOptions {
                 branch,
                 method,
                 repo,
                 dry_run,
-            })?;
+                expect_checks: false,
+            };
+            if when_ready {
+                let a = w.merge_when_ready(&opts)?;
+                let text = format!(
+                    "{} merges once its PRs are ready ({}); agentvcd does it, so keep it running (`agentvcd start`)\n",
+                    a.branch,
+                    a.pins.keys().cloned().collect::<Vec<_>>().join(", "),
+                );
+                return Ok((json!(a), text));
+            }
+            let r = w.merge_stack(&opts)?;
             let mut text = String::new();
             if let (Some(n), false) = (r.native_stack, r.merged.is_empty() && r.queued.is_empty()) {
                 text += &format!("through GitHub stack #{n}, in one merge\n");

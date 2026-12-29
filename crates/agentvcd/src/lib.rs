@@ -167,6 +167,7 @@ impl AppState {
         swarms::spawn_rounds(state.clone());
         if let Some(every) = config.pr_poll {
             spawn_pr_poller(state.clone(), every);
+            spawn_merger(state.clone());
         }
         Ok(state)
     }
@@ -278,6 +279,26 @@ impl AppState {
         .map_err(|e| ApiError::internal(e.to_string()))?
         .map_err(ApiError::from)
     }
+}
+
+/// How often merges asked for with `stack merge --when-ready` are tried.
+const MERGE_EVERY: Duration = Duration::from_secs(30);
+
+/// Merge what was asked to merge when ready. Costs a look at each
+/// workspace's stack file while nothing is asked for.
+fn spawn_merger(state: AppState) {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(MERGE_EVERY).await;
+            let workdir = state.workdir().to_path_buf();
+            let res =
+                tokio::task::spawn_blocking(move || agentvc_core::automerge::run_due(&workdir))
+                    .await;
+            if matches!(res, Ok(Ok(n)) if n > 0) {
+                state.poke_workspaces();
+            }
+        }
+    });
 }
 
 /// Refresh open PRs every `every` (#76), on a space of its own so network
