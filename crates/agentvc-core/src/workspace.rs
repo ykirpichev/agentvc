@@ -1526,6 +1526,8 @@ pub struct Created {
     /// The workspace its build and dependency folders came from.
     pub seeded_from: String,
     pub seeded: Vec<Seeded>,
+    /// The `.env` files it got from there.
+    pub env_files: EnvFiles,
 }
 
 /// Build and dependency folders worth carrying into a new workspace, when
@@ -1547,6 +1549,114 @@ pub const DEFAULT_SEEDS: &[&str] = &[
     ".nuxt",
     ".svelte-kit",
 ];
+
+/// Files with local settings and keys that git ignores and an app needs to
+/// run, looked for at the top and one and two folders down.
+pub const DEFAULT_ENV_FILES: &[&str] =
+    &[".env", ".env.*", ".envrc", ".dev.vars", "local.properties"];
+
+/// What [`copy_env_files`] did.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct EnvFiles {
+    /// Copied files, relative to the checkout.
+    pub copied: Vec<String>,
+    /// Files it could not copy, and why.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<(String, String)>,
+}
+
+/// Copy the `.env` files (or `wanted`: patterns relative to the checkout,
+/// `none` for nothing) of checkout `src` to checkout `dst`. Only files that
+/// git ignores in `dst`, so that none can end up in a commit there; files
+/// already in `dst` are left alone.
+pub fn copy_env_files(src: &Path, dst: &Path, wanted: &[String]) -> EnvFiles {
+    let mut out = EnvFiles::default();
+    if wanted.iter().any(|w| w == "none") {
+        return out;
+    }
+    let pats: Vec<String> = if wanted.is_empty() {
+        ["", "*/", "*/*/"]
+            .iter()
+            .flat_map(|d| DEFAULT_ENV_FILES.iter().map(move |f| format!("{d}{f}")))
+            .collect()
+    } else {
+        wanted.to_vec()
+    };
+    let mut files: Vec<String> = Vec::new();
+    for p in &pats {
+        for rel in expand_files(src, p) {
+            // Guessed files only go where the checkout has the folder: not
+            // into build output.
+            let there = dst.join(&rel);
+            let placed = !wanted.is_empty() || there.parent().is_some_and(Path::is_dir);
+            if placed && fs::symlink_metadata(&there).is_err() && !files.contains(&rel) {
+                files.push(rel);
+            }
+        }
+    }
+    let to = HostRepo {
+        workdir: dst.to_path_buf(),
+    };
+    for rel in files {
+        if to.git(&["check-ignore", "-q", "--", &rel], None).is_err() {
+            if !wanted.is_empty() {
+                out.failed.push((rel, "git does not ignore it".into()));
+            }
+            continue;
+        }
+        let there = dst.join(&rel);
+        let done = there
+            .parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|_| fs::copy(src.join(&rel), &there));
+        match done {
+            Ok(_) => out.copied.push(rel),
+            Err(e) => out.failed.push((rel, e.to_string())),
+        }
+    }
+    out
+}
+
+/// The files under `root` that `pat` names: folders as in [`expand`], and
+/// `*` for any part of the file name.
+fn expand_files(root: &Path, pat: &str) -> Vec<String> {
+    let (dir, name) = pat.rsplit_once('/').unwrap_or(("", pat));
+    let dirs = if dir.is_empty() {
+        vec![String::new()]
+    } else {
+        expand(root, dir)
+    };
+    let mut out = Vec::new();
+    for d in dirs {
+        let Ok(rd) = fs::read_dir(root.join(&d)) else {
+            continue;
+        };
+        let mut names: Vec<String> = rd
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| name_matches(name, n))
+            .filter(|n| root.join(&d).join(n).is_file())
+            .collect();
+        names.sort();
+        out.extend(names.into_iter().map(|n| match d.as_str() {
+            "" => n,
+            d => format!("{d}/{n}"),
+        }));
+    }
+    out
+}
+
+/// `name` against `pat`, where `*` stands for any characters.
+fn name_matches(pat: &str, name: &str) -> bool {
+    match pat.split_once('*') {
+        None => pat == name,
+        Some((head, rest)) => name.strip_prefix(head).is_some_and(|tail| {
+            (0..=tail.len())
+                .filter(|i| tail.is_char_boundary(*i))
+                .any(|i| name_matches(rest, &tail[i..]))
+        }),
+    }
+}
 
 /// The seed folders of workspace `src` (relative paths that exist there).
 fn seed_paths(w: &Window, src: &Path, wanted: &[String]) -> Vec<String> {
@@ -1915,6 +2025,10 @@ pub fn create(cwd: &Path, dir: &Path, o: &NewOptions) -> Result<Created> {
         }
     }
     let seeded = seed(&w, w.path(), &dir, o);
+    let env_files = {
+        let set = w.state.agents.over(&crate::agent::repo_defaults(&w));
+        copy_env_files(w.path(), &dir, &set.env_files.unwrap_or_default())
+    };
     // Name it before anything lists the space: listing settles clashing
     // names by age, and the newest record would lose its name. Hold the
     // registry lock until it is registered, so that two workspaces made at
@@ -1965,6 +2079,7 @@ pub fn create(cwd: &Path, dir: &Path, o: &NewOptions) -> Result<Created> {
         space: crate::checkouts::describe(&nw),
         seeded_from: from,
         seeded,
+        env_files,
     })
 }
 

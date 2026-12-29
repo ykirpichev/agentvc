@@ -100,6 +100,19 @@ pub enum WorkspaceCmd {
         /// buck2, gradle, mvn, ninja, xcodebuild). `--build-command ""` clears it.
         #[arg(long = "build-command", value_name = "PROGRAM")]
         build_commands: Vec<String>,
+        /// A file git ignores that agents' worktrees (and new workspaces)
+        /// get a copy of, relative to the workspace; `*` works within one
+        /// folder or file name. Repeatable; replaces the defaults (git
+        /// config agentvc.env-file, else .env, .env.*, .envrc, .dev.vars and
+        /// local.properties, up to two folders down). `--env-file none`
+        /// copies nothing, `--env-file ""` clears it.
+        #[arg(long = "env-file", value_name = "FILE")]
+        env_files: Vec<String>,
+        /// Shell command run once in each fresh agent worktree before the
+        /// agent starts, e.g. "npm ci". It finds the agent's first own port
+        /// in $AGENTVC_PORT and this checkout in $AGENTVC_WORKSPACE_DIR.
+        #[arg(long)]
+        setup: Option<String>,
         /// Clear every setting first (then apply any given here).
         #[arg(long)]
         clear: bool,
@@ -415,6 +428,12 @@ pub fn run(cwd: &Path, cmd: WorkspaceCmd) -> anyhow::Result<(Value, String)> {
                     None => "joined no space; `agentvc space join KEY` joins one".into(),
                 }
             );
+            if !c.env_files.copied.is_empty() {
+                text += &format!("  copied {}\n", c.env_files.copied.join(", "));
+            }
+            for (file, why) in &c.env_files.failed {
+                text += &format!("  {file}: not copied ({why})\n");
+            }
             for s in &c.seeded {
                 text += &match s.how.as_str() {
                     "skipped" => format!(
@@ -453,6 +472,8 @@ pub fn run(cwd: &Path, cmd: WorkspaceCmd) -> anyhow::Result<(Value, String)> {
             seed_paths,
             build_lock,
             build_commands,
+            env_files,
+            setup,
             clear,
         } => {
             use agentvc_core::agent::{self, AgentSettings};
@@ -474,6 +495,8 @@ pub fn run(cwd: &Path, cmd: WorkspaceCmd) -> anyhow::Result<(Value, String)> {
                 seed_paths: list(seed_paths),
                 build_lock,
                 build_commands: list(build_commands),
+                env_files: list(env_files),
+                setup,
             };
             let r = if clear || !given.is_empty() {
                 let base = if clear {
@@ -540,6 +563,14 @@ pub fn run(cwd: &Path, cmd: WorkspaceCmd) -> anyhow::Result<(Value, String)> {
                     Some(p) => format!(" ({})", p.join(", ")),
                     None => " (git config agentvc.seed, else the usual build folders)".into(),
                 }
+            ));
+            text.push_str(&format!(
+                "\n  env files    {}\n  setup        {}",
+                match &eff.env_files {
+                    Some(p) => p.join(", "),
+                    None => ".env and friends, when git ignores them".into(),
+                },
+                or(&eff.setup, "none")
             ));
             text.push_str(&format!(
                 "\n  build lock   {}",

@@ -281,6 +281,8 @@ agentvc workspace agents --clear                           # back to the default
 | `max` | number | agents working at once in this workspace; the rest wait |
 | `auto_land` | `true` (default), `false` | land finished work with passing checks by itself, or wait for Land |
 | `fix_checks` | `agent` (default), `manual` | when a submitted branch's PR checks fail, an agent fixes them and the fix is pushed by itself, or they wait for you |
+| `env_files` | files, `none` | ignored files a new agent's worktree gets a copy of (`--env-file`, repeatable; below); unset: `.env` and friends |
+| `setup` | shell | run once in each fresh agent worktree before the agent starts (below) |
 | `seed` | `auto` (default), `copy`, `hardlink`, `off` | how a new agent's worktree gets the workspace's build and dependency folders (below) |
 | `seed_paths` | folders | which folders to seed (`--seed-path`, repeatable); unset: git config `agentvc.seed`, else the usual build folders |
 | `build_lock` | `true`, `false` (default) | one build at a time in this space on this machine (below) |
@@ -291,8 +293,40 @@ them with the workspace and other machines see them. A start can override
 any of them (`agent start --runner/--model/--check/--permissions/--no-auto-land`, or "Just
 for this agent" in the UI). Unset fields fall back to the repo's
 `git config` below, then the defaults. (Through a hosted service, now
-paused, nobody can set `command` or `check` (`remote_shell_off`) or choose
+paused, nobody can set `command`, `check` or `setup` (`remote_shell_off`) or choose
 `bypass` (`remote_bypass_off`), even with `--allow-remote-agents`.)
+
+### A folder the app runs in
+
+Git leaves out what it ignores, so a fresh worktree has no `.env` and
+nothing installed. Before a new agent starts, its worktree gets:
+
+- **Local files.** `.env`, `.env.*`, `.envrc`, `.dev.vars` and
+  `local.properties`, at the top and up to two folders down, or the files you
+  name with `env_files` (`none`: nothing). Only files git ignores there are
+  copied, so they can't end up in the agent's commit. An agent can read what
+  is in them; name other files, or `none`, if one holds a key it shouldn't
+  see.
+- **A setup command**, if you set one (`setup`, for example `npm ci`). It runs
+  once per fresh worktree, after the files above and the build folders below
+  are there. If it fails, the agent does not start and shows the error; reply
+  to it to try again. Files git tracks that it changes become part of the
+  agent's work.
+- **Ten ports of its own**, from `$AGENTVC_PORT`, so two agents can run the
+  app at once. The agent is told to use them, and the setup and check commands
+  see the variable. An app with a fixed port has to read it, for example
+  `PORT=$AGENTVC_PORT npm run dev`.
+
+`$AGENTVC_WORKSPACE_DIR` is the checkout the worktree was made from.
+
+```sh
+agentvc workspace agents --setup 'npm ci && echo "PORT=$AGENTVC_PORT" >> .env.local'
+agentvc workspace agents --env-file .env --env-file 'config/*.key'
+```
+
+For the whole repo: `git config agentvc.agent-setup "npm ci"` and
+`git config --add agentvc.env-file .env`. `agentvc workspace new` copies the
+same local files into a new workspace.
 
 ### Warm builds
 

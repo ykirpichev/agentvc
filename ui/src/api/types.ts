@@ -955,6 +955,10 @@ export interface AgentSettings {
   build_lock?: boolean
   /** Build tools that take the build lock in agents' worktrees; unset: cargo, make, bazel, ... */
   build_commands?: string[]
+  /** Ignored files an agent's worktree gets a copy of; unset: .env and friends; ["none"]: nothing. */
+  env_files?: string[]
+  /** Shell command run once in each fresh agent worktree before the agent starts. */
+  setup?: string
 }
 
 export type AgentSeed = 'auto' | 'copy' | 'hardlink' | 'off'

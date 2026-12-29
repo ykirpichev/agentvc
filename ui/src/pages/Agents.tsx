@@ -1167,7 +1167,7 @@ export function AgentSettingsForm({ workspace }: { workspace: string }) {
       refresh()
     }
   }
-  const txt = (k: 'check' | 'command') => ({
+  const txt = (k: 'check' | 'command' | 'setup') => ({
     value: s[k] ?? '',
     onChange: (e: { target: { value: string } }) => set({ [k]: e.target.value || undefined }),
     disabled: !steer,
@@ -1355,6 +1355,20 @@ export function AgentSettingsForm({ workspace }: { workspace: string }) {
               </option>
             ))}
           </Select>
+        </Setting>
+        <Setting
+          id={id('setup')}
+          name="Setup command"
+          help={
+            <>
+              Runs once in each new agent copy, before the agent starts. If it fails, the agent stops and shows why. Each agent has ten ports of its own, from <code>$AGENTVC_PORT</code>.
+            </>
+          }
+        >
+          <input id={id('setup')} {...txt('setup')} placeholder={defaults.setup ?? 'none, e.g. npm ci'} />
+        </Setting>
+        <Setting id={id('env_files')} name="Local files" help="Files git ignores that a new agent's copy gets from this workspace, separated by commas. Write none to copy nothing.">
+          <ListInput id={id('env_files')} value={s.env_files} disabled={!steer} onChange={(v) => set({ env_files: v })} placeholder={defaults.env_files?.join(', ') ?? '.env, .env.*, .envrc, .dev.vars, local.properties'} />
         </Setting>
         <Setting
           id={id('seed')}
