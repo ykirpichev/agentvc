@@ -480,6 +480,7 @@ pub fn undo(w: &mut Window, id: Option<u64>) -> Result<Undone> {
         if let Some(t) = outgoing {
             let s = s.clone().unwrap_or_else(|| State {
                 branches: Vec::new(),
+                auto_merge: Vec::new(),
                 ..w.state.clone()
             });
             let theirs_names = names(&s);
@@ -653,6 +654,7 @@ pub fn undo(w: &mut Window, id: Option<u64>) -> Result<Undone> {
         let mut s = s.unwrap_or_else(|| State {
             branches: Vec::new(),
             pending: None,
+            auto_merge: Vec::new(),
             ..w.state.clone()
         });
         if t.outgoing {

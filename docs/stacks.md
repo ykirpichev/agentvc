@@ -119,6 +119,8 @@ fetched with `git lfs smudge`; if that fails the file stays a conflict.
 | `stack adopt B [--parent P] [--no-chain] [--no-fetch]` | Track existing branches: B and the untracked branches below it; parents from Graphite's `refs/branch-metadata` or git history. Fetches the trunk first (best effort), so a branch with no commits of its own is tracked with 0 commits |
 | `stack submit [--branch B [--no-above] \| --all] [--draft] [--force] [--no-pr]` | Push with a lease; one PR per branch with its parent as base; the stack listed in every PR body; new PRs get the `agentvc:no-restack` label. `--branch B` also restacks and pushes the branches above B that are on GitHub (see below) |
 | `stack merge [--branch B] [--method squash\|merge\|rebase] [--dry-run]` | Merge the PRs on GitHub from the bottom up to B (default: current); stops at the first that isn't ready |
+| `stack merge --wait [--timeout SECS]` | The same, but stay and carry on until all of it is merged: waits for checks and reviews |
+| `stack merge --when-ready`, `stack merge --cancel` | Leave that to `agentvcd` in the background, or call it off |
 | `stack move B --onto P` | Re-parent B (and its upstack) onto P or the trunk; only B's own commits move |
 | `stack rename B NEW` | Rename B; branches on it follow (its PR is forgotten, submit opens a new one) |
 | `stack delete B` | Delete B and its commits; branches on it move to its parent without them |
@@ -354,7 +356,7 @@ branch leaves the stack, the rest restacks onto the trunk), re-submits the
 rest so the next PR targets the trunk, then deletes the merged branch on the
 remote. The re-submit usually restarts the next PR's checks, so the command
 stops there with `stopped.code` `checks_pending`; run it again when they
-pass. It never waits. When nothing could merge it fails with the reason as
+pass, or let agentvc wait (below). When nothing could merge it fails with the reason as
 the error code: `checks_pending`, `checks_failed`, `changes_requested`,
 `pr_draft`, `not_mergeable`, `blocked` (branch protection), `not_pushed`,
 `no_pr`, `pr_closed`, `merge_failed`, and for GitHub stacks `stack_mismatch` and
@@ -362,6 +364,29 @@ the error code: `checks_pending`, `checks_failed`, `changes_requested`,
 bottom PR is ready. The branch page in the review UI has a Merge button that
 does the same (`{"op": "merge", "branch": "..."}` on
 `POST /api/workspaces/{id}/stack`).
+
+#### Merging without waiting for it yourself
+
+`agentvc stack merge --wait` does the whole stack in one go: it merges the
+bottom PR, waits for the next one's checks, merges that, and so on. Progress
+goes to stderr, the result to stdout. It ends early, with the reason in
+`stopped`, when a check fails, changes are requested, a PR is a draft, or after
+`--timeout` seconds (default 7200, code `timeout`).
+
+`agentvc stack merge --when-ready` (*Merge when ready* on the branch page) asks
+for the same and returns; `agentvcd` looks every 30 seconds while it runs. It
+keeps waiting through a failing check or requested changes, since a re-run or a
+second review can clear them. `--cancel` calls it off. `workspace ls --json`
+lists these merges as `auto_merge`, with what each is `waiting` for or why it
+`stopped`.
+
+Only what you asked for is merged. Each branch's own change is remembered when
+you ask: a restack keeps it, but if you or an agent edit a branch on the way,
+the merge stops with `changed` and you ask again. An agent that fixes a failing
+check changes the branch, so its fix waits for your look too.
+
+A PR that was just pushed and shows no checks yet counts as still waiting, for
+two minutes. After that agentvc takes it that the repository has none for it.
 
 `sync` also drops branches whose PR GitHub reports merged (when a token is
 available and the local branch is what was pushed), so a PR that was edited on

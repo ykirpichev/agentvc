@@ -39,8 +39,8 @@ so it is the bar. Faster restacks or nicer screens don't count if that fails.
 - [ ] New work: `agentvc stack create -am "..."` or Commit in the UI, never
       plain `git checkout -b`.
 - [ ] Submit and push only with `agentvc stack submit` (Submit for review,
-      Push update). Merge with `agentvc stack merge` or Merge on the branch page;
-      re-run it when the next PR's checks pass.
+      Push update). Merge with `agentvc stack merge --wait`, or Merge when
+      ready on the branch page.
 - [ ] At least one agent a day: Start agent on a branch, review its diff,
       send line comments back once, let it land.
 - [ ] Note anything that made you reach for `gt`, raw git or the GitHub web

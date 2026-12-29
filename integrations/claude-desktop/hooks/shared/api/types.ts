@@ -621,6 +621,9 @@ export type WsOp =
   | { op: 'create'; branch: string; parent?: string }
   | { op: 'undo' }
   | { op: 'merge'; branch: string }
+  /** Merge once checks and reviews pass; the daemon does it. */
+  | { op: 'merge_when_ready'; branch: string }
+  | { op: 'cancel_merge'; branch: string }
   | { op: 'sync' }
   /** Every branch, or `branch` and the branches below it. */
   | { op: 'submit'; branch?: string }
@@ -640,6 +643,26 @@ export interface WsRequest {
   reason?: string
   code?: string
   finished_at?: number
+}
+
+/** Why a merge waits or gave up. */
+export interface MergeStop {
+  branch: string
+  number: number | null
+  code: string
+  message: string
+}
+
+/** A merge that happens by itself once everything up to `branch` is ready. */
+export interface AutoMerge {
+  branch: string
+  /** When it was asked for. */
+  at: number
+  /** The branches it merges, each with the change it had then. */
+  pins: Record<string, string>
+  waiting?: MergeStop
+  /** It gave up; it stays until asked again or dismissed. */
+  stopped?: MergeStop
 }
 
 export interface WorkspaceInfo {
@@ -673,6 +696,8 @@ export interface WorkspaceInfo {
   other_checkout: boolean
   /** How agents started here run; empty fields fall back to the repo's defaults. */
   agent_settings?: AgentSettings
+  /** Merges asked for ahead of time (`merge_when_ready`), and those that gave up. */
+  auto_merge?: AutoMerge[]
   /** The coding tool that made this worktree for one of its agents, e.g. `Claude Code`. */
   tool?: string
   /** For a tool's worktree: the workspace it belongs under. */
