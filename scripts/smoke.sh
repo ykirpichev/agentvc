@@ -102,4 +102,13 @@ if [ "${SMOKE_UI:-0}" = 1 ]; then
 fi
 "$avd" stop >/dev/null
 
+if [ -z "$ext" ]; then
+  step "the demo"
+  "$av" demo --dir "$t/demo" --json >"$t/demo.json"
+  url=$(tr -d ' \n' <"$t/demo.json" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p')
+  curl -fsS "${url%/}/api/workspaces" | grep -q 'csv-docs' || fail "the demo has no stacks"
+  "$av" demo --stop --dir "$t/demo" --json >/dev/null
+  [ ! -e "$t/demo" ] || fail "the demo left files behind"
+fi
+
 echo "smoke test passed"
