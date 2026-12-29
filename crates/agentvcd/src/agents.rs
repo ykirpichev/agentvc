@@ -126,7 +126,7 @@ async fn put_settings(
     local_or_allowed(&headers)?;
     let b = json_body(body)?;
     // The hosted service never sets shell commands on this machine.
-    if relayed(&headers) && (b.command.is_some() || b.check.is_some()) {
+    if relayed(&headers) && (b.command.is_some() || b.check.is_some() || b.setup.is_some()) {
         return Err(remote_shell_off());
     }
     if relayed(&headers) && b.permissions.as_deref() == Some("bypass") {

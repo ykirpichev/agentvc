@@ -346,3 +346,44 @@ async fn a_review_sent_while_an_agent_works_starts_its_next_turn() {
     .await;
     assert_eq!(v["threads"][0]["state"], "open");
 }
+
+#[tokio::test]
+async fn a_second_agent_reviews_a_branch_and_the_first_gets_its_comments() {
+    let (_tmp, main) = fixture();
+    shared_env();
+    let set = agentvc_core::agent::AgentSettings {
+        runner: Some("command".into()),
+        command: Some(
+            r#"sleep 1; echo '{"summary":"Fine but.","comments":[{"path":"b1.txt","line":2,"body":"two?"}]}'"#
+                .into(),
+        ),
+        ..Default::default()
+    };
+    agentvc_core::agent::set_settings(&main, None, set).unwrap();
+    let state = AppState::start(&Config::new(&main).with_token(TOKEN)).unwrap();
+    let app = agentvcd::router(state);
+    let body = || Some(json!({ "target": "branch:main/b1" }));
+    let ask = |relayed| send(&app, "POST", "/api/reviews/ai", body(), relayed);
+    let (s, _) = ask(true).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, v) = ask(false).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["review"]["state"], "running");
+    let (_, v) = ask(false).await;
+    assert_eq!(v["error"]["code"], "review_running", "{v}");
+    let mut last = Value::Null;
+    for _ in 0..200 {
+        let uri = "/api/comments?target=branch:main/b1";
+        last = send(&app, "GET", uri, None, false).await.1;
+        if last["ai_review"]["state"] != "running" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(last["ai_review"]["state"], "done", "{last}");
+    assert_eq!(last["ai_review"]["summary"], "Fine but.");
+    assert_eq!(last["threads"][0]["current"]["start"], 2);
+    let (s, v) = send(&app, "POST", "/api/reviews/fix", body(), false).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["delivery"], "waiting");
+}

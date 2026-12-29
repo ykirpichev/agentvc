@@ -35,6 +35,22 @@ To try it, `integrations/vscode/scripts/demo-workspaces.sh DIR BINDIR` then
 addressed (answered by its agent), an outdated and a draft thread, and agent `ag1` a
 comment on its whole change.
 
+## A second opinion
+
+**Ask for a review** on a branch's Changes tab (or `agentvc comment review
+[BRANCH]`) has another agent read the change before you do. It gets what was
+asked, the diff and the commits, can read the files but not change them, and
+writes a comment on each problem it finds; small ones start with "Minor:".
+Resolve the ones you don't agree with, then **Have ag1 fix 2 comments** (or
+`agentvc comment fix [BRANCH]`) sends the rest to the agent working on the
+branch. **Review again** looks at the change as it is then, closes the comments
+that are dealt with and keeps the others open.
+
+The reviewer is the program that runs the workspace's agents, or the one in
+the `reviewer` setting: a different one catches different mistakes. Its
+comments stay here; they are not posted on GitHub. To have every agent's work
+reviewed before it lands, see [agents.md](agents.md#a-second-agent-reviews).
+
 ## Where a thread sits
 
 A thread keeps the path, the side, the lines it was written on and three lines of
@@ -117,6 +133,7 @@ The token is the one `agentvc pr` uses (`GITHUB_TOKEN`, `GH_TOKEN` or
 ## CLI
 
 ```sh
+agentvc comment review my-branch --fix       # a second agent reviews; its agent fixes
 agentvc comment add my-branch --path src/x.rs --line 10-12 --draft "Use a const"
 agentvc comment add ag3 "Also add a test"          # on an agent; aN for a try
 agentvc comment ls [my-branch|ag3] [--open] [--no-drafts] [--here]   # drafts show as `draft`

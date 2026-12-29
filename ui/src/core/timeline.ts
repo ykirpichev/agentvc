@@ -46,8 +46,8 @@ export function timeline(messages: Message[], steps: AgentStep[], working: boole
   // Its replies show as messages; the same text as a step would show it twice.
   const replies = new Set(messages.filter((m) => m.from === 'agent').map((m) => m.text.trim()))
   for (const s of steps) {
-    if (s.kind === 'you') {
-      const j = messages.findIndex((m, k) => k >= mi && m.from === 'you')
+    if (s.kind === 'you' || s.kind === 'reviewer') {
+      const j = messages.findIndex((m, k) => k >= mi && m.from === s.kind)
       if (j >= 0) emit(j)
       continue
     }

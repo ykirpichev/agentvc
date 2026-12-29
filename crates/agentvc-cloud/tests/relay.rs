@@ -71,21 +71,39 @@ async fn http(
 ) -> Res {
     tokio::task::spawn_blocking(move || {
         let a = agent();
-        let mut res = match method {
-            "GET" => {
-                let mut r = a.get(&url);
-                for (k, v) in &headers {
-                    r = r.header(*k, v);
+        let mut tries = 0;
+        let mut res = loop {
+            break match method {
+                "GET" => {
+                    let mut r = a.get(&url);
+                    for (k, v) in &headers {
+                        r = r.header(*k, v);
+                    }
+                    r.call().unwrap()
                 }
-                r.call().unwrap()
-            }
-            _ => {
-                let mut r = a.post(&url);
-                for (k, v) in &headers {
-                    r = r.header(*k, v);
+                _ => {
+                    let mut r = a.post(&url);
+                    for (k, v) in &headers {
+                        r = r.header(*k, v);
+                    }
+                    match r.send(body.clone().unwrap_or_default()) {
+                        // Windows resets a connection whose server answered
+                        // without reading the whole request: ask again.
+                        Err(ureq::Error::Io(e))
+                            if tries < 5
+                                && matches!(
+                                    e.kind(),
+                                    std::io::ErrorKind::ConnectionAborted
+                                        | std::io::ErrorKind::ConnectionReset
+                                ) =>
+                        {
+                            tries += 1;
+                            continue;
+                        }
+                        r => r.unwrap(),
+                    }
                 }
-                r.send(body.unwrap_or_default()).unwrap()
-            }
+            };
         };
         let cookies = res
             .headers()

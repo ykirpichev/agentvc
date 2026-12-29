@@ -32,6 +32,11 @@ agentvc stack create my-fix -am "Fix it"   # or start work from the UI
 
 Check it with `agentvc --version`.
 
+To look around first, `agentvc demo` makes a throwaway repo with stacks, agents
+and review comments in your temp folder, with agentvc settings of its own, and
+prints the link of its review UI (macOS and Linux). `agentvc demo --stop`
+deletes it.
+
 ### Running the daemon
 
 `agentvcd start` runs the daemon for the repository you are in in the
