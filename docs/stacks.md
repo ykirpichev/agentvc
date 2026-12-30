@@ -296,14 +296,14 @@ New PRs get the `agentvc:no-restack` label, so the restack Action
 
 ### GitHub stacks (native stacked PRs)
 
-Off by default: this has been checked against GitHub's published API, not yet
-against real repositories (#277). Turn it on per repository with `git config
-agentvc.native-stacks on`, or everywhere with `AGENTVC_NATIVE_STACKS=on`.
-Without it, PRs are chained by base branch, which every GitHub repository
-supports. PRs that are already in a GitHub stack merge as described below
-either way.
+On by default since 0.5.1. Turn it off per repository with `git config
+agentvc.native-stacks off`, or everywhere with `AGENTVC_NATIVE_STACKS=off`; PRs
+are then only chained by base branch, which every GitHub repository supports.
+PRs that are already in a GitHub stack merge as described below either way, but
+GitHub does not let their base change, so a `submit` that needs it stops with
+`github_stack`.
 
-GitHub has had native stacked pull requests since October 2026. When on and the
+GitHub has had native stacked pull requests since October 2026. When the
 repository has the Stacks API, `submit` links each linear chain of this
 window's open PRs (two or more, on the trunk) as one GitHub stack: GitHub then
 shows the stack map on every PR, runs the trunk's rules, required reviews and
@@ -337,8 +337,8 @@ Otherwise it waits for the result (`AGENTVC_MERGE_TIMEOUT` seconds, default
 rebases the rest of the stack on its side; agentvc syncs and re-submits the
 rest as usual, and a branch GitHub rebased to the same files as the window's
 restack is overwritten without `push_rejected`. If the GitHub stack lists the
-PRs in another order than the window, it stops with `stack_mismatch`: turn
-native stacks on, submit to relink, then merge.
+PRs in another order than the window, it stops with `stack_mismatch`: submit
+to relink (with native stacks on), then merge.
 
 ### Checks, review and merging
 

@@ -3821,11 +3821,7 @@ impl Window {
     /// stays a plain base-chained PR, and the result says why.
     fn link_native(&self, api: &Api, repo: &str, names: &[String]) -> crate::ghstack::NativeStacks {
         let mut out = crate::ghstack::NativeStacks::default();
-        let config = self
-            .repo
-            .git(&["config", "--get", crate::ghstack::CONFIG_KEY], None)
-            .ok();
-        if !crate::ghstack::wanted(config.as_deref().map(str::trim)) {
+        if !self.native_wanted() {
             out.mode = "off".into();
             return out;
         }
@@ -4877,16 +4873,17 @@ impl Window {
         remote: &str,
         opts: &SubmitOptions,
         names: &[String],
-    ) -> Result<()> {
+    ) -> Result<HashMap<String, (u64, String)>> {
+        let mut bases = HashMap::new();
         if !names.iter().any(|n| {
             self.find(n)
                 .is_some_and(|i| self.state.branches[i].pr.is_some())
         }) {
-            return Ok(());
+            return Ok(bases);
         }
         let Ok(repo) = crate::github::repo_for(&self.repo.workdir, remote, opts.repo.as_deref())
         else {
-            return Ok(());
+            return Ok(bases);
         };
         let mut fetched = false;
         for n in names {
@@ -4897,6 +4894,19 @@ impl Window {
                 continue;
             };
             if pr_state_of(&v) != "merged" {
+                if v["state"] == "open" {
+                    let base = v["base"]["ref"].as_str().unwrap_or_default();
+                    bases.insert(n.clone(), (pr, base.to_string()));
+                }
+                continue;
+            }
+            // Merged into a branch that sits above it: nothing landed. The
+            // two swapped places and an agentvc before 0.5.1 pushed them
+            // without moving the PR's base first, so GitHub closed it. The
+            // branch gets a new PR.
+            if self.sits_above(v["base"]["ref"].as_str().unwrap_or_default(), n) {
+                self.state.branches[i].pr = None;
+                self.state.branches[i].pr_state = None;
                 continue;
             }
             let Some(tip) = self.branch_tip(n) else {
@@ -4940,7 +4950,77 @@ impl Window {
                 return Err(e);
             }
         }
-        Ok(())
+        Ok(bases)
+    }
+
+    /// Whether tracked branch `a` is somewhere above `b` in this stack.
+    fn sits_above(&self, a: &str, b: &str) -> bool {
+        let mut cur = a.to_string();
+        for _ in 0..self.state.branches.len() {
+            let Some(i) = self.find(&cur) else {
+                return false;
+            };
+            cur = self.state.branches[i].parent.clone();
+            if cur == b {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Branches whose open PR still has as its base a branch that now sits
+    /// above them (the two swapped places). Once pushed, that base would
+    /// contain the PR's commits and GitHub would mark it merged, so these
+    /// PRs move off it first.
+    fn swapped_prs(&self, bases: &HashMap<String, (u64, String)>) -> Vec<(String, u64)> {
+        let mut out: Vec<(String, u64)> = bases
+            .iter()
+            .filter(|(n, (_, base))| self.sits_above(base, n))
+            .map(|(n, (pr, _))| (n.clone(), *pr))
+            .collect();
+        out.sort();
+        out
+    }
+
+    fn native_wanted(&self) -> bool {
+        let config = self
+            .repo
+            .git(&["config", "--get", crate::ghstack::CONFIG_KEY], None)
+            .ok();
+        crate::ghstack::wanted(config.as_deref().map(str::trim))
+    }
+
+    /// Change the base of PR `number`. GitHub refuses that for a PR in one
+    /// of its stacks, so that stack is taken apart first; `submit` links
+    /// the chain anew at the end.
+    fn set_pr_base(
+        &self,
+        api: &Api,
+        repo: &str,
+        number: u64,
+        base: &str,
+    ) -> Result<serde_json::Value> {
+        let path = format!("/repos/{repo}/pulls/{number}");
+        let patch = || api.call("PATCH", &path, Some(json!({ "base": base })));
+        match patch() {
+            Err(Error::GitHub { message, .. }) if message.contains("part of a stack") => {
+                if !self.native_wanted() {
+                    return Err(stack_err_with(
+                        "github_stack",
+                        format!(
+                            "#{number} is in a GitHub stack, and GitHub does not let its base change to {base} there; run `git config {} on` and submit again so agentvc can relink the stack, or unstack it on GitHub",
+                            crate::ghstack::CONFIG_KEY
+                        ),
+                        json!({ "pr": number, "base": base }),
+                    ));
+                }
+                if let Some(s) = crate::ghstack::stack_of(api, repo, number)? {
+                    crate::ghstack::unstack(api, repo, s.number)?;
+                }
+                patch()
+            }
+            r => r,
+        }
     }
 
     pub fn submit(&mut self, opts: &SubmitOptions) -> Result<SubmitResult> {
@@ -4985,9 +5065,10 @@ impl Window {
                 }
             }
         }
-        if let Some(api) = api {
-            self.settle_merged_prs(api, &remote, opts, &names)?;
-        }
+        let bases = match api {
+            Some(api) => self.settle_merged_prs(api, &remote, opts, &names)?,
+            None => HashMap::new(),
+        };
         let stale: Vec<String> = names
             .iter()
             .filter(|n| {
@@ -5103,6 +5184,23 @@ impl Window {
             pushed.push(n.clone());
         }
         if !specs.is_empty() {
+            let swapped = self.swapped_prs(&bases);
+            if let (Some(api), false) = (api, swapped.is_empty()) {
+                let repo =
+                    crate::github::repo_for(&self.repo.workdir, &remote, opts.repo.as_deref())?;
+                for (n, pr) in swapped {
+                    // Straight to the new parent when the remote has it and
+                    // its old copy does not hold this PR either; else by
+                    // way of the trunk.
+                    let b = &self.state.branches[self.find(&n).expect("tracked")];
+                    let old = |n: &str| heads.as_ref().and_then(|h| h.get(n));
+                    let to = match (old(&b.parent), old(&n)) {
+                        (Some(p), Some(t)) if !self.repo.is_ancestor(t, p) => &b.parent,
+                        _ => &self.state.trunk,
+                    };
+                    self.set_pr_base(api, &repo, pr, to)?;
+                }
+            }
             args.push(remote.clone());
             args.extend(specs);
             let refs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -5168,11 +5266,7 @@ impl Window {
                 Some(v) => {
                     let number = v["number"].as_u64().unwrap_or(0);
                     let v = if v["base"]["ref"].as_str() != Some(base_branch.as_str()) {
-                        api.call(
-                            "PATCH",
-                            &format!("/repos/{repo}/pulls/{number}"),
-                            Some(json!({ "base": base_branch })),
-                        )?
+                        self.set_pr_base(api, &repo, number, &base_branch)?
                     } else {
                         v
                     };
@@ -6340,11 +6434,28 @@ pub(crate) mod tests {
                         .success()
                         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
                 };
-                if origin.is_some() {
+                if let Some(o) = &origin {
                     for pr in prs.iter_mut() {
                         if pr["merged"] != json!(true) {
                             if let Some(h) = head_of(pr) {
                                 pr["head"]["sha"] = json!(h);
+                                // GitHub marks an open PR merged once its
+                                // base holds its head.
+                                let base = pr["base"]["ref"].as_str().unwrap_or_default();
+                                let held = Command::new("git")
+                                    .arg("--git-dir")
+                                    .arg(o)
+                                    .args(["merge-base", "--is-ancestor", &h])
+                                    .arg(format!("refs/heads/{base}"))
+                                    .stderr(std::process::Stdio::null())
+                                    .status()
+                                    .unwrap()
+                                    .success();
+                                if held && pr["state"] == "open" {
+                                    pr["merged"] = json!(true);
+                                    pr["state"] = json!("closed");
+                                    pr["merged_at"] = json!("2026-11-27T00:00:00Z");
+                                }
                             }
                         }
                     }
@@ -6571,7 +6682,10 @@ pub(crate) mod tests {
                         .collect::<Vec<_>>())
                 } else if path.starts_with("/repos/o/r/pulls/") {
                     let i = num(&path).unwrap() - 1;
-                    if method == "PATCH" {
+                    let stacked = in_stack(&stacks, i as u64 + 1).is_some();
+                    if method == "PATCH" && req["base"].is_string() && stacked {
+                        status = 422;
+                    } else if method == "PATCH" {
                         if let Some(b) = req["base"].as_str() {
                             prs[i]["base"]["ref"] = json!(b);
                         }
@@ -6582,7 +6696,12 @@ pub(crate) mod tests {
                             prs[i]["title"] = json!(t);
                         }
                     }
-                    prs[i].clone()
+                    if status == 422 {
+                        json!({ "message": "Validation Failed", "errors": [{ "message":
+                            "Cannot change the base branch because the pull request is part of a stack." }] })
+                    } else {
+                        prs[i].clone()
+                    }
                 } else if path.contains("/labels") {
                     let i = num(&path).unwrap() - 1;
                     prs[i]["labels"] = req["labels"].clone();
@@ -7426,7 +7545,6 @@ pub(crate) mod tests {
         }
         let f = setup();
         let mut w = Window::open(&f.w1).unwrap();
-        git(&f.w1, &["config", crate::ghstack::CONFIG_KEY, "on"]);
         for i in 1..=2 {
             fs::write(f.w1.join(format!("n{i}.txt")), format!("{i}\n")).unwrap();
             w.create(Some(&format!("n{i}")), Some(&format!("Native {i}")), true)
@@ -7486,13 +7604,98 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn reordering_a_submitted_stack_never_marks_a_pr_merged() {
+        if std::env::var(crate::ghstack::ENV).is_ok() {
+            return;
+        }
+        for native in [false, true] {
+            let f = setup();
+            let mut w = Window::open(&f.w1).unwrap();
+            for i in 1..=3 {
+                fs::write(f.w1.join(format!("r{i}.txt")), format!("{i}\n")).unwrap();
+                w.create(Some(&format!("r{i}")), Some(&format!("Step {i}")), true)
+                    .unwrap();
+            }
+            let (api, prs, stacks) = fake_github_with(Some(f.origin.clone()), native);
+            let sub = SubmitOptions {
+                repo: Some("o/r".into()),
+                all: true,
+                ..Default::default()
+            };
+            w.submit_with(&sub, Some(&api)).unwrap();
+            // Upside down: main < r3 < r2 < r1.
+            w.move_onto("r3", "main", false).unwrap();
+            w.move_onto("r2", "r3", false).unwrap();
+            w.move_onto("r1", "r2", false).unwrap();
+            let r = w.submit_with(&sub, Some(&api)).unwrap();
+            assert_eq!(r.prs.iter().filter(|p| p.created).count(), 0);
+            w.refresh_prs_with(&api, "o/r").unwrap();
+            for (i, base) in [(0, "r2"), (1, "r3"), (2, "main")] {
+                let pr = prs.lock().unwrap()[i].clone();
+                assert_eq!(
+                    (pr["state"].as_str(), pr["base"]["ref"].as_str()),
+                    (Some("open"), Some(base)),
+                    "native {native}, #{}",
+                    i + 1
+                );
+            }
+            if native {
+                assert_eq!(r.native.unwrap().stacks[0].prs, vec![3, 2, 1]);
+                assert_eq!(
+                    stacks.lock().unwrap().last().unwrap()["prs"],
+                    json!([3, 2, 1])
+                );
+                // Stacked on GitHub but turned off here: says what to do.
+                git(&f.w1, &["config", crate::ghstack::CONFIG_KEY, "off"]);
+                w.move_onto("r1", "r3", false).unwrap();
+                let e = w.submit_with(&sub, Some(&api)).unwrap_err();
+                assert_eq!(e.code(), "github_stack");
+            }
+        }
+    }
+
+    #[test]
+    fn a_pr_github_closed_after_a_swap_gets_a_new_one() {
+        let f = setup();
+        let mut w = Window::open(&f.w1).unwrap();
+        for i in 1..=2 {
+            fs::write(f.w1.join(format!("s{i}.txt")), format!("{i}\n")).unwrap();
+            w.create(Some(&format!("s{i}")), Some(&format!("Step {i}")), true)
+                .unwrap();
+        }
+        let (api, prs) = fake_github_on(Some(f.origin.clone()));
+        let sub = SubmitOptions {
+            repo: Some("o/r".into()),
+            all: true,
+            ..Default::default()
+        };
+        w.submit_with(&sub, Some(&api)).unwrap();
+        w.move_onto("s2", "main", false).unwrap();
+        w.move_onto("s1", "s2", false).unwrap();
+        // Pushed without touching the PRs, as 0.5.0 did: #2 is "merged".
+        let push = SubmitOptions {
+            no_pr: true,
+            ..sub.clone()
+        };
+        w.submit_with(&push, None).unwrap();
+        let r = w.submit_with(&sub, Some(&api)).unwrap();
+        assert_eq!(prs.lock().unwrap()[1]["merged"], json!(true));
+        assert_eq!(
+            r.prs
+                .iter()
+                .map(|p| (p.number, p.base.as_str(), p.created))
+                .collect::<Vec<_>>(),
+            vec![(3, "main", true), (1, "s2", false)]
+        );
+    }
+
+    #[test]
     fn submit_without_the_stacks_api_keeps_plain_stacked_prs() {
         if std::env::var(crate::ghstack::ENV).is_ok() {
             return;
         }
         let f = setup();
         let mut w = Window::open(&f.w1).unwrap();
-        git(&f.w1, &["config", crate::ghstack::CONFIG_KEY, "on"]);
         for i in 1..=2 {
             fs::write(f.w1.join(format!("p{i}.txt")), format!("{i}\n")).unwrap();
             w.create(Some(&format!("p{i}")), Some(&format!("Plain {i}")), true)
@@ -7508,8 +7711,8 @@ pub(crate) mod tests {
         assert_eq!(native.mode, "unsupported");
         assert!(native.stacks.is_empty());
         assert_eq!(prs.lock().unwrap()[1]["base"]["ref"], "p1");
-        // Off by default: not even asked.
-        git(&f.w1, &["config", "--unset", crate::ghstack::CONFIG_KEY]);
+        // Turned off: not even asked.
+        git(&f.w1, &["config", crate::ghstack::CONFIG_KEY, "off"]);
         let r = w.submit_with(&sub, Some(&api)).unwrap();
         assert_eq!(r.native.unwrap().mode, "off");
         // Merge falls back to merging PR by PR.
