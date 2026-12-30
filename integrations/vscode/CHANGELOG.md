@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.1
+
+- **Fixed: GitHub could mark a PR as merged when nothing had landed.** It happened when two branches of a submitted stack swapped places and you ran `agentvc stack submit`. PRs now move to a safe base before the push. If it already happened to you, submit again: the branch gets a new PR.
+- **Changed: your PRs show as one stack on GitHub.** `agentvc stack submit` links them with GitHub's own stacked PRs where the repository has them, and `agentvc stack merge` lands them in one operation. Create, edit, reorder and merge were tried on real pull requests. `git config agentvc.native-stacks off` turns it off.
+- Reordering a stack that is linked on GitHub works. GitHub refused the change of base before.
+
 ## 0.5.0
 
 - **New: a second opinion.** Another agent reviews a change before you do: **Ask for a review** on a branch's Changes tab, or `agentvc comment review`. It only reads, and writes its comments on the lines. One more click sends them to the agent that did the work. With "Second opinion" on in a workspace's agent settings (`agentvc workspace agents --review agent`), every agent's finished work is reviewed before it lands, and problems go back to the agent at most twice before they wait for you. Off by default, since each review costs a run. Another program can review than the one that works, for example Codex for Claude Code. Tried with scripted agents, not yet with real ones.

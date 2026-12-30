@@ -11,10 +11,10 @@
 //! Repositories without the Stacks API (GitHub Enterprise Server, a proxy
 //! that does not know it) answer the probe with an error or something that
 //! is not a list: submit then keeps plain base-chained PRs, as before.
-//! Off unless asked for, until it has been run against real repositories
-//! (#277): `git config agentvc.native-stacks on` or
-//! `AGENTVC_NATIVE_STACKS=on`. PRs that are in a GitHub stack anyway still
-//! merge through the asynchronous API, the only one GitHub takes them on.
+//! On by default since 0.5.1, after a run against real pull requests (#277);
+//! `git config agentvc.native-stacks off` or `AGENTVC_NATIVE_STACKS=off`
+//! turns it off. PRs that are in a GitHub stack anyway still merge through
+//! the asynchronous API, the only one GitHub takes them on.
 
 use std::time::{Duration, Instant};
 
@@ -58,16 +58,16 @@ pub struct NativeStacks {
     pub unlinked: Vec<(String, String)>,
 }
 
-/// Whether submit links native stacks here: `on` (or `auto`); off by default.
+/// Whether submit links native stacks here: yes unless turned off.
 pub fn wanted(config: Option<&str>) -> bool {
     let v = std::env::var(ENV)
         .ok()
         .filter(|s| !s.trim().is_empty())
         .or_else(|| config.map(str::to_string))
         .unwrap_or_default();
-    matches!(
+    !matches!(
         v.trim().to_ascii_lowercase().as_str(),
-        "on" | "auto" | "true" | "yes" | "1"
+        "off" | "false" | "no" | "0"
     )
 }
 
@@ -438,7 +438,7 @@ mod tests {
         if std::env::var(ENV).is_ok() {
             return;
         }
-        assert!(!wanted(None));
+        assert!(wanted(None));
         assert!(wanted(Some("on")));
         assert!(wanted(Some("auto")));
         assert!(!wanted(Some("off")));
