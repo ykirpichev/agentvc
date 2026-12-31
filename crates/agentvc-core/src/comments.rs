@@ -1188,6 +1188,24 @@ pub fn format_review(threads: &[Thread]) -> String {
     out
 }
 
+/// What a [`format_review`] prompt asks for in one line, from its first
+/// comment; `None` for any other text.
+pub(crate) fn review_subject(prompt: &str) -> Option<String> {
+    let n = prompt.strip_prefix("Review comments (")?.split_once(')')?.0;
+    let mut lines = prompt.lines().skip_while(|l| !l.starts_with('['));
+    lines.next()?;
+    let first = lines
+        .take_while(|l| !l.starts_with('['))
+        .filter(|l| !l.starts_with("    > "))
+        .map(str::trim)
+        .find(|l| !l.is_empty())?;
+    Some(if n == "1" {
+        format!("Address review: {first}")
+    } else {
+        format!("Address {n} review comments: {first}")
+    })
+}
+
 /// Post `by`'s threads on `target` that are already sent here but not on
 /// GitHub (posted before the branch had a PR, or without "Also on PR") as one
 /// review of its PR. Replies follow with the next [`github::sync`].

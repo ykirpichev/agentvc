@@ -302,6 +302,11 @@ fn write_registry(file: &Path, r: &Registry) -> Result<()> {
 /// `ssh://git@github.com:22/o/r.git` -> `github.com/o/r`. A local path is
 /// made absolute (relative to `base`) and canonical.
 pub fn normalize_url(url: &str, base: &Path) -> String {
+    normalize_url_from(url, || base.to_path_buf())
+}
+
+/// [`normalize_url`], asking for the base only when the path is relative.
+fn normalize_url_from(url: &str, base: impl FnOnce() -> PathBuf) -> String {
     let url = url.trim();
     let strip = |s: &str| -> String {
         let s = s.trim_end_matches('/');
@@ -332,7 +337,7 @@ pub fn normalize_url(url: &str, base: &Path) -> String {
     let p = if p.is_absolute() {
         p.to_path_buf()
     } else {
-        base.join(p)
+        base().join(p)
     };
     canon(&p).to_string_lossy().into_owned()
 }
@@ -365,9 +370,12 @@ pub fn space_of(w: &Window) -> (Option<String>, Source) {
                 &w.state.remote
             };
             match w.ask_config(&["remote", "get-url", remote]) {
-                Some(u) if !u.trim().is_empty() => {
-                    (Some(normalize_url(&u, w.path())), Source::Remote)
-                }
+                // A relative path counts from the main worktree, so every
+                // worktree (an agent's too) is in the same space.
+                Some(u) if !u.trim().is_empty() => (
+                    Some(normalize_url_from(&u, || main_path(w))),
+                    Source::Remote,
+                ),
                 _ => (None, Source::None),
             }
         }

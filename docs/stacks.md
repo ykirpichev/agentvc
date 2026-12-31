@@ -247,7 +247,9 @@ comment markers so text you write outside them stays:
   generated gets a summary.
 
 Agent commits say what each turn did: the subject is that turn's ask (the
-first prompt, then each follow-up) and the body the agent's report.
+first prompt, then each follow-up; for a review, its first comment) and the
+body the agent's report. Your answers to an agent's questions and approvals
+do not change the subject.
 
 `submit --branch B` (the review UI's *Push update* and *Submit for review*)
 pushes B and the branches below it, and also the branches above B that are
