@@ -33,6 +33,11 @@ pub const ENV_WORKTREE: &str = "AGENTVC_WORKTREE";
 /// (comma-separated), for [`guard`]; unset when the lock is off.
 pub const ENV_BUILD_TOOLS: &str = "AGENTVC_BUILD_TOOLS";
 
+/// The MCP server of agentvc's Claude Code plugin. Agents get agentvc's tools
+/// from the server passed with `--mcp-config`; with the plugin's copy next to
+/// it they would call both and answer a comment twice.
+const PLUGIN_TOOLS: &str = "mcp__plugin_agentvc_agentvc";
+
 /// The rules agentvc adds to every Claude Code agent, in words.
 pub const GUARD_RAILS: &[&str] = &[
     "File edits only inside the agent's own worktree (outside paths and .git are refused)",
@@ -166,7 +171,11 @@ impl ClaudeSetup {
         let mut deny = strings(perms.get("deny"));
         push_unique(
             &mut deny,
-            vec!["Bash(git push:*)".into(), "Bash(git push)".into()],
+            vec![
+                "Bash(git push:*)".into(),
+                "Bash(git push)".into(),
+                PLUGIN_TOOLS.into(),
+            ],
         );
         perms.insert("deny".into(), json!(deny));
         s.insert("permissions".into(), Value::Object(perms));
@@ -611,6 +620,7 @@ mod tests {
         let deny = strings(v["permissions"].get("deny"));
         assert!(deny.contains(&"Read(.env)".to_string()));
         assert!(deny.contains(&"Bash(git push:*)".to_string()));
+        assert!(deny.contains(&PLUGIN_TOOLS.to_string()));
         let pre = v["hooks"]["PreToolUse"].as_array().unwrap();
         assert_eq!(pre.len(), 2, "the person's hooks are kept");
         assert_eq!(

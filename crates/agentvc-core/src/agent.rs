@@ -589,6 +589,10 @@ pub struct Message {
     pub from: String,
     pub text: String,
     pub at: i64,
+    /// `you` answering the agent's question or approval request: part of the
+    /// ask under way, not a new one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub answer: bool,
 }
 
 /// One coding agent started from a stack.
@@ -1956,6 +1960,7 @@ fn start_inner(
             from: "you".into(),
             text: prompt.to_string(),
             at: created,
+            answer: false,
         }],
         conflict: conflict.cloned(),
         markers_left: Vec::new(),
@@ -3156,6 +3161,7 @@ fn reply_from(
             from: from.into(),
             text: text.into(),
             at: now(),
+            answer: false,
         });
         Ok(())
     })?;
@@ -3185,6 +3191,7 @@ fn steer(dir: &Path, text: &str, now_: bool) -> Result<Agent> {
             from: "you".into(),
             text: text.into(),
             at: now(),
+            answer: false,
         });
         Ok(())
     })?;
@@ -3250,6 +3257,7 @@ pub fn answer(cwd: &Path, id: &str, text: Option<&str>, allow: Option<bool>) -> 
             from: "you".into(),
             text: said,
             at: now(),
+            answer: true,
         });
         a.question = None;
         a.state = AgentState::Running;
@@ -3297,6 +3305,7 @@ fn wait_for_answer(q: Question) -> Result<Answer> {
                 from: "agent".into(),
                 text: text.clone(),
                 at: now(),
+                answer: false,
             });
         }
         Ok(())
@@ -4429,6 +4438,7 @@ fn on_stream_line(dir: &Path, line: &str, st: &mut Stream) {
                             from: "agent".into(),
                             text: t.clone(),
                             at: now(),
+                            answer: false,
                         });
                     }
                     Ok(())
@@ -4464,6 +4474,7 @@ fn on_stream_line(dir: &Path, line: &str, st: &mut Stream) {
                         from: "agent".into(),
                         text: text.trim().to_string(),
                         at: now(),
+                        answer: false,
                     });
                 }
                 if is_error {
@@ -4635,18 +4646,35 @@ fn commit_work(a: &Agent) -> Result<Option<String>> {
     Ok(g.rev("HEAD"))
 }
 
-/// The message for a turn's commit: what was asked this turn (the first
-/// prompt, or the latest reply), then the report the agent ended it with,
-/// so a branch's commits say what each turn did instead of repeating the
-/// first prompt.
+/// The subject of a turn's commit: what the person last asked for. Answers to
+/// the agent's questions and approvals belong to the ask they came in, and a
+/// review is named after its first comment.
+fn work_subject(a: &Agent) -> String {
+    let asked = a
+        .messages
+        .iter()
+        .filter(|m| m.from == "you" && !m.answer && !m.text.trim().is_empty())
+        .map(|m| m.text.trim())
+        .next_back()
+        .filter(|t| *t != a.prompt.trim());
+    let subject = match asked {
+        Some(t) => title_of(&crate::comments::review_subject(t).unwrap_or_else(|| t.to_string())),
+        None => String::new(),
+    };
+    if subject.is_empty() {
+        a.title.clone()
+    } else {
+        subject
+    }
+}
+
+/// The message for a turn's commit: what was asked ([`work_subject`]), then
+/// the report the agent ended the turn with, so a branch's commits say what
+/// each turn did instead of repeating the first prompt.
 fn work_message(a: &Agent) -> String {
     let turns = crate::prdesc::turns_of(a);
     let turn = turns.last().cloned().unwrap_or_default();
-    let subject = if turns.len() > 1 {
-        title_of(&turn.asked)
-    } else {
-        a.title.clone()
-    };
+    let subject = work_subject(a);
     let mut body = match &turn.report {
         Some(r) => r.clone(),
         None => turn.asked.clone(),
@@ -4659,11 +4687,6 @@ fn work_message(a: &Agent) -> String {
         body.truncate(end);
         body.push_str("\n…");
     }
-    let subject = if subject.is_empty() {
-        a.title.clone()
-    } else {
-        subject
-    };
     format!("{subject}\n\n{}\n\nAgent: {}", body.trim(), a.id)
 }
 
@@ -5931,6 +5954,52 @@ mod tests {
     }
 
     #[test]
+    fn commits_are_titled_by_the_ask_not_by_answers() {
+        let (_t, work) = repo();
+        let mut a = start_inline(&work, req("Accept slash dates", "echo x > x.txt"));
+        let say = |a: &mut Agent, from: &str, text: &str, answer: bool| {
+            a.messages.push(Message {
+                from: from.into(),
+                text: text.into(),
+                at: now(),
+                answer,
+            })
+        };
+        // Answers and approvals are part of the first ask.
+        say(&mut a, "agent", "Which order?", false);
+        say(&mut a, "you", "DD/MM/YYYY", true);
+        say(&mut a, "you", "Approved", true);
+        say(&mut a, "agent", "Accepts DD/MM/YYYY now.", false);
+        let msg = work_message(&a);
+        assert!(msg.starts_with("Accept slash dates\n\n"), "{msg}");
+        assert!(msg.contains("Accepts DD/MM/YYYY now."), "{msg}");
+        // A follow-up is a new ask.
+        say(&mut a, "you", "Also accept dots", false);
+        assert!(work_message(&a).starts_with("Also accept dots\n"));
+        // A review is named after its first comment, not the instructions.
+        let review = |n: usize| {
+            format!(
+                "Review comments ({n}). Address each one, then reply.\n\n[c1] a.txt:1\n    \
+                 > one\n  Reject 31/02\n\n[c2] a.txt:2\n  Other\n"
+            )
+        };
+        say(&mut a, "you", &review(1), false);
+        assert!(work_message(&a).starts_with("Address review: Reject 31/02\n"));
+        say(&mut a, "you", &review(2), false);
+        assert!(work_message(&a).starts_with("Address 2 review comments: Reject 31/02\n"));
+    }
+
+    #[test]
+    fn an_agents_worktree_is_in_the_space_of_a_relative_remote() {
+        let (_t, work) = repo();
+        git(&work, &["remote", "set-url", "origin", "../origin.git"]);
+        let a = start_inline(&work, req("Add x", "echo x > x.txt"));
+        let space = |p: &Path| crate::checkouts::space_of(&Window::open(p).unwrap()).0;
+        assert!(space(&work).is_some());
+        assert_eq!(space(&a.worktree), space(&work));
+    }
+
+    #[test]
     fn a_runner_that_is_not_installed_is_refused_up_front() {
         let (_t, work) = repo();
         // No other test names AGENTVC_CURSOR.
@@ -7076,6 +7145,10 @@ mod tests {
             })
         ));
         answer(&work, "ag1", Some("Both"), None).unwrap();
+        let said = read_agent(&agent_dir(&work, "ag1").unwrap())
+            .unwrap()
+            .messages;
+        assert!(said.last().is_some_and(|m| m.answer && m.text == "Both"));
         assert_eq!(asker.join().unwrap(), "Both");
 
         let d3 = dir.clone();
