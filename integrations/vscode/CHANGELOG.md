@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.2
+
+Three bugs found by running a real Claude Code agent:
+
+- **Fixed: commits titled with your answer.** After you answered an agent's question, its commit took your answer as the title. It now keeps the title of the task, and a commit made for a review is titled "Address review: " and the first comment.
+- **Fixed: agents could not reply to review comments** in a repository whose `origin` is a relative path. GitHub URLs were not affected. In such a repository, comments made in an extra worktree before this version are not shown there any more.
+- **Fixed: the same reply posted twice** when the agentvc plugin for Claude Code is installed.
+
 ## 0.5.1
 
 - **Fixed: GitHub could mark a PR as merged when nothing had landed.** It happened when two branches of a submitted stack swapped places and you ran `agentvc stack submit`. PRs now move to a safe base before the push. If it already happened to you, submit again: the branch gets a new PR.
