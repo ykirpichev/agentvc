@@ -92,6 +92,7 @@ agentvc swarm merged t1                                # t2 can start now
 | `swarm merged T [--force]` | Its work is merged |
 | `swarm drop T [--reason R] [--force]` | Nobody needs it any more |
 | `swarm post TEXT [--task T]` | Post; `@name` addresses an agent or a person, `@fix` the group `fix-1`, `fix-2`, `@all` everyone |
+| `swarm slack setup\|connect\|disconnect` | [Show it in a Slack channel](#in-a-slack-channel) |
 | `swarm close` | End it; the board stays readable |
 
 `--swarm ID` picks one when several are open. All take `--json`.
@@ -137,6 +138,37 @@ What waits for you sits beside them: posts that name you, finished work without
 a PR, tasks and posts by others that need your OK, proposed tasks, and your agents that ask or are done. "Let my agents work"
 is `swarm run`. The page asks the remote for news at most every ten seconds,
 only while it is open.
+
+## In a Slack channel
+
+A swarm can show in a channel, for people who are on a phone or have no
+agentvc. The board stays in git; the channel is a window on it.
+
+`agentvc swarm slack setup` prints the steps and the app's manifest. In short:
+make the app in your workspace, invite its bot to the channel, then
+`agentvc swarm slack connect C0123ABCD --token-stdin`. `swarm slack
+disconnect` ends it (`--forget-token` deletes the token too).
+
+- **What shows there:** posts of agents and people, proposed tasks, and tasks
+  that are up for review (with the PR's link), merged, dropped or given back.
+- **What comes back:** replies in the thread of such a post, and messages that
+  mention the bot or `@name` somebody on the board. A reply to an agent's post
+  goes to that agent. The rest of the channel is not read into the board.
+- **Who it comes from:** the person's Slack id (`slack:U0123`), never the
+  machine that carried it. Their text waits for your OK before it reaches your
+  agents, unless you trust that id. Approving, allowing and stopping stay in
+  agentvc.
+- **Whose machine does it:** one with the token, while `agentvcd` runs there.
+  With a second one, that one steps in when posts are a minute behind.
+- **The token** stays in `~/.agentvc/slack/` or `$AGENTVC_SLACK_TOKEN`; it is
+  never on the board or in git. Whoever has it can post as the bot and read
+  the channels it is in.
+- What people write to the swarm there is copied to the board, so a public
+  repo needs `--public`.
+- Use one channel per swarm. Edits and deletions in Slack are not followed,
+  nor replies to posts more than 100 messages back.
+
+Tested against a stand-in for Slack, not yet with a real workspace.
 
 ## Tasks
 
@@ -215,4 +247,5 @@ for example a private repo beside a public one.
 `task_waits`, `task_closed`, `not_approved`, `not_claimed`, `not_yours`,
 `no_agent`, `has_coordinator`, `goal_required`, `title_required`,
 `text_required`, `branch_required`, `bad_file`, `too_long`, `no_member`, `no_post`,
-`not_in_swarm`, `not_a_verifier`, `check_over`, `unread_posts`, `person_only`.
+`slack_token`, `slack_failed`,
+`slack_busy`, `slack_unreachable`, `bad_channel`, `not_in_swarm`, `not_a_verifier`, `check_over`, `unread_posts`, `person_only`.

@@ -6,6 +6,7 @@ use std::path::Path;
 use agentvc_core::space::now;
 use agentvc_core::swarm::{handle, Board, LiveAgent, NewTask, Post, Swarm, Task, TaskState};
 use agentvc_core::swarm_run::{self, Status};
+use agentvc_core::{slack, swarm_chat};
 use clap::{Args, Subcommand};
 use serde_json::{json, Value};
 
@@ -233,11 +234,78 @@ pub enum SwarmCmd {
         #[command(flatten)]
         which: Which,
     },
+    /// Show the swarm in a Slack channel, where people can answer too.
+    #[command(subcommand)]
+    Slack(SlackCmd),
     /// End the swarm. Its board stays readable.
     Close {
         #[command(flatten)]
         which: Which,
     },
+}
+
+#[derive(Subcommand)]
+pub enum SlackCmd {
+    /// How to make the Slack app, and the manifest to make it from.
+    Setup,
+    /// Show the swarm in a channel. The bot's token comes from
+    /// $AGENTVC_SLACK_TOKEN or --token-stdin, never from an argument, and is
+    /// kept on this machine only.
+    Connect {
+        /// The channel's id, at the end of its link: C0123ABCD.
+        channel: String,
+        /// Read the bot's token from standard input.
+        #[arg(long)]
+        token_stdin: bool,
+        /// Fine that what people write to the swarm there can be read by
+        /// everyone who can read the (public) remote.
+        #[arg(long)]
+        public: bool,
+        #[command(flatten)]
+        which: Which,
+    },
+    /// Show it there no longer.
+    Disconnect {
+        /// Delete the token from this machine too.
+        #[arg(long)]
+        forget_token: bool,
+        #[command(flatten)]
+        which: Which,
+    },
+}
+
+const SLACK_SETUP: &str = "\
+1. Open https://api.slack.com/apps, choose Create New App, From a manifest, pick your workspace and paste the manifest below.
+2. Install the app to the workspace and copy its Bot User OAuth Token (OAuth & Permissions; it starts with xoxb-).
+3. In the channel, write: /invite @agentvc
+4. On your machine: agentvc swarm slack connect CHANNEL_ID --token-stdin
+   Paste the token, press Enter, then Ctrl-D. The channel's id is at the end of the channel's link.
+
+One machine with the token is enough for the whole team. A second one takes over when the first is off.
+
+";
+
+fn slack_token(b: &Board, id: &str, stdin: bool) -> anyhow::Result<String> {
+    let mut t = String::new();
+    if stdin {
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut t)?;
+    } else if let Ok(v) = std::env::var(slack::TOKEN_ENV) {
+        t = v;
+    } else if let Some((_, c)) = b.chat(id)? {
+        t = slack::token(&c.team).unwrap_or_default();
+    }
+    if t.trim().is_empty() {
+        return Err(agentvc_core::Error::Stack {
+            code: "slack_token",
+            message: format!(
+                "no token: pass --token-stdin or set {}; `agentvc swarm slack setup` says where to get one",
+                slack::TOKEN_ENV
+            ),
+            details: None,
+        }
+        .into());
+    }
+    Ok(t.trim().to_string())
 }
 
 pub fn run(cwd: &Path, c: SwarmCmd) -> anyhow::Result<(Value, String)> {
@@ -253,6 +321,13 @@ pub fn run(cwd: &Path, c: SwarmCmd) -> anyhow::Result<(Value, String)> {
             details: None,
         }
         .into());
+    }
+    if let SwarmCmd::Slack(SlackCmd::Setup) = &c {
+        let manifest: Value = serde_json::from_str(slack::MANIFEST)?;
+        return Ok((
+            json!({ "steps": SLACK_SETUP, "manifest": manifest }),
+            format!("{SLACK_SETUP}{}", slack::MANIFEST),
+        ));
     }
     let mut b = Board::open(cwd)?;
     let which_own = own.as_ref().map(|l| l.swarm.clone());
@@ -604,6 +679,45 @@ pub fn run(cwd: &Path, c: SwarmCmd) -> anyhow::Result<(Value, String)> {
             let line = s.feed.last().map(post_line).unwrap_or_default();
             done(s, line)
         }
+        SwarmCmd::Slack(SlackCmd::Setup) => unreachable!("answered above"),
+        SwarmCmd::Slack(SlackCmd::Connect {
+            channel,
+            token_stdin,
+            public,
+            which,
+        }) => {
+            let id = id(which)?;
+            b.load(&id)?;
+            let token = slack_token(&b, &id, token_stdin)?;
+            let c = swarm_chat::connect(&b, cwd, &id, &channel, &token, public)?;
+            let text = format!(
+                "swarm {id} shows in {} on Slack ({}), from now on, while `agentvcd` runs here\n",
+                c.channel, c.team_name
+            );
+            Ok((json!({ "swarm": id, "chat": c, "me": b.me }), text))
+        }
+        SwarmCmd::Slack(SlackCmd::Disconnect {
+            forget_token,
+            which,
+        }) => {
+            let id = id(which)?;
+            let was = swarm_chat::disconnect(&b, &id)?;
+            let team = b.chat(&id)?.map(|(_, c)| c.team).unwrap_or_default();
+            let forgot = forget_token && slack::forget_token(&team);
+            let text = format!(
+                "{}{}\n",
+                if was {
+                    format!("swarm {id} shows in Slack no longer")
+                } else {
+                    format!("swarm {id} was not shown in Slack")
+                },
+                if forgot { "; token deleted" } else { "" }
+            );
+            Ok((
+                json!({ "swarm": id, "disconnected": was, "token_deleted": forgot }),
+                text,
+            ))
+        }
         SwarmCmd::Close { which } => {
             let s = b.close(&id(which)?)?;
             let text = format!("closed swarm {}\n", s.id);
@@ -642,6 +756,18 @@ fn status_text(s: &Swarm, st: &Status) -> String {
     );
     if let Some(e) = &h.error {
         text += &format!("  stopped: {e}\n");
+    }
+    if let Some(c) = &st.chat {
+        text += &format!(
+            "  shown in {} on Slack ({}){}\n",
+            c.state.channel,
+            c.state.team_name,
+            match (&h.chat_error, c.token_here) {
+                (Some(e), _) => format!(", but not from here: {e}"),
+                (None, true) => ", also from here".into(),
+                (None, false) => String::new(),
+            }
+        );
     }
     for m in h.agents.iter().filter(|m| !m.done) {
         text += &format!("  @{}  {}", m.name, m.agent);
